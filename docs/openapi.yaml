@@ -1,0 +1,807 @@
+openapi: 3.1.0
+info:
+  title: PiPeg Payment Service
+  version: 1.0.0
+  description: |
+    USD-pegged Pi Network payment rails. Merchants create quotes, collect Pi Network
+    payments, and receive webhooks on completion. Every state-changing call is
+    idempotent; retries are always safe.
+
+    **Authentication**
+    All `/v1/*` endpoints (except admin) require `Authorization: Bearer <secret_key>`.
+    Secret keys start with `sk_test_` or `sk_live_`. Public keys (`pk_*`) are
+    only valid for catalog reads.
+
+    **Idempotency**
+    POST /v1/charges requires an `Idempotency-Key` header (1-128 printable ASCII,
+    no spaces/control characters). Duplicate keys with the same body return the
+    original response; duplicate keys with a different body return 409.
+
+    **Versioning**
+    All endpoints are prefixed `/v1`. Breaking changes will use `/v2`.
+  contact:
+    name: PiPeg Support
+  license:
+    name: MIT
+
+servers:
+  - url: https://your-pipeg-host.example.com
+    description: Production
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: quotes
+    description: Price quotes (USD → Pi)
+  - name: charges
+    description: Charge lifecycle
+  - name: catalog
+    description: Product catalog (public-key access)
+  - name: webhooks
+    description: Webhook endpoint management
+  - name: admin
+    description: Operator admin endpoints
+
+paths:
+  # ── Quotes ───────────────────────────────────────────────────────────────────
+
+  /v1/quotes:
+    post:
+      operationId: createQuote
+      tags: [quotes]
+      summary: Create a USD→Pi price quote
+      description: |
+        Returns a locked Pi amount for a given USD value. The quote is valid for
+        90 seconds and can be consumed exactly once. Returns 503 if no fresh
+        price data is available.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [usdAmount]
+              properties:
+                usdAmount:
+                  type: number
+                  minimum: 0.01
+                  maximum: 1000000
+                  example: 9.99
+                  description: Amount in USD to convert to Pi
+                productRef:
+                  type: string
+                  maxLength: 128
+                  pattern: '^[a-z0-9_-]+$'
+                  description: Optional product slug to associate with this quote
+      responses:
+        '201':
+          description: Quote created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quote'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/PriceUnavailable'
+
+  /v1/quotes/{quoteId}:
+    get:
+      operationId: getQuote
+      tags: [quotes]
+      summary: Fetch a quote by ID
+      parameters:
+        - name: quoteId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Quote found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quote'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ── Charges ──────────────────────────────────────────────────────────────────
+
+  /v1/charges:
+    post:
+      operationId: createCharge
+      tags: [charges]
+      summary: Create a charge from a quote
+      description: |
+        Consumes a quote and creates a pending charge. The caller must then direct
+        the user to pay via the Pi Network SDK using `charge.piAmountQuoted` Pi,
+        then call `/approve` and `/complete` as the Pi SDK callbacks fire.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quoteId]
+              properties:
+                quoteId:
+                  type: string
+                  format: uuid
+                productRef:
+                  type: string
+                  maxLength: 128
+                metadata:
+                  type: object
+                  additionalProperties: true
+                  description: Arbitrary merchant-defined key/value pairs stored with the charge
+      responses:
+        '201':
+          description: Charge created (pending)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charge'
+        '409':
+          description: Idempotency conflict or quote already consumed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                idempotencyConflict:
+                  value:
+                    error:
+                      code: IDEMPOTENCY_CONFLICT
+                      message: Idempotency key already used with a different quote
+                quoteConsumed:
+                  value:
+                    error:
+                      code: QUOTE_CONSUMED
+                      message: Quote has already been used
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/charges/{chargeId}:
+    get:
+      operationId: getCharge
+      tags: [charges]
+      summary: Get a charge by ID
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      responses:
+        '200':
+          description: Charge found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/charges/{chargeId}/approve:
+    post:
+      operationId: approveCharge
+      tags: [charges]
+      summary: Approve a charge after Pi SDK onReadyForServerApproval fires
+      description: |
+        Call this from your server when the Pi SDK's `onReadyForServerApproval`
+        callback fires. This calls the Pi Network API to approve the payment and
+        transitions the charge from `pending` → `approved`.
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [piPaymentId]
+              properties:
+                piPaymentId:
+                  type: string
+                  description: Payment identifier from the Pi SDK callback
+      responses:
+        '200':
+          description: Charge approved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charge'
+        '409':
+          description: Charge is not in pending state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/charges/{chargeId}/complete:
+    post:
+      operationId: completeCharge
+      tags: [charges]
+      summary: Complete a charge after Pi SDK onReadyForServerCompletion fires
+      description: |
+        Call this from your server when the Pi SDK's `onReadyForServerCompletion`
+        callback fires. Validates the paid amount is within tolerance of the quoted
+        amount (default ±1%), then transitions `approved` → `completed` and grants
+        entitlement. Out-of-tolerance payments transition to `rejected` instead.
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [piPaymentId, txid, paidPiAmount]
+              properties:
+                piPaymentId:
+                  type: string
+                txid:
+                  type: string
+                  description: Blockchain transaction ID from the Pi Network
+                paidPiAmount:
+                  type: number
+                  minimum: 0
+                  description: Actual Pi amount paid (from Pi SDK callback)
+      responses:
+        '200':
+          description: Charge completed (or rejected if amount out of tolerance)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Charge not in approved state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/charges/{chargeId}/fail:
+    post:
+      operationId: failCharge
+      tags: [charges]
+      summary: Mark a charge as failed (merchant-initiated cancel)
+      parameters:
+        - $ref: '#/components/parameters/ChargeId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 512
+      responses:
+        '200':
+          description: Charge failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charge'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ── Catalog ──────────────────────────────────────────────────────────────────
+
+  /v1/products:
+    get:
+      operationId: listProducts
+      tags: [catalog]
+      summary: List active products for the authenticated merchant
+      security:
+        - bearerAuth: []   # public OR secret key accepted
+      responses:
+        '200':
+          description: Product list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  products:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Product'
+
+  /v1/products/{ref}:
+    get:
+      operationId: getProduct
+      tags: [catalog]
+      summary: Get a product by its slug ref
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9_-]+$'
+      responses:
+        '200':
+          description: Product found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ── Webhooks ─────────────────────────────────────────────────────────────────
+
+  /v1/webhooks:
+    put:
+      operationId: setWebhookUrl
+      tags: [webhooks]
+      summary: Set or update the webhook delivery URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  description: HTTPS endpoint that will receive charge.completed and charge.failed events
+      responses:
+        '200':
+          description: Webhook URL updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhookUrl:
+                    type: string
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  # ── Admin ─────────────────────────────────────────────────────────────────────
+
+  /v1/admin/merchants:
+    post:
+      operationId: createMerchant
+      tags: [admin]
+      summary: Create a new merchant (operator only)
+      security:
+        - adminKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, piPayeeUsername]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                piPayeeUsername:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                webhookUrl:
+                  type: string
+                  format: uri
+      responses:
+        '201':
+          description: Merchant created with API key pair
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  merchant:
+                    $ref: '#/components/schemas/Merchant'
+                  keys:
+                    $ref: '#/components/schemas/ApiKeyPair'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/admin/merchants/{merchantId}/products:
+    post:
+      operationId: createProduct
+      tags: [admin]
+      summary: Create a product for a merchant
+      security:
+        - adminKey: []
+      parameters:
+        - name: merchantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref, name, usdAmount]
+              properties:
+                ref:
+                  type: string
+                  pattern: '^[a-z0-9_-]+$'
+                  maxLength: 64
+                  description: Unique slug per merchant (lowercase alphanumeric, hyphens, underscores)
+                name:
+                  type: string
+                  maxLength: 255
+                description:
+                  type: string
+                  maxLength: 1024
+                usdAmount:
+                  type: number
+                  minimum: 0.01
+                  maximum: 1000000
+      responses:
+        '201':
+          description: Product created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /v1/admin/merchants/{merchantId}/rotate-keys:
+    post:
+      operationId: rotateKeys
+      tags: [admin]
+      summary: Rotate API keys for a merchant
+      description: Revokes all existing keys and issues a new pair. Old keys stop working immediately.
+      security:
+        - adminKey: []
+      parameters:
+        - name: merchantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: New key pair issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyPair'
+
+  /v1/admin/merchants/{merchantId}/usage:
+    get:
+      operationId: getMerchantUsage
+      tags: [admin]
+      summary: Get current billing cycle usage for a merchant
+      security:
+        - adminKey: []
+      parameters:
+        - name: merchantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Usage record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageRecord'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+# ── Webhook payloads (received by merchants) ─────────────────────────────────
+
+x-webhook-events:
+  charge.completed:
+    description: Fired when a charge completes successfully with entitlement granted
+    payload:
+      $ref: '#/components/schemas/Charge'
+  charge.failed:
+    description: Fired when a charge is failed, rejected, or abandoned
+    payload:
+      $ref: '#/components/schemas/Charge'
+
+# ── Components ───────────────────────────────────────────────────────────────
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Merchant secret key (`sk_test_…` or `sk_live_…`)
+    adminKey:
+      type: http
+      scheme: bearer
+      description: Operator admin key (set via OPERATOR_ADMIN_KEY env var)
+
+  parameters:
+    ChargeId:
+      name: chargeId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[\x21-\x7e]+$'
+      description: Optional idempotency key (printable ASCII, no spaces or control characters)
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[\x21-\x7e]+$'
+      description: Required idempotency key (printable ASCII, no spaces or control characters)
+
+  schemas:
+    Quote:
+      type: object
+      required: [quoteId, usdAmount, piAmount, piUsdRate, buffer, source, status, expiresAt, createdAt]
+      properties:
+        quoteId:
+          type: string
+          format: uuid
+        usdAmount:
+          type: number
+          description: USD amount requested
+        piAmount:
+          type: number
+          description: Pi amount to collect (ceiling-rounded to 6dp, includes buffer)
+        piUsdRate:
+          type: number
+          description: Pi/USD rate used at quote time
+        buffer:
+          type: number
+          description: Buffer factor applied (e.g. 0.04 = 4%)
+        source:
+          type: string
+          description: Price data provider name
+        status:
+          type: string
+          enum: [pending, consumed, expired]
+        expiresAt:
+          type: integer
+          description: Unix milliseconds when this quote expires
+        createdAt:
+          type: integer
+          description: Unix milliseconds
+
+    Charge:
+      type: object
+      required: [id, status, quoteId, usdAmount, piAmountQuoted, piUsdRate, entitlementGranted, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending, approved, completed, failed, rejected]
+        quoteId:
+          type: string
+          format: uuid
+        usdAmount:
+          type: number
+        piAmountQuoted:
+          type: number
+          description: Pi amount the user should pay
+        piAmountPaid:
+          type: number
+          nullable: true
+          description: Actual Pi paid (set on complete/reject)
+        piUsdRate:
+          type: number
+        productId:
+          type: string
+          format: uuid
+          nullable: true
+        productRef:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+        entitlementGranted:
+          type: boolean
+          description: True once payment is accepted and service should be delivered
+        failureReason:
+          type: string
+          nullable: true
+        createdAt:
+          type: integer
+          description: Unix milliseconds
+        approvedAt:
+          type: integer
+          nullable: true
+          description: Unix milliseconds
+        completedAt:
+          type: integer
+          nullable: true
+          description: Unix milliseconds
+        failedAt:
+          type: integer
+          nullable: true
+          description: Unix milliseconds
+
+    Product:
+      type: object
+      required: [id, ref, name, usdAmount, active, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ref:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        usdAmount:
+          type: number
+        active:
+          type: boolean
+        createdAt:
+          type: integer
+
+    Merchant:
+      type: object
+      required: [id, name, piPayeeUsername, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        piPayeeUsername:
+          type: string
+        webhookUrl:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [active, suspended]
+        rateLimitTier:
+          type: string
+          enum: [standard, premium]
+        feeModel:
+          type: string
+          enum: [percentage, subscription, hybrid]
+        feeRate:
+          type: number
+        createdAt:
+          type: integer
+
+    ApiKeyPair:
+      type: object
+      description: Returned once on creation/rotation. Secret key is never shown again.
+      required: [publicKey, secretKey]
+      properties:
+        publicKey:
+          type: string
+          example: pk_test_abc123...
+        secretKey:
+          type: string
+          example: sk_test_xyz789...
+          description: Store securely — shown only once
+
+    UsageRecord:
+      type: object
+      properties:
+        merchantId:
+          type: string
+          format: uuid
+        cycleStart:
+          type: integer
+          description: Unix milliseconds, start of billing cycle
+        cycleEnd:
+          type: integer
+          description: Unix milliseconds, end of billing cycle
+        chargeCount:
+          type: integer
+        volumeUsd:
+          type: number
+        volumePi:
+          type: number
+        feeUsd:
+          type: number
+        status:
+          type: string
+          enum: [open, invoiced, paid, waived]
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code
+            message:
+              type: string
+              description: Human-readable description
+            details:
+              type: object
+              nullable: true
+              additionalProperties: true
+
+  responses:
+    ValidationError:
+      description: Request failed schema validation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: usdAmount must be a positive number
+    NotFound:
+      description: Resource not found (or belongs to a different merchant)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Too many requests
+      headers:
+        X-RateLimit-Limit:
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          schema:
+            type: integer
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PriceUnavailable:
+      description: No fresh Pi/USD price data available — retry after the price source recovers
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: PRICE_UNAVAILABLE
+              message: Pi/USD price data is unavailable. Please retry shortly.
