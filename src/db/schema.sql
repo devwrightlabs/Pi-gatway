@@ -1,0 +1,179 @@
+-- PiPeg Database Schema
+-- All timestamps stored as Unix milliseconds (INTEGER)
+
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+-- ── Merchants ─────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS merchants (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  pi_payee_username TEXT NOT NULL,
+  webhook_url     TEXT,
+  buffer_override REAL,            -- NULL = use system default
+  rate_limit_tier TEXT NOT NULL DEFAULT 'standard',  -- standard | premium
+  fee_model       TEXT NOT NULL DEFAULT 'percentage', -- percentage | subscription | hybrid
+  fee_rate        REAL NOT NULL DEFAULT 0.01,         -- e.g. 0.01 = 1%
+  subscription_tier TEXT,                             -- e.g. 'basic' | 'pro'
+  status          TEXT NOT NULL DEFAULT 'active',     -- active | suspended
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+
+-- ── API Keys ──────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS api_keys (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  key_hash    TEXT NOT NULL UNIQUE,  -- SHA-256 of the full raw key
+  key_prefix  TEXT NOT NULL,         -- first 12 chars for identification logs
+  key_type    TEXT NOT NULL,         -- 'public' | 'secret'
+  status      TEXT NOT NULL DEFAULT 'active',  -- active | revoked
+  created_at  INTEGER NOT NULL,
+  revoked_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+CREATE INDEX IF NOT EXISTS idx_api_keys_merchant ON api_keys(merchant_id);
+
+-- ── Products / Plans ──────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS products (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  ref         TEXT NOT NULL,         -- slug, unique per merchant
+  name        TEXT NOT NULL,
+  description TEXT,
+  usd_amount  REAL NOT NULL,
+  active      INTEGER NOT NULL DEFAULT 1,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  UNIQUE(merchant_id, ref)
+);
+CREATE INDEX IF NOT EXISTS idx_products_merchant ON products(merchant_id);
+
+-- ── Price Snapshots ───────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS price_snapshots (
+  id          TEXT PRIMARY KEY,
+  provider    TEXT NOT NULL,
+  pi_usd_rate REAL NOT NULL,
+  fetched_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_price_snapshots_time ON price_snapshots(fetched_at DESC);
+
+-- ── Quotes ───────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS quotes (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id),
+  product_id  TEXT REFERENCES products(id),
+  usd_amount  REAL NOT NULL,
+  pi_amount   REAL NOT NULL,
+  pi_usd_rate REAL NOT NULL,
+  buffer      REAL NOT NULL,
+  source      TEXT NOT NULL,         -- price provider name
+  status      TEXT NOT NULL DEFAULT 'pending',  -- pending | consumed | expired
+  expires_at  INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL,
+  consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_quotes_merchant ON quotes(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_quotes_status ON quotes(status);
+
+-- ── Charges ───────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS charges (
+  id                  TEXT PRIMARY KEY,
+  merchant_id         TEXT NOT NULL REFERENCES merchants(id),
+  quote_id            TEXT NOT NULL REFERENCES quotes(id),
+  idempotency_key     TEXT NOT NULL,
+  pi_payment_id       TEXT UNIQUE,
+  product_id          TEXT REFERENCES products(id),
+  product_ref         TEXT,
+  usd_amount          REAL NOT NULL,
+  pi_amount_quoted    REAL NOT NULL,
+  pi_amount_paid      REAL,
+  pi_usd_rate         REAL NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'pending',
+  -- pending | approved | completed | failed | rejected
+  failure_reason      TEXT,
+  metadata            TEXT,          -- JSON blob
+  entitlement_granted INTEGER NOT NULL DEFAULT 0,
+  created_at          INTEGER NOT NULL,
+  approved_at         INTEGER,
+  completed_at        INTEGER,
+  failed_at           INTEGER,
+  UNIQUE(merchant_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_charges_merchant ON charges(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_charges_status ON charges(status);
+CREATE INDEX IF NOT EXISTS idx_charges_pi_payment ON charges(pi_payment_id);
+
+-- ── Webhook Deliveries ────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id              TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id),
+  charge_id       TEXT NOT NULL REFERENCES charges(id),
+  event_type      TEXT NOT NULL,     -- charge.completed | charge.failed
+  payload         TEXT NOT NULL,     -- JSON
+  signature       TEXT NOT NULL,     -- HMAC-SHA256 hex
+  status          TEXT NOT NULL DEFAULT 'pending',  -- pending | delivered | exhausted
+  attempt_count   INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER,
+  last_attempt_at INTEGER,
+  last_error      TEXT,
+  created_at      INTEGER NOT NULL,
+  delivered_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_webhooks_status ON webhook_deliveries(status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_webhooks_merchant ON webhook_deliveries(merchant_id);
+
+-- ── Metering / Usage Records ──────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS usage_records (
+  id            TEXT PRIMARY KEY,
+  merchant_id   TEXT NOT NULL REFERENCES merchants(id),
+  cycle_start   INTEGER NOT NULL,
+  cycle_end     INTEGER NOT NULL,
+  charge_count  INTEGER NOT NULL DEFAULT 0,
+  volume_usd    REAL NOT NULL DEFAULT 0,
+  volume_pi     REAL NOT NULL DEFAULT 0,
+  fee_usd       REAL NOT NULL DEFAULT 0,
+  fee_pi        REAL,
+  fee_charge_id TEXT REFERENCES charges(id),
+  status        TEXT NOT NULL DEFAULT 'open',  -- open | invoiced | paid | waived
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  UNIQUE(merchant_id, cycle_start)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_merchant ON usage_records(merchant_id);
+
+-- ── Idempotency Store ─────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS idempotency_records (
+  id              TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  endpoint        TEXT NOT NULL,
+  response_status INTEGER NOT NULL,
+  response_body   TEXT NOT NULL,
+  created_at      INTEGER NOT NULL,
+  UNIQUE(merchant_id, idempotency_key, endpoint)
+);
+
+-- ── Audit Log ────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS audit_log (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT,
+  entity_type TEXT NOT NULL,  -- quote | charge | merchant | key | webhook | metering
+  entity_id   TEXT NOT NULL,
+  action      TEXT NOT NULL,
+  actor       TEXT,
+  details     TEXT,           -- JSON
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_audit_merchant ON audit_log(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(created_at DESC);
+
+-- ── Rate Limit Tracking ───────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS rate_limit_hits (
+  id      TEXT PRIMARY KEY,
+  key     TEXT NOT NULL,      -- merchant_id or ip:address
+  endpoint TEXT,
+  hit_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_key ON rate_limit_hits(key, hit_at);
