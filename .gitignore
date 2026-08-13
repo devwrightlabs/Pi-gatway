@@ -1,6 +1,10 @@
 node_modules/
 dist/
+client/dist/
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 .env

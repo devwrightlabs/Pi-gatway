@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'path';
 import { requestIdMiddleware } from './middleware/request-id';
 import { healthRouter } from './routes/health';
 import { quotesRouter } from './routes/quotes';
@@ -6,6 +7,8 @@ import { chargesRouter } from './routes/charges';
 import { catalogRouter } from './routes/catalog';
 import { webhooksRouter } from './routes/webhooks';
 import { adminRouter } from './routes/admin';
+import { dashboardRouter } from './routes/dashboard';
+import { seedRouter } from './routes/seed';
 import { errorHandler } from './errors';
 
 export function createApp() {
@@ -27,6 +30,8 @@ export function createApp() {
   app.use(requestIdMiddleware);
 
   // Routes
+  app.use(dashboardRouter);
+  app.use(seedRouter);
   app.use(healthRouter);
   app.use(quotesRouter);
   app.use(chargesRouter);
@@ -34,7 +39,22 @@ export function createApp() {
   app.use(webhooksRouter);
   app.use(adminRouter);
 
-  // 404 handler
+  // Serve the React dashboard (client/dist) — skip in test env
+  if (process.env['NODE_ENV'] !== 'test') {
+    const clientDist = path.resolve(__dirname, '../../client/dist');
+    app.use(express.static(clientDist));
+    // SPA fallback: return index.html for all non-API, non-asset GET requests
+    app.get(/^(?!\/v1\/).*$/, (_req, res) => {
+      const index = path.join(clientDist, 'index.html');
+      res.sendFile(index, (err) => {
+        if (err) {
+          res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } });
+        }
+      });
+    });
+  }
+
+  // 404 handler (API routes only or when client not built)
   app.use((_req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } });
   });

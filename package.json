@@ -4,7 +4,8 @@
   "description": "Pi Network USD-pegged payment rails — PiPeg service",
   "main": "dist/server.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && npm run build:client",
+    "build:client": "npm --prefix client run build",
     "start": "node dist/server.js",
     "dev": "ts-node src/server.ts",
     "test": "jest --runInBand --forceExit",
@@ -15,6 +16,7 @@
     "test:phase5": "jest --runInBand --forceExit --testPathPattern='tests/phase5'",
     "test:phase6": "jest --runInBand --forceExit --testPathPattern='tests/phase6'",
     "test:concurrency": "jest --runInBand --forceExit --testPathPattern='tests/concurrency'",
+    "test:e2e": "jest --runInBand --forceExit --testPathPattern='tests/e2e'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

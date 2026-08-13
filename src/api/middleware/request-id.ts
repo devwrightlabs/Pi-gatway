@@ -1,12 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 
+import type { Session } from '../../auth/types';
+
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       requestId: string;
       merchantId?: string;
+      pipegSession?: Session;
     }
   }
 }
