@@ -34,10 +34,30 @@ import { getPriceService } from '../../price/service';
 import { getDb, nowMs } from '../../db';
 import { v4 as uuidv4 } from 'uuid';
 import { audit } from '../../audit';
+import { hashPassword, verifyPassword } from '../../auth/password';
+import { listCharges, listRefunds, refundCharge } from '../../payment/service';
 
 const router = Router();
 
 // ── Zod schemas ───────────────────────────────────────────────────────────────
+
+const signUpSchema = z.object({
+  email: z.string().email().max(255),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  businessName: z.string().min(1).max(128).optional(),
+  name: z.string().min(1).max(128).optional(),
+  piUsername: z.string().min(1).max(64).optional(),
+});
+
+const loginSchema = z.object({
+  email: z.string().email().max(255),
+  password: z.string().min(1).max(128),
+});
+
+const dashboardRefundSchema = z.object({
+  usdAmount: z.number().positive().optional(),
+  reason: z.string().max(512).optional(),
+});
 
 const signInSchema = z.object({
   accessToken: z.string().min(1),
@@ -50,6 +70,164 @@ const upgradeSchema = z.object({
 });
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
+
+/**
+ * POST /v1/auth/signup
+ * Self-serve merchant onboarding: creates a merchant account, password credentials,
+ * a dashboard session, and an initial test API key pair (pk_test_... / sk_test_...).
+ */
+router.post(
+  '/v1/auth/signup',
+  asyncHandler(async (req, res) => {
+    const body = signUpSchema.parse(req.body);
+    const merchantName = (body.businessName ?? body.name ?? '').trim();
+    if (!merchantName) {
+      res.status(422).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'businessName (or name) is required',
+        },
+      });
+      return;
+    }
+
+    const email = body.email.trim().toLowerCase();
+    const db = getDb();
+    ensureSessionSchema();
+
+    const existingAccount = db
+      .prepare(`SELECT id FROM merchant_accounts WHERE email=? LIMIT 1`)
+      .get(email) as { id: string } | undefined;
+
+    if (existingAccount) {
+      res.status(409).json({
+        error: {
+          code: 'EMAIL_ALREADY_EXISTS',
+          message: 'An account with this email already exists. Please sign in instead.',
+        },
+      });
+      return;
+    }
+
+    const defaultPiUsername =
+      body.piUsername?.trim() ||
+      `${email.split('@')[0]!.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${uuidv4().slice(0, 6)}`;
+
+    // Create merchant + initial test API key pair immediately
+    const created = createMerchant({
+      name: merchantName,
+      piPayeeUsername: defaultPiUsername,
+      rateLimitTier: 'standard',
+      keyEnv: 'test',
+    });
+
+    const accountId = uuidv4();
+    const now = nowMs();
+    const passwordHash = hashPassword(body.password);
+
+    db.prepare(
+      `INSERT INTO merchant_accounts (id, merchant_id, email, password_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(accountId, created.merchant.id, email, passwordHash, now, now);
+
+    audit(db, {
+      merchantId: created.merchant.id,
+      entityType: 'merchant',
+      entityId: created.merchant.id,
+      action: 'self_serve_signup',
+      details: { email, businessName: merchantName },
+    });
+
+    const session = createSession(`acct_${accountId}`, defaultPiUsername, created.merchant.id, 'free');
+
+    res.status(201).json({
+      sessionToken: `ppsg_${session.id}`,
+      session: {
+        id: session.id,
+        email,
+        piUsername: session.piUsername,
+        tier: session.tier,
+        expiresAt: session.expiresAt,
+      },
+      merchant: {
+        id: created.merchant.id,
+        name: created.merchant.name,
+        email,
+        piPayeeUsername: created.merchant.piPayeeUsername,
+        rateLimitTier: created.merchant.rateLimitTier,
+        status: created.merchant.status,
+      },
+      keys: {
+        publicKey: created.keys.publicKey,
+        secretKey: created.keys.secretKey,
+        publicKeyId: created.keys.publicKeyId,
+        secretKeyId: created.keys.secretKeyId,
+      },
+      warning: 'Save your secret key now — it will not be shown again.',
+    });
+  }),
+);
+
+/**
+ * POST /v1/auth/login
+ * Authenticate a self-serve merchant account with email and password.
+ */
+router.post(
+  '/v1/auth/login',
+  asyncHandler(async (req, res) => {
+    const body = loginSchema.parse(req.body);
+    const email = body.email.trim().toLowerCase();
+    const db = getDb();
+    ensureSessionSchema();
+
+    const account = db
+      .prepare(`SELECT id, merchant_id, email, password_hash FROM merchant_accounts WHERE email=? LIMIT 1`)
+      .get(email) as { id: string; merchant_id: string; email: string; password_hash: string } | undefined;
+
+    if (!account || !verifyPassword(body.password, account.password_hash)) {
+      res.status(401).json({
+        error: {
+          code: 'INVALID_CREDENTIALS',
+          message: 'Invalid email or password',
+        },
+      });
+      return;
+    }
+
+    const merchant = getMerchant(account.merchant_id);
+    if (merchant.status === 'suspended') {
+      res.status(403).json({
+        error: {
+          code: 'MERCHANT_SUSPENDED',
+          message: 'This merchant account is suspended',
+        },
+      });
+      return;
+    }
+
+    const tier: 'free' | 'pro' = merchant.subscriptionTier === 'pro' ? 'pro' : 'free';
+    const session = createSession(`acct_${account.id}`, merchant.piPayeeUsername, merchant.id, tier);
+
+    res.status(200).json({
+      sessionToken: `ppsg_${session.id}`,
+      session: {
+        id: session.id,
+        email: account.email,
+        piUsername: session.piUsername,
+        tier: session.tier,
+        expiresAt: session.expiresAt,
+      },
+      merchant: {
+        id: merchant.id,
+        name: merchant.name,
+        email: account.email,
+        piPayeeUsername: merchant.piPayeeUsername,
+        rateLimitTier: merchant.rateLimitTier,
+        status: merchant.status,
+      },
+    });
+  }),
+);
 
 /**
  * POST /v1/auth/signin
@@ -324,7 +502,7 @@ router.post(
     const price = await svc.getPrice();
     const piAmount = +(PRO_PRICE_USD / price.piUsdRate).toFixed(6);
 
-    const isMock = getConfig_().PI_PRICE_SOURCE === 'mock' || getConfig_().NODE_ENV === 'test';
+    const isMock = getConfig_().NODE_ENV !== 'production' && (getConfig_().PI_PRICE_SOURCE === 'mock' || getConfig_().NODE_ENV === 'test');
 
     if (isMock) {
       // Dev/test: auto-complete upgrade immediately
@@ -380,7 +558,16 @@ router.post(
     const session = req.pipegSession!;
 
     const cfg = getConfig_();
-    const isMock = cfg.PI_PRICE_SOURCE === 'mock' || cfg.NODE_ENV === 'test' || body.piPaymentId.startsWith('mock_');
+    if (cfg.NODE_ENV === 'production' && body.piPaymentId.startsWith('mock_')) {
+      res.status(401).json({
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Mock payment confirmation is disabled in production',
+        },
+      });
+      return;
+    }
+    const isMock = cfg.NODE_ENV !== 'production' && (cfg.PI_PRICE_SOURCE === 'mock' || cfg.NODE_ENV === 'test' || body.piPaymentId.startsWith('mock_'));
 
     if (isMock) {
       await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0);
@@ -399,6 +586,65 @@ router.post(
 
     await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0);
     res.json({ success: true, newTier: 'pro', paymentId: body.piPaymentId });
+  }),
+);
+
+// ── Dashboard: Charges & Refunds ──────────────────────────────────────────────
+
+/**
+ * GET /v1/dashboard/charges
+ */
+router.get(
+  '/v1/dashboard/charges',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const session = req.pipegSession!;
+    if (!session.merchantId) {
+      res.json({ charges: [] });
+      return;
+    }
+    const charges = listCharges(session.merchantId);
+    res.json({ charges });
+  }),
+);
+
+/**
+ * POST /v1/dashboard/charges/:id/refund
+ */
+router.post(
+  '/v1/dashboard/charges/:id/refund',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const session = req.pipegSession!;
+    if (!session.merchantId) {
+      res.status(400).json({ error: { code: 'NO_MERCHANT', message: 'No merchant account linked' } });
+      return;
+    }
+    const body = dashboardRefundSchema.parse(req.body ?? {});
+    const result = await refundCharge({
+      chargeId: req.params['id']!,
+      merchantId: session.merchantId,
+      usdAmount: body.usdAmount,
+      reason: body.reason,
+    });
+    res.status(201).json(result);
+  }),
+);
+
+/**
+ * GET /v1/dashboard/refunds
+ */
+router.get(
+  '/v1/dashboard/refunds',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const session = req.pipegSession!;
+    if (!session.merchantId) {
+      res.json({ refunds: [] });
+      return;
+    }
+    const refunds = listRefunds(session.merchantId);
+    res.json({ refunds });
   }),
 );
 

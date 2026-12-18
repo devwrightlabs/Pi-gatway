@@ -10,6 +10,9 @@ import {
   ChargeNotFoundError,
   ChargeStateError,
   DuplicateChargeError,
+  Refund,
+  RefundStatus,
+  RefundAmountError,
 } from './types';
 import { audit } from '../audit';
 import { logger } from '../logger';
@@ -355,5 +358,186 @@ export function rowToCharge(row: DbCharge): Charge {
     approvedAt: row.approved_at,
     completedAt: row.completed_at,
     failedAt: row.failed_at,
+  };
+}
+
+// ── List Charges ──────────────────────────────────────────────────────────────
+
+export function listCharges(merchantId: string, limit = 100): Array<Charge & { refundedUsdAmount: number }> {
+  const db = getDb();
+  const rows = db
+    .prepare(`SELECT * FROM charges WHERE merchant_id=? ORDER BY created_at DESC LIMIT ?`)
+    .all(merchantId, limit) as DbCharge[];
+
+  return rows.map((row) => {
+    const charge = rowToCharge(row);
+    const refundedUsdAmount = getRefundedUsdAmount(charge.id);
+    return { ...charge, refundedUsdAmount };
+  });
+}
+
+export function getRefundedUsdAmount(chargeId: string): number {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(usd_amount), 0) AS total
+       FROM refunds WHERE charge_id=? AND status='completed'`,
+    )
+    .get(chargeId) as { total: number } | undefined;
+  return +(row?.total ?? 0).toFixed(2);
+}
+
+// ── Refunds ───────────────────────────────────────────────────────────────────
+
+export interface RefundChargeInput {
+  chargeId: string;
+  merchantId: string;
+  usdAmount?: number;
+  reason?: string;
+}
+
+export interface RefundChargeResult {
+  refund: Refund;
+  charge: Charge;
+}
+
+export async function refundCharge(input: RefundChargeInput): Promise<RefundChargeResult> {
+  const db = getDb();
+
+  const refundTxn = db.transaction(() => {
+    const row = requireCharge(db, input.chargeId, input.merchantId);
+
+    if (row.status !== 'completed' && row.status !== 'partially_refunded') {
+      throw new ChargeStateError(input.chargeId, row.status, 'completed');
+    }
+
+    const sumRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(usd_amount), 0) AS total
+         FROM refunds WHERE charge_id=? AND status='completed'`,
+      )
+      .get(input.chargeId) as { total: number } | undefined;
+
+    const alreadyRefundedUsd = +(sumRow?.total ?? 0).toFixed(2);
+    const remainingUsd = +(row.usd_amount - alreadyRefundedUsd).toFixed(2);
+
+    if (remainingUsd <= 0) {
+      throw new ChargeStateError(input.chargeId, 'refunded', 'completed');
+    }
+
+    const refundUsd =
+      input.usdAmount !== undefined ? +Number(input.usdAmount).toFixed(2) : remainingUsd;
+
+    if (!Number.isFinite(refundUsd) || refundUsd <= 0) {
+      throw new RefundAmountError('Refund amount must be greater than 0');
+    }
+
+    if (refundUsd > remainingUsd + 0.0001) {
+      throw new RefundAmountError(
+        `Refund amount ($${refundUsd.toFixed(2)}) exceeds remaining refundable balance ($${remainingUsd.toFixed(2)})`,
+      );
+    }
+
+    const paidPi = row.pi_amount_paid ?? row.pi_amount_quoted;
+    const refundPi = +((refundUsd / row.usd_amount) * paidPi).toFixed(6);
+
+    const now = nowMs();
+    const refundId = uuidv4();
+    const reason = input.reason?.trim() ? input.reason.trim() : null;
+
+    db.prepare(
+      `INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, reason, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)`,
+    ).run(refundId, input.chargeId, input.merchantId, refundUsd, refundPi, reason, now);
+
+    const newTotalRefunded = +(alreadyRefundedUsd + refundUsd).toFixed(2);
+    const newStatus: ChargeStatus =
+      newTotalRefunded >= row.usd_amount - 0.001 ? 'refunded' : 'partially_refunded';
+
+    db.prepare(`UPDATE charges SET status=? WHERE id=? AND merchant_id=?`).run(
+      newStatus,
+      input.chargeId,
+      input.merchantId,
+    );
+
+    audit(db, {
+      merchantId: input.merchantId,
+      entityType: 'refund',
+      entityId: refundId,
+      action: 'created',
+      details: {
+        chargeId: input.chargeId,
+        usdAmount: refundUsd,
+        piAmount: refundPi,
+        reason,
+        chargeStatus: newStatus,
+      },
+    });
+
+    const updatedChargeRow = db
+      .prepare(`SELECT * FROM charges WHERE id=?`)
+      .get(input.chargeId) as DbCharge;
+
+    const refund: Refund = {
+      id: refundId,
+      chargeId: input.chargeId,
+      merchantId: input.merchantId,
+      usdAmount: refundUsd,
+      piAmount: refundPi,
+      reason,
+      status: 'completed',
+      createdAt: now,
+    };
+
+    return { refund, charge: rowToCharge(updatedChargeRow) };
+  });
+
+  const result = refundTxn();
+
+  enqueueWebhook(result.charge, 'charge.refunded').catch((e) =>
+    logger.error({ err: e, chargeId: result.charge.id, refundId: result.refund.id }, 'refund webhook enqueue failed'),
+  );
+
+  logger.info(
+    { refundId: result.refund.id, chargeId: result.charge.id, usdAmount: result.refund.usdAmount },
+    'charge refunded',
+  );
+
+  return result;
+}
+
+export function listRefunds(merchantId: string, chargeId?: string): Refund[] {
+  const db = getDb();
+  const rows = chargeId
+    ? (db
+        .prepare(`SELECT * FROM refunds WHERE merchant_id=? AND charge_id=? ORDER BY created_at DESC`)
+        .all(merchantId, chargeId) as DbRefund[])
+    : (db
+        .prepare(`SELECT * FROM refunds WHERE merchant_id=? ORDER BY created_at DESC`)
+        .all(merchantId) as DbRefund[]);
+  return rows.map(rowToRefund);
+}
+
+interface DbRefund {
+  id: string;
+  charge_id: string;
+  merchant_id: string;
+  usd_amount: number;
+  pi_amount: number;
+  reason: string | null;
+  status: string;
+  created_at: number;
+}
+
+function rowToRefund(row: DbRefund): Refund {
+  return {
+    id: row.id,
+    chargeId: row.charge_id,
+    merchantId: row.merchant_id,
+    usdAmount: row.usd_amount,
+    piAmount: row.pi_amount,
+    reason: row.reason,
+    status: row.status as RefundStatus,
+    createdAt: row.created_at,
   };
 }

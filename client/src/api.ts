@@ -171,3 +171,93 @@ export async function seedDemo(): Promise<SeedResult> {
   if (result.sessionToken) setToken(result.sessionToken);
   return result;
 }
+
+// ── Self-Serve Merchant Auth ──────────────────────────────────────────────────
+
+export interface SignUpInput {
+  email: string;
+  password: string;
+  businessName: string;
+  piUsername?: string;
+}
+
+export interface SignUpResult {
+  sessionToken: string;
+  session: { id: string; email: string; piUsername: string; tier: 'free' | 'pro'; expiresAt: number };
+  merchant: { id: string; name: string; email: string; piPayeeUsername: string; rateLimitTier: string; status: string };
+  keys: {
+    publicKey: string;
+    secretKey: string;
+    publicKeyId: string;
+    secretKeyId: string;
+  };
+  warning: string;
+}
+
+export async function signUp(input: SignUpInput): Promise<SignUpResult> {
+  const result = await apiFetch<SignUpResult>('/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  setToken(result.sessionToken);
+  return result;
+}
+
+export interface LoginInput {
+  email: string;
+  password: string;
+}
+
+export async function login(input: LoginInput): Promise<SignInResult> {
+  const result = await apiFetch<SignInResult>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  setToken(result.sessionToken);
+  return result;
+}
+
+// ── Dashboard: Charges & Refunds ──────────────────────────────────────────────
+
+export interface DashboardCharge {
+  id: string;
+  status: string;
+  usdAmount: number;
+  piAmountQuoted: number;
+  piAmountPaid: number | null;
+  refundedUsdAmount: number;
+  productRef: string | null;
+  createdAt: number;
+  completedAt: number | null;
+}
+
+export interface DashboardRefund {
+  id: string;
+  chargeId: string;
+  usdAmount: number;
+  piAmount: number;
+  reason: string | null;
+  status: string;
+  createdAt: number;
+}
+
+export async function listDashboardCharges(): Promise<{ charges: DashboardCharge[] }> {
+  return apiFetch<{ charges: DashboardCharge[] }>('/dashboard/charges');
+}
+
+export async function listDashboardRefunds(): Promise<{ refunds: DashboardRefund[] }> {
+  return apiFetch<{ refunds: DashboardRefund[] }>('/dashboard/refunds');
+}
+
+export async function refundDashboardCharge(
+  chargeId: string,
+  input: { usdAmount?: number; reason?: string },
+): Promise<{ refund: DashboardRefund; charge: DashboardCharge }> {
+  return apiFetch<{ refund: DashboardRefund; charge: DashboardCharge }>(
+    `/dashboard/charges/${chargeId}/refund`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}

@@ -2,8 +2,10 @@ export type ChargeStatus =
   | 'pending'    // created, waiting for Pi SDK payment
   | 'approved'   // server approved the Pi payment
   | 'completed'  // Pi payment confirmed + entitlement granted
-  | 'failed'     // terminal failure
-  | 'rejected';  // paid amount out of tolerance
+  | 'failed'              // terminal failure
+  | 'rejected'            // paid amount out of tolerance
+  | 'partially_refunded'  // partially refunded
+  | 'refunded';           // fully refunded
 
 export interface Charge {
   id: string;
@@ -73,5 +75,25 @@ export class DuplicateChargeError extends Error {
   constructor(public readonly existingChargeId: string) {
     super(`Charge already exists: ${existingChargeId}`);
     this.name = 'DuplicateChargeError';
+  }
+}
+
+export type RefundStatus = 'pending' | 'completed' | 'failed';
+
+export interface Refund {
+  id: string;
+  chargeId: string;
+  merchantId: string;
+  usdAmount: number;
+  piAmount: number;
+  reason: string | null;
+  status: RefundStatus;
+  createdAt: number;
+}
+
+export class RefundAmountError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RefundAmountError';
   }
 }

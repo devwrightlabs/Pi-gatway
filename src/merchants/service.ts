@@ -13,7 +13,7 @@ import {
   FeeModel,
   RateLimitTier,
 } from './types';
-import { generatePublicKey, generateSecretKey, hashKey, keyPrefix } from './keys';
+import { generatePublicKey, generateSecretKey, hashKey, keyPrefix, KeyEnv } from './keys';
 import { getConfig } from '../config';
 
 // ── Merchant CRUD ─────────────────────────────────────────────────────────────
@@ -27,6 +27,7 @@ export interface CreateMerchantInput {
   feeModel?: FeeModel;
   feeRate?: number;
   subscriptionTier?: string;
+  keyEnv?: KeyEnv;
 }
 
 export interface CreateMerchantResult {
@@ -37,7 +38,7 @@ export interface CreateMerchantResult {
 export function createMerchant(input: CreateMerchantInput): CreateMerchantResult {
   const db = getDb();
   const cfg = getConfig();
-  const env = cfg.PI_TESTNET ? 'test' : 'live';
+  const env = input.keyEnv ?? (cfg.PI_TESTNET ? 'test' : 'live');
 
   const merchantId = uuidv4();
   const now = nowMs();

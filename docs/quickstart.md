@@ -4,9 +4,22 @@ PiPeg is a USD-pegged Pi Network payment service. You get a REST API to create
 price quotes, run the Pi SDK payment flow, and receive webhook callbacks when
 payments complete.
 
-## 1. Get your API keys
+## 1. Get your API keys (Self-Serve Onboarding)
 
-Ask your operator to create a merchant account. You'll receive:
+Create a merchant account directly via the web portal or the self-serve signup endpoint:
+
+```http
+POST /v1/auth/signup
+Content-Type: application/json
+
+{
+  "businessName": "Acme Store",
+  "email": "merchant@acme.example",
+  "password": "your-strong-password"
+}
+```
+
+Response (201) immediately returns your dashboard session token and initial test API key pair:
 
 ```
 publicKey:  pk_test_<48-char-hex>
@@ -14,7 +27,8 @@ secretKey:  sk_test_<48-char-hex>
 ```
 
 Store the **secret key** securely — it's only shown once. The public key is safe
-to embed in client-side code (it can only read catalog data).
+to embed in client-side code (it can only read catalog data). Returning merchants can
+sign in with `POST /v1/auth/login`.
 
 ## 2. Create a quote
 
@@ -233,3 +247,24 @@ Client App               Your Server              PiPeg API            Pi Networ
   │  grant access ◄───────────│                       │                     │
   │                           │◄────────────────────────────── webhook: charge.completed
 ```
+
+## 7. Issue a Refund (Full or Partial)
+
+For any `completed` (or `partially_refunded`) charge, issue a full or partial refund:
+
+```http
+POST /v1/charges/<chargeId>/refund
+Authorization: Bearer sk_test_your_secret_key
+Content-Type: application/json
+
+{
+  "usdAmount": 4.99,
+  "reason": "Customer requested partial refund"
+}
+```
+
+Omit `usdAmount` to refund the full remaining balance. Pi Gateway updates the charge
+status to `partially_refunded` or `refunded`, records the refund in the audit log,
+and enqueues a signed `charge.refunded` webhook if configured.
+
+List refunds via `GET /v1/refunds` or `GET /v1/charges/<chargeId>/refunds`.

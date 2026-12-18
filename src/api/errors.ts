@@ -6,7 +6,9 @@ import {
   ChargeNotFoundError,
   ChargeStateError,
   DuplicateChargeError,
+  RefundAmountError,
 } from '../payment/types';
+import { AuthError } from '../auth/types';
 import {
   MerchantNotFoundError,
   MerchantSuspendedError,
@@ -56,8 +58,12 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     );
     return;
   }
-  if (err instanceof InvalidApiKeyError) {
+  if (err instanceof InvalidApiKeyError || err instanceof AuthError) {
     res.status(401).json(errorEnvelope('UNAUTHORIZED', err.message));
+    return;
+  }
+  if (err instanceof RefundAmountError) {
+    res.status(422).json(errorEnvelope('INVALID_REFUND_AMOUNT', err.message));
     return;
   }
   if (err instanceof MerchantSuspendedError) {

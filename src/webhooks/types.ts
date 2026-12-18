@@ -1,4 +1,4 @@
-export type WebhookEventType = 'charge.completed' | 'charge.failed';
+export type WebhookEventType = 'charge.completed' | 'charge.failed' | 'charge.refunded';
 
 export interface WebhookPayload {
   event: WebhookEventType;

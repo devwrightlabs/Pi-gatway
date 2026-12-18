@@ -25,7 +25,7 @@ async function main() {
     drainWebhookQueue().catch((e) => logger.error({ err: e }, 'webhook drain error'));
   }, 60_000);
 
-  const server = app.listen(cfg.PORT, () => {
+  const server = app.listen(cfg.PORT, '0.0.0.0', () => {
     logger.info(
       { port: cfg.PORT, env: cfg.NODE_ENV, testnet: cfg.PI_TESTNET },
       'PiPeg server started',

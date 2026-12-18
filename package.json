@@ -4,7 +4,7 @@
   "description": "Pi Network USD-pegged payment rails — PiPeg service",
   "main": "dist/server.js",
   "scripts": {
-    "build": "tsc && npm run build:client",
+    "build": "tsc && node -e \"const fs=require('fs');fs.mkdirSync('dist/db',{recursive:true});fs.copyFileSync('src/db/schema.sql','dist/db/schema.sql');\" && npm run build:client",
     "build:client": "npm --prefix client run build",
     "start": "node dist/server.js",
     "dev": "ts-node src/server.ts",

@@ -1,19 +1,26 @@
-/**
- * Pi Network identity verification.
- *
- * LIVE path:  POST https://api.minepi.com/v2/me   (Authorization: Bearer <access_token>)
- * DEV/mock:   deterministic — any token starting with "mock_" returns a seeded user,
- *             matching the pattern used across the other DevWrightLabs apps.
- */
-
 import { PiVerifyResponse, AuthError } from './types';
 import { getConfig } from '../config';
 
+/**
+ * Verify a Pi Network access token against the Pi Network API.
+ *
+ * In production (NODE_ENV === 'production'), mock_ tokens are strictly rejected
+ * and all tokens are verified against the live Pi Network API.
+ * In development / test modes, mock tokens are accepted for local testing.
+ */
 export async function verifyPiAccessToken(accessToken: string): Promise<PiVerifyResponse> {
+  if (!accessToken || typeof accessToken !== 'string' || accessToken.trim() === '') {
+    throw new AuthError('Missing Pi access token');
+  }
+
   const cfg = getConfig();
 
-  // ── Mock path (dev / test) ──────────────────────────────────────────────────
-  if (cfg.PI_PRICE_SOURCE === 'mock' || cfg.NODE_ENV === 'test' || accessToken.startsWith('mock_')) {
+  // Production security gate: never allow mock tokens in production
+  if (cfg.NODE_ENV === 'production') {
+    if (accessToken.startsWith('mock_')) {
+      throw new AuthError('Mock authentication tokens are disabled in production');
+    }
+  } else if (cfg.PI_PRICE_SOURCE === 'mock' || cfg.NODE_ENV === 'test' || accessToken.startsWith('mock_')) {
     return resolveMockToken(accessToken);
   }
 
@@ -44,19 +51,12 @@ export async function verifyPiAccessToken(accessToken: string): Promise<PiVerify
 
 /**
  * Mock token format:  mock_<username>[_pro]
- * Examples:
- *   mock_alice          → free user "alice"
- *   mock_bob_pro        → pro user "bob"
- *   mock_devwright      → free user "devwright"
- *
  * Always deterministic — same token → same identity.
  */
 function resolveMockToken(token: string): PiVerifyResponse {
-  // Strip leading "mock_"
   const rest = token.replace(/^mock_/, '');
   const isPro = rest.endsWith('_pro');
   const username = isPro ? rest.slice(0, -4) : rest || 'mockuser';
-  // Deterministic uid: sha-like but we just use a stable prefix for tests
   const uid = `pi_uid_${username}`;
   return {
     uid,

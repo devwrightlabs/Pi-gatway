@@ -1,9 +1,30 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  signIn, signOut, isLoggedIn, getMe, getPrice, listKeys, rotateKeys, revokeKey,
-  getUsage, initiateUpgrade, seedDemo,
+  signIn,
+  signUp,
+  login,
+  signOut,
+  isLoggedIn,
+  getMe,
+  getPrice,
+  listKeys,
+  rotateKeys,
+  revokeKey,
+  getUsage,
+  initiateUpgrade,
+  seedDemo,
+  listDashboardCharges,
+  listDashboardRefunds,
+  refundDashboardCharge,
+  type MeResult,
+  type PriceResult,
+  type ApiKey,
+  type RotateKeysResult,
+  type UsageResult,
+  type SignUpResult,
+  type DashboardCharge,
+  type DashboardRefund,
 } from './api';
-import type { MeResult, PriceResult, ApiKey, UsageResult, RotateKeysResult } from './api';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -38,22 +59,87 @@ function Card({ children, className = '' }: { children: React.ReactNode; classNa
   );
 }
 
-// ── Sign In Screen ────────────────────────────────────────────────────────────
+// ── Legal Footer ──────────────────────────────────────────────────────────────
+
+function LegalFooter() {
+  return (
+    <footer style={{ marginTop: 24, padding: '12px 0', borderTop: '1px solid #ddd', fontSize: 13 }}>
+      <p>
+        Pi Gateway by DevWright Labs &middot;{' '}
+        <a href="/terms">Terms of Service</a> &middot;{' '}
+        <a href="/privacy">Privacy Policy</a>
+      </p>
+    </footer>
+  );
+}
+
+// ── Sign In / Self-Serve Onboarding Screen (minimal functional scaffold) ──────
 
 function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
+  const [mode, setMode] = useState<'signup' | 'login'>('signup');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [username, setUsername] = useState('');
+
+  // Self-serve fields
+  const [businessName, setBusinessName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [piUsername, setPiUsername] = useState('');
+  const [signupResult, setSignupResult] = useState<SignUpResult | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Dev-only mock sign-in
+  const [devUsername, setDevUsername] = useState('');
+  const isDev = import.meta.env.DEV;
+
+  const copyText = (label: string, val: string) => {
+    navigator.clipboard?.writeText(val);
+    setCopiedKey(label);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleSignUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await signUp({
+        businessName: businessName.trim(),
+        email: email.trim(),
+        password,
+        ...(piUsername.trim() ? { piUsername: piUsername.trim() } : {}),
+      });
+      setSignupResult(res);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      await login({ email: email.trim(), password });
+      onSignedIn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleMockSignIn = async () => {
-    const u = username.trim() || 'devwright';
+    const u = devUsername.trim() || 'devwright';
     setLoading(true);
     setError(null);
     try {
       await signIn(`mock_${u}`);
       onSignedIn();
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setLoading(false);
     }
@@ -65,78 +151,188 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
     try {
       await seedDemo();
       onSignedIn();
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setLoading(false);
     }
   };
 
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-violet-950 via-purple-900 to-indigo-900 p-4">
-      <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-violet-400 to-purple-600 shadow-lg shadow-purple-900/40 mb-4">
-            <span className="text-3xl">π</span>
-          </div>
-          <h1 className="text-3xl font-bold text-white tracking-tight">PiPeg</h1>
-          <p className="text-purple-300 mt-1 text-sm">USD-pegged Pi payment rails</p>
-        </div>
+  if (signupResult) {
+    return (
+      <main style={{ maxWidth: 560, margin: '40px auto', padding: 16 }}>
+        <h1>Merchant Account Created</h1>
+        <p>
+          Welcome, <strong>{signupResult.merchant.name}</strong> ({signupResult.merchant.email}).
+        </p>
+        <p><strong>{signupResult.warning}</strong></p>
 
-        <Card className="!bg-white/10 !border-white/20 backdrop-blur-sm">
-          <h2 className="text-white font-semibold text-lg mb-4">Developer Portal</h2>
-
-          <div className="space-y-3">
-            {/* Mock sign in */}
+        <section style={{ margin: '16px 0', padding: 12, border: '1px solid #ccc' }}>
+          <h2>Your Initial Test API Keys</h2>
+          <div style={{ marginBottom: 12 }}>
+            <label>Public Key</label>
             <div>
-              <label className="text-purple-200 text-xs font-medium block mb-1">Pi Username (dev mode)</label>
-              <input
-                type="text"
-                value={username}
-                onChange={e => setUsername(e.target.value)}
-                placeholder="devwright"
-                className="w-full rounded-xl bg-white/10 border border-white/20 text-white placeholder-purple-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
-                onKeyDown={e => e.key === 'Enter' && handleMockSignIn()}
-              />
+              <code>{signupResult.keys.publicKey}</code>{' '}
+              <button type="button" onClick={() => copyText('pk', signupResult.keys.publicKey)}>
+                {copiedKey === 'pk' ? 'Copied' : 'Copy'}
+              </button>
             </div>
-
-            <button
-              onClick={handleMockSignIn}
-              disabled={loading}
-              className="w-full bg-gradient-to-r from-violet-500 to-purple-600 hover:from-violet-400 hover:to-purple-500 disabled:opacity-50 text-white font-semibold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2"
-            >
-              {loading ? <Spinner /> : <span>π</span>}
-              Sign in with Pi (dev)
-            </button>
-
-            <div className="relative flex items-center gap-2">
-              <div className="flex-1 h-px bg-white/20" />
-              <span className="text-purple-300 text-xs">or</span>
-              <div className="flex-1 h-px bg-white/20" />
-            </div>
-
-            <button
-              onClick={handleDemoSeed}
-              disabled={loading}
-              className="w-full bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white font-semibold py-2.5 px-4 rounded-xl border border-white/20 transition-all flex items-center justify-center gap-2"
-            >
-              🎭 Load Demo Data
-            </button>
           </div>
-
-          {error && (
-            <div className="mt-4 p-3 rounded-xl bg-red-500/20 border border-red-400/30 text-red-200 text-sm">
-              {error}
+          <div>
+            <label>Secret Key (save now)</label>
+            <div>
+              <code>{signupResult.keys.secretKey}</code>{' '}
+              <button type="button" onClick={() => copyText('sk', signupResult.keys.secretKey)}>
+                {copiedKey === 'sk' ? 'Copied' : 'Copy'}
+              </button>
             </div>
-          )}
+          </div>
+        </section>
 
-          <p className="text-purple-300/60 text-xs text-center mt-4">
-            In production, Pi Browser handles authentication
-          </p>
-        </Card>
-      </div>
-    </div>
+        <button type="button" onClick={onSignedIn}>
+          Continue to Dashboard
+        </button>
+
+        <LegalFooter />
+      </main>
+    );
+  }
+
+  return (
+    <main style={{ maxWidth: 480, margin: '40px auto', padding: 16 }}>
+      <h1>Pi Gateway (PiPeg)</h1>
+      <p>USD-pegged Pi Network payment rails — Self-Serve Merchant Portal</p>
+
+      <nav style={{ margin: '16px 0', display: 'flex', gap: 8 }}>
+        <button
+          type="button"
+          onClick={() => { setMode('signup'); setError(null); }}
+          aria-pressed={mode === 'signup'}
+        >
+          Create Merchant Account (Get API Keys)
+        </button>
+        <button
+          type="button"
+          onClick={() => { setMode('login'); setError(null); }}
+          aria-pressed={mode === 'login'}
+        >
+          Sign In
+        </button>
+      </nav>
+
+      {mode === 'signup' ? (
+        <form onSubmit={handleSignUp} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h2>Create Merchant Account</h2>
+          <label>
+            Business Name
+            <br />
+            <input
+              type="text"
+              required
+              value={businessName}
+              onChange={e => setBusinessName(e.target.value)}
+              placeholder="Acme Store"
+              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
+            />
+          </label>
+          <label>
+            Email
+            <br />
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              placeholder="merchant@example.com"
+              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
+            />
+          </label>
+          <label>
+            Password (min 8 characters)
+            <br />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
+            />
+          </label>
+          <label>
+            Pi Username (optional)
+            <br />
+            <input
+              type="text"
+              value={piUsername}
+              onChange={e => setPiUsername(e.target.value)}
+              placeholder="optional_pi_handle"
+              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
+            />
+          </label>
+          <button type="submit" disabled={loading}>
+            {loading ? 'Creating account...' : 'Create Account & Generate API Keys'}
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h2>Merchant Sign In</h2>
+          <label>
+            Email
+            <br />
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              placeholder="merchant@example.com"
+              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
+            />
+          </label>
+          <label>
+            Password
+            <br />
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
+            />
+          </label>
+          <button type="submit" disabled={loading}>
+            {loading ? 'Signing in...' : 'Sign In'}
+          </button>
+        </form>
+      )}
+
+      {error && (
+        <p role="alert" style={{ color: 'crimson', marginTop: 12 }}>
+          {error}
+        </p>
+      )}
+
+      {isDev && (
+        <section style={{ marginTop: 24, paddingTop: 12, borderTop: '1px dashed #ccc' }}>
+          <h3>Development Tools</h3>
+          <input
+            type="text"
+            value={devUsername}
+            onChange={e => setDevUsername(e.target.value)}
+            placeholder="devwright"
+            style={{ padding: 6, border: '1px solid #999', marginRight: 8 }}
+          />
+          <button type="button" onClick={handleMockSignIn} disabled={loading}>
+            Sign in with Pi (dev)
+          </button>{' '}
+          <button type="button" onClick={handleDemoSeed} disabled={loading}>
+            Load Demo Data
+          </button>
+        </section>
+      )}
+
+      <LegalFooter />
+    </main>
   );
 }
 
@@ -498,12 +694,168 @@ function UpgradePanel({ tier, onUpgraded }: { tier: 'free' | 'pro'; onUpgraded: 
   );
 }
 
+// ── Charges & Refunds Panel (minimal functional scaffold) ────────────────────
+
+function ChargesRefundsPanel() {
+  const [charges, setCharges] = useState<DashboardCharge[]>([]);
+  const [refunds, setRefunds] = useState<DashboardRefund[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const [activeChargeId, setActiveChargeId] = useState<string | null>(null);
+  const [refundAmount, setRefundAmount] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [cRes, rRes] = await Promise.all([listDashboardCharges(), listDashboardRefunds()]);
+      setCharges(cRes.charges);
+      setRefunds(rRes.refunds);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  const handleSubmitRefund = async (charge: DashboardCharge) => {
+    const remaining = +(charge.usdAmount - charge.refundedUsdAmount).toFixed(2);
+    const parsedAmount = refundAmount.trim() ? Number(refundAmount.trim()) : undefined;
+    if (!window.confirm(`Confirm refund of $${(parsedAmount ?? remaining).toFixed(2)} for charge ${charge.id}?`)) {
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await refundDashboardCharge(charge.id, {
+        ...(parsedAmount !== undefined ? { usdAmount: parsedAmount } : {}),
+        ...(refundReason.trim() ? { reason: refundReason.trim() } : {}),
+      });
+      setMessage(`Refund ${res.refund.id} completed ($${res.refund.usdAmount.toFixed(2)} / ${res.refund.piAmount} Pi).`);
+      setActiveChargeId(null);
+      setRefundAmount('');
+      setRefundReason('');
+      await loadData();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) return <p>Loading charges and refunds...</p>;
+
+  return (
+    <section>
+      <h2>Charges</h2>
+      {error && <p role="alert" style={{ color: 'crimson' }}>{error}</p>}
+      {message && <p style={{ color: 'green' }}>{message}</p>}
+
+      {charges.length === 0 ? (
+        <p>No charges recorded yet.</p>
+      ) : (
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead>
+            <tr>
+              <th style={{ textAlign: 'left', borderBottom: '1px solid #ccc', padding: 6 }}>Charge ID</th>
+              <th style={{ textAlign: 'left', borderBottom: '1px solid #ccc', padding: 6 }}>Amount (USD)</th>
+              <th style={{ textAlign: 'left', borderBottom: '1px solid #ccc', padding: 6 }}>Refunded</th>
+              <th style={{ textAlign: 'left', borderBottom: '1px solid #ccc', padding: 6 }}>Status</th>
+              <th style={{ textAlign: 'left', borderBottom: '1px solid #ccc', padding: 6 }}>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {charges.map((c) => {
+              const canRefund = c.status === 'completed' || c.status === 'partially_refunded';
+              const remaining = +(c.usdAmount - c.refundedUsdAmount).toFixed(2);
+              return (
+                <tr key={c.id}>
+                  <td style={{ borderBottom: '1px solid #eee', padding: 6 }}><code>{c.id.slice(0, 8)}...</code></td>
+                  <td style={{ borderBottom: '1px solid #eee', padding: 6 }}>${c.usdAmount.toFixed(2)}</td>
+                  <td style={{ borderBottom: '1px solid #eee', padding: 6 }}>${c.refundedUsdAmount.toFixed(2)}</td>
+                  <td style={{ borderBottom: '1px solid #eee', padding: 6 }}>
+                    <strong>{c.status}</strong>
+                  </td>
+                  <td style={{ borderBottom: '1px solid #eee', padding: 6 }}>
+                    {canRefund && activeChargeId !== c.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveChargeId(c.id);
+                          setRefundAmount(remaining.toFixed(2));
+                          setRefundReason('');
+                        }}
+                      >
+                        Refund
+                      </button>
+                    )}
+                    {activeChargeId === c.id && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          max={remaining}
+                          value={refundAmount}
+                          onChange={(e) => setRefundAmount(e.target.value)}
+                          placeholder={`Max ${remaining.toFixed(2)}`}
+                          style={{ padding: 4, border: '1px solid #999' }}
+                        />
+                        <input
+                          type="text"
+                          value={refundReason}
+                          onChange={(e) => setRefundReason(e.target.value)}
+                          placeholder="Reason (optional)"
+                          style={{ padding: 4, border: '1px solid #999' }}
+                        />
+                        <div>
+                          <button type="button" disabled={submitting} onClick={() => handleSubmitRefund(c)}>
+                            {submitting ? 'Processing...' : 'Confirm Refund'}
+                          </button>{' '}
+                          <button type="button" onClick={() => setActiveChargeId(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+
+      <h2 style={{ marginTop: 24 }}>Refund History</h2>
+      {refunds.length === 0 ? (
+        <p>No refunds issued yet.</p>
+      ) : (
+        <ul>
+          {refunds.map((r) => (
+            <li key={r.id}>
+              <code>{r.id.slice(0, 8)}...</code> — Charge <code>{r.chargeId.slice(0, 8)}...</code> —{' '}
+              <strong>${r.usdAmount.toFixed(2)}</strong> ({r.piAmount} Pi) [{r.status}]
+              {r.reason ? ` — ${r.reason}` : ''} ({fmtDate(r.createdAt)})
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 // ── Main Dashboard ────────────────────────────────────────────────────────────
 
 function Dashboard() {
   const [me, setMe] = useState<MeResult | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'home' | 'keys' | 'usage' | 'upgrade'>('home');
+  const [tab, setTab] = useState<'home' | 'keys' | 'charges' | 'usage' | 'upgrade'>('home');
 
   const loadMe = useCallback(async () => {
     try {
@@ -522,7 +874,6 @@ function Dashboard() {
   };
 
   const handleUpgraded = () => {
-    // Reload me to get updated tier
     setTimeout(() => loadMe(), 500);
   };
 
@@ -537,13 +888,13 @@ function Dashboard() {
   const tabs = [
     { id: 'home', label: '🏠 Home' },
     { id: 'keys', label: '🔑 API Keys' },
+    { id: 'charges', label: '💳 Charges & Refunds' },
     { id: 'usage', label: '📊 Usage' },
     { id: 'upgrade', label: me?.tier === 'pro' ? '⭐ Pro' : '🚀 Upgrade' },
   ] as const;
 
   return (
     <div className="min-h-screen bg-gray-50">
-      {/* Header */}
       <header className="bg-gradient-to-r from-violet-950 to-purple-900 text-white px-4 py-3 sticky top-0 z-10 shadow-lg shadow-purple-900/30">
         <div className="max-w-2xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -559,7 +910,6 @@ function Dashboard() {
         </div>
       </header>
 
-      {/* Tab bar */}
       <nav className="bg-white border-b border-gray-100 sticky top-14 z-10">
         <div className="max-w-2xl mx-auto flex overflow-x-auto">
           {tabs.map(t => (
@@ -578,11 +928,9 @@ function Dashboard() {
         </div>
       </nav>
 
-      {/* Content */}
       <main className="max-w-2xl mx-auto p-4 space-y-4">
         {tab === 'home' && (
           <>
-            {/* Merchant info */}
             {me?.merchant && (
               <Card>
                 <h3 className="font-semibold text-gray-900 mb-3">Account</h3>
@@ -612,8 +960,10 @@ function Dashboard() {
           </>
         )}
         {tab === 'keys' && <KeysPanel />}
+        {tab === 'charges' && <ChargesRefundsPanel />}
         {tab === 'usage' && <UsagePanel />}
         {tab === 'upgrade' && <UpgradePanel tier={me?.tier ?? 'free'} onUpgraded={handleUpgraded} />}
+        <LegalFooter />
       </main>
     </div>
   );

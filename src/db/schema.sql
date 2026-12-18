@@ -177,3 +177,29 @@ CREATE TABLE IF NOT EXISTS rate_limit_hits (
   hit_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rate_limit_key ON rate_limit_hits(key, hit_at);
+
+-- ── Self-Serve Merchant Accounts ─────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS merchant_accounts (
+  id            TEXT PRIMARY KEY,
+  merchant_id   TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  email         TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merchant_accounts_email ON merchant_accounts(email);
+CREATE INDEX IF NOT EXISTS idx_merchant_accounts_merchant ON merchant_accounts(merchant_id);
+
+-- ── Refunds ──────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS refunds (
+  id          TEXT PRIMARY KEY,
+  charge_id   TEXT NOT NULL REFERENCES charges(id),
+  merchant_id TEXT NOT NULL REFERENCES merchants(id),
+  usd_amount  REAL NOT NULL,
+  pi_amount   REAL NOT NULL,
+  reason      TEXT,
+  status      TEXT NOT NULL DEFAULT 'completed', -- pending | completed | failed
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_charge ON refunds(charge_id);
+CREATE INDEX IF NOT EXISTS idx_refunds_merchant ON refunds(merchant_id);

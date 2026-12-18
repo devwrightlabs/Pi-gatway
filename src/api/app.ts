@@ -9,6 +9,7 @@ import { webhooksRouter } from './routes/webhooks';
 import { adminRouter } from './routes/admin';
 import { dashboardRouter } from './routes/dashboard';
 import { seedRouter } from './routes/seed';
+import { legalRouter } from './routes/legal';
 import { errorHandler } from './errors';
 
 export function createApp() {
@@ -38,6 +39,7 @@ export function createApp() {
   app.use(catalogRouter);
   app.use(webhooksRouter);
   app.use(adminRouter);
+  app.use(legalRouter);
 
   // Serve the React dashboard (client/dist) — skip in test env
   if (process.env['NODE_ENV'] !== 'test') {
