@@ -108,8 +108,11 @@ export interface ApiKey {
   id: string;
   key_prefix: string;
   key_type: 'public' | 'secret';
+  label?: string | null;
+  env?: 'test' | 'live' | null;
   status: 'active' | 'revoked';
   created_at: number;
+  last_used_at?: number | null;
   revoked_at: number | null;
 }
 
@@ -185,10 +188,11 @@ export const getPublicCheckout = (slug: string) =>
   apiFetch<PublicCheckoutData>(`/public/checkout/${encodeURIComponent(slug)}`);
 
 export const lockPublicCheckoutQuote = (slug: string) =>
-  apiFetch<{ quote: { id: string; piAmount: number; expiresAt: number } }>(
-    `/public/checkout/${encodeURIComponent(slug)}/quote`,
-    { method: 'POST' },
-  );
+  apiFetch<{
+    quote: { id: string; piAmount: number; usdAmount?: number; expiresAt: number };
+    charge: { id: string; quoteId: string; status: string; usdAmount: number; piAmountQuoted: number; clientToken: string };
+    clientToken: string;
+  }>(`/public/checkout/${encodeURIComponent(slug)}/quote`, { method: 'POST' });
 
 // ── Feature 3: Recurring Subscriptions & Invoices ─────────────────────────────
 
@@ -276,7 +280,7 @@ export interface WebhookDeliveryRow {
 }
 
 export const listWebhooks = () =>
-  apiFetch<{ webhookUrl: string | null; deliveries: WebhookDeliveryRow[] }>('/dashboard/webhooks');
+  apiFetch<{ webhookUrl: string | null; webhookSecret?: string; deliveries: WebhookDeliveryRow[] }>('/dashboard/webhooks');
 
 export const updateWebhookConfig = (webhookUrl: string | null) =>
   apiFetch<{ webhookUrl: string | null }>('/dashboard/webhooks/config', {
@@ -456,3 +460,267 @@ export interface AnalyticsResult {
 
 export const getAnalytics = (mode: 'test' | 'live' | 'all' = 'all') =>
   apiFetch<AnalyticsResult>(`/dashboard/analytics?mode=${mode}`);
+
+// ── v3: Scoped API Keys & Rotation ────────────────────────────────────────────
+
+export interface ScopedKeyResult {
+  id: string;
+  rawKey: string;
+  keyPrefix: string;
+  keyType: 'public' | 'secret';
+  env: 'test' | 'live';
+  label: string;
+  status: 'active';
+  createdAt: number;
+  rotatedFromId?: string;
+}
+
+export const createScopedKey = (input: {
+  label?: string;
+  env: 'test' | 'live';
+  keyType: 'publishable' | 'secret' | 'pair';
+}) =>
+  apiFetch<{ key?: ScopedKeyResult; keys?: IssuedKeys; warning: string }>('/dashboard/keys', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const rotateApiKey = (keyId: string) =>
+  apiFetch<{ key: ScopedKeyResult; rotatedFromId: string; warning: string }>(
+    `/dashboard/keys/${encodeURIComponent(keyId)}/rotate`,
+    { method: 'POST' },
+  );
+
+// ── v3 + P0: Public Checkout, Invoice & POS Real Approve / Complete ──────────
+
+export const approvePublicCheckoutCharge = (slug: string, chargeId: string, body: { piPaymentId: string; clientToken: string }) =>
+  apiFetch<{ charge: { id: string; status: string } }>(
+    `/public/checkout/${encodeURIComponent(slug)}/charges/${encodeURIComponent(chargeId)}/approve`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+
+export const completePublicCheckoutCharge = (slug: string, chargeId: string, body: { piPaymentId: string; txid: string; clientToken: string }) =>
+  apiFetch<{ charge: { id: string; status: string }; receiptUrl: string }>(
+    `/public/checkout/${encodeURIComponent(slug)}/charges/${encodeURIComponent(chargeId)}/complete`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+
+export const lockPublicInvoiceQuote = (invoiceId: string) =>
+  apiFetch<{
+    quote: { id: string; piAmount: number; usdAmount: number; piUsdRate: number; expiresAt: number };
+    charge: { id: string; quoteId: string; status: string; usdAmount: number; piAmountQuoted: number; clientToken: string };
+    clientToken: string;
+  }>(`/public/invoices/${encodeURIComponent(invoiceId)}/quote`, { method: 'POST' });
+
+export const approvePublicInvoiceCharge = (invoiceId: string, chargeId: string, body: { piPaymentId: string; clientToken: string }) =>
+  apiFetch<{ charge: { id: string; status: string } }>(
+    `/public/invoices/${encodeURIComponent(invoiceId)}/charges/${encodeURIComponent(chargeId)}/approve`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+
+export const completePublicInvoiceCharge = (invoiceId: string, chargeId: string, body: { piPaymentId: string; txid: string; clientToken: string }) =>
+  apiFetch<{ charge: { id: string; status: string }; invoiceStatus: string; receiptUrl: string }>(
+    `/public/invoices/${encodeURIComponent(invoiceId)}/charges/${encodeURIComponent(chargeId)}/complete`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+
+export interface PublicPosData {
+  pos: {
+    id: string;
+    chargeId: string;
+    merchantName: string;
+    usdAmount: number;
+    piAmount: number;
+    piUsdRate: number;
+    note: string | null;
+    mode: 'test' | 'live';
+    status: string;
+    paidAt: number | null;
+    expiresAt: number;
+    clientToken: string | null;
+  };
+}
+
+export const getPublicPos = (id: string) =>
+  apiFetch<PublicPosData>(`/public/pos/${encodeURIComponent(id)}`);
+
+export const approvePublicSdkCharge = (chargeId: string, body: { piPaymentId: string; clientToken: string }) =>
+  apiFetch<{ charge: { id: string; status: string } }>(
+    `/public/sdk/charges/${encodeURIComponent(chargeId)}/approve`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+
+export const completePublicSdkCharge = (chargeId: string, body: { piPaymentId: string; txid: string; clientToken: string }) =>
+  apiFetch<{ charge: { id: string; status: string }; receiptUrl: string }>(
+    `/public/sdk/charges/${encodeURIComponent(chargeId)}/complete`,
+    { method: 'POST', body: JSON.stringify(body) },
+  );
+
+// ── v3: POS Counter / Tablet QR Terminal ──────────────────────────────────────
+
+export interface PosCharge {
+  id: string;
+  chargeId?: string;
+  charge_id?: string;
+  usdAmount?: number;
+  usd_amount?: number;
+  piAmount?: number;
+  pi_amount?: number;
+  piUsdRate?: number;
+  pi_usd_rate?: number;
+  note: string | null;
+  mode: 'test' | 'live';
+  status: 'pending' | 'completed' | 'expired' | 'cancelled';
+  expiresAt?: number;
+  createdAt?: number;
+  created_at?: number;
+  paidAt?: number | null;
+  paid_at?: number | null;
+}
+
+export const createPosCharge = (input: { usdAmount: number; note?: string; mode: 'test' | 'live' }) =>
+  apiFetch<{ posCharge: PosCharge; payUrl: string; qrPayload: string }>('/dashboard/pos/charges', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const getPosCharge = (id: string) =>
+  apiFetch<{ posCharge: PosCharge }>(`/dashboard/pos/charges/${encodeURIComponent(id)}`);
+
+export const listPosCharges = (mode?: 'test' | 'live') =>
+  apiFetch<{ posCharges: PosCharge[] }>(mode ? `/dashboard/pos/charges?mode=${mode}` : '/dashboard/pos/charges');
+
+export const simulatePosCharge = (id: string) =>
+  apiFetch<{ posCharge: PosCharge; receiptUrl: string }>(
+    `/dashboard/pos/charges/${encodeURIComponent(id)}/simulate`,
+    { method: 'POST' },
+  );
+
+// ── v3: x402 Tester ───────────────────────────────────────────────────────────
+
+export const runX402Test = async (input: {
+  priceUsd?: number;
+  description?: string;
+  mode: 'test' | 'live';
+  action: 'challenge' | 'simulate_and_verify';
+  chargeId?: string;
+}): Promise<{ status: number; data: Record<string, unknown> }> => {
+  const token = getToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const res = await fetch(`${BASE}/dashboard/x402/test`, {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return { status: res.status, data };
+};
+
+// ── v3: Instant Merchant Payment Alerts ───────────────────────────────────────
+
+export interface AlertChannel {
+  id: string;
+  type: 'telegram' | 'discord' | 'push';
+  label: string;
+  target: string;
+  enabled: number;
+  created_at: number;
+}
+
+export interface AlertEventRow {
+  id: string;
+  channel_type: string;
+  event_type: string;
+  title: string;
+  message: string;
+  delivery_status: string;
+  last_error: string | null;
+  created_at: number;
+}
+
+export const listAlertChannels = () => apiFetch<{ channels: AlertChannel[] }>('/dashboard/alerts/channels');
+
+export const createAlertChannel = (input: { type: 'telegram' | 'discord' | 'push'; label: string; target: string }) =>
+  apiFetch<{ channel: AlertChannel }>('/dashboard/alerts/channels', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const deleteAlertChannel = (id: string) =>
+  apiFetch<{ deleted: boolean }>(`/dashboard/alerts/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const sendTestAlert = () =>
+  apiFetch<{ sent: boolean; inAppEventId: string }>('/dashboard/alerts/test', { method: 'POST' });
+
+export const listAlertFeed = () => apiFetch<{ events: AlertEventRow[] }>('/dashboard/alerts/feed');
+
+// ── v3: End-to-End Recurring Subscriptions & Renewals ─────────────────────────
+
+export interface SubscriptionRenewalRow {
+  id: string;
+  subscription_id: string;
+  charge_id: string | null;
+  invoice_id: string | null;
+  usd_amount: number;
+  pi_amount: number;
+  adapter: string;
+  status: string;
+  tx_ref: string | null;
+  created_at: number;
+}
+
+export interface SubscriptionItem {
+  id: string;
+  customer_handle: string;
+  plan_name: string;
+  usd_amount: number;
+  interval: 'weekly' | 'monthly' | 'yearly';
+  status: 'active' | 'paused' | 'cancelled';
+  adapter: 'simulated_pirc2' | 'live_pirc2';
+  mode: 'test' | 'live';
+  next_billing_at: number;
+  last_billed_at: number | null;
+  renewal_count: number;
+  renewals?: SubscriptionRenewalRow[];
+}
+
+export const listSubscriptions = () =>
+  apiFetch<{
+    subscriptions: SubscriptionItem[];
+    mainnetHook: { adapter: string; featureFlag: string; enabled: boolean };
+  }>('/dashboard/subscriptions');
+
+export const createSubscription = (input: {
+  customerHandle: string;
+  planName: string;
+  usdAmount: number;
+  interval: 'weekly' | 'monthly' | 'yearly';
+  mode: 'test' | 'live';
+}) =>
+  apiFetch<{ subscription: SubscriptionItem }>('/dashboard/subscriptions', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const renewSubscriptionNow = (id: string) =>
+  apiFetch<{ renewal: { renewalId: string; chargeId: string; piAmount: number; receiptUrl: string }; subscription: SubscriptionItem }>(
+    `/dashboard/subscriptions/${encodeURIComponent(id)}/renew`,
+    { method: 'POST' },
+  );
+
+export const runDueSubscriptions = () =>
+  apiFetch<{ processed: number; results: Array<{ subscriptionId: string; status: string }> }>(
+    '/dashboard/subscriptions/run-due',
+    { method: 'POST' },
+  );
+
+export const pauseSubscription = (id: string) =>
+  apiFetch<{ subscription: SubscriptionItem }>(`/dashboard/subscriptions/${encodeURIComponent(id)}/pause`, { method: 'POST' });
+
+export const resumeSubscription = (id: string) =>
+  apiFetch<{ subscription: SubscriptionItem }>(`/dashboard/subscriptions/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+
+export const cancelSubscription = (id: string) =>
+  apiFetch<{ subscription: SubscriptionItem }>(`/dashboard/subscriptions/${encodeURIComponent(id)}/cancel`, { method: 'POST' });

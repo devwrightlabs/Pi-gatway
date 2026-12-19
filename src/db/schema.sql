@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS merchants (
   name            TEXT NOT NULL,
   pi_payee_username TEXT NOT NULL,
   webhook_url     TEXT,
+  webhook_secret  TEXT,            -- dedicated whsec_* HMAC signing secret
   buffer_override REAL,            -- NULL = use system default
   rate_limit_tier TEXT NOT NULL DEFAULT 'standard',  -- standard | premium
   fee_model       TEXT NOT NULL DEFAULT 'percentage', -- percentage | subscription | hybrid
@@ -27,9 +28,12 @@ CREATE TABLE IF NOT EXISTS api_keys (
   key_hash    TEXT NOT NULL UNIQUE,  -- SHA-256 of the full raw key
   key_prefix  TEXT NOT NULL,         -- first 12 chars for identification logs
   key_type    TEXT NOT NULL,         -- 'public' | 'secret'
+  label       TEXT,                  -- merchant-defined label
+  env         TEXT NOT NULL DEFAULT 'test', -- 'test' | 'live'
   status      TEXT NOT NULL DEFAULT 'active',  -- active | revoked
-  created_at  INTEGER NOT NULL,
-  revoked_at  INTEGER
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_api_keys_merchant ON api_keys(merchant_id);
@@ -244,3 +248,85 @@ CREATE TABLE IF NOT EXISTS invoices (
 );
 CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status);
+
+-- ── POS Counter / Tablet QR Terminal Charges (v3) ────────────────────────────
+CREATE TABLE IF NOT EXISTS pos_charges (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  charge_id   TEXT NOT NULL REFERENCES charges(id) ON DELETE CASCADE,
+  quote_id    TEXT NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
+  usd_amount  REAL NOT NULL,
+  pi_amount   REAL NOT NULL,
+  pi_usd_rate REAL NOT NULL,
+  note        TEXT,
+  mode        TEXT NOT NULL DEFAULT 'test',
+  status      TEXT NOT NULL DEFAULT 'pending', -- pending | completed | expired | cancelled
+  created_at  INTEGER NOT NULL,
+  paid_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_pos_charges_merchant ON pos_charges(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_pos_charges_charge ON pos_charges(charge_id);
+
+-- ── Instant Merchant Payment Alert Channels & Events (v3) ────────────────────
+CREATE TABLE IF NOT EXISTS alert_channels (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  type        TEXT NOT NULL, -- telegram | discord | push
+  label       TEXT NOT NULL,
+  target      TEXT NOT NULL, -- Discord webhook URL, Telegram botToken:chatId, or push endpoint
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_channels_merchant ON alert_channels(merchant_id);
+
+CREATE TABLE IF NOT EXISTS alert_events (
+  id              TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  channel_id      TEXT REFERENCES alert_channels(id) ON DELETE SET NULL,
+  channel_type    TEXT NOT NULL, -- in_app | telegram | discord | push
+  event_type      TEXT NOT NULL, -- charge.completed | subscription.renewed | refund.recorded | alert.test
+  title           TEXT NOT NULL,
+  message         TEXT NOT NULL,
+  payload         TEXT,          -- JSON payload sent or formatted
+  delivery_status TEXT NOT NULL DEFAULT 'in_app', -- in_app | delivered | failed | queued
+  last_error      TEXT,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_events_merchant ON alert_events(merchant_id, created_at DESC);
+
+-- ── Recurring Subscriptions & Renewals (v3) ──────────────────────────────────
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id              TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  customer_handle TEXT NOT NULL,
+  plan_name       TEXT NOT NULL,
+  usd_amount      REAL NOT NULL,
+  interval        TEXT NOT NULL DEFAULT 'monthly', -- weekly | monthly | yearly
+  status          TEXT NOT NULL DEFAULT 'active',  -- active | paused | cancelled
+  adapter         TEXT NOT NULL DEFAULT 'simulated_pirc2', -- simulated_pirc2 | live_pirc2
+  mode            TEXT NOT NULL DEFAULT 'test',    -- test | live
+  next_billing_at INTEGER NOT NULL,
+  last_billed_at  INTEGER,
+  renewal_count   INTEGER NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_merchant ON subscriptions(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_due ON subscriptions(status, next_billing_at);
+
+CREATE TABLE IF NOT EXISTS subscription_renewals (
+  id              TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  charge_id       TEXT REFERENCES charges(id) ON DELETE SET NULL,
+  invoice_id      TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+  usd_amount      REAL NOT NULL,
+  pi_amount       REAL NOT NULL,
+  adapter         TEXT NOT NULL, -- simulated_pirc2 | live_pirc2
+  status          TEXT NOT NULL DEFAULT 'succeeded', -- succeeded | failed
+  tx_ref          TEXT,
+  error_message   TEXT,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sub_renewals_sub ON subscription_renewals(subscription_id, created_at DESC);

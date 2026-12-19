@@ -107,7 +107,7 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
         .expect(200);
 
       // Configure webhook URL on merchant
-      updateMerchant(signup.body.merchant.id, { webhookUrl: 'http://127.0.0.1:9/webhook' });
+      updateMerchant(signup.body.merchant.id, { webhookUrl: 'https://hooks.example.com/webhook' });
 
       const sk = signup.body.keys.secretKey as string;
       const charge = await createCompletedCharge(sk, 25);

@@ -4,7 +4,8 @@ import { getConfig } from '../config';
 import { Charge } from '../payment/types';
 import { WebhookPayload, WebhookEventType, WebhookDelivery, DeliveryStatus } from './types';
 import { buildSignatureHeader } from './verify';
-import { getMerchant as getMerchantSvc } from '../merchants/service';
+import { ensureMerchantWebhookSecret, getMerchant as getMerchantSvc } from '../merchants/service';
+import { validateWebhookUrl } from './ssrf';
 import { audit } from '../audit';
 import { logger } from '../logger';
 
@@ -15,12 +16,13 @@ export async function enqueueWebhook(charge: Charge, event: WebhookEventType): P
   const merchant = getMerchantSvc(charge.merchantId);
   if (!merchant.webhookUrl) return; // no webhook configured
 
-  // Get merchant secret key for signing
-  const secretKey = getMerchantSecretKeyRaw(charge.merchantId);
-  if (!secretKey) {
-    logger.warn({ merchantId: charge.merchantId }, 'no active secret key for webhook signing');
+  const ssrf = validateWebhookUrl(merchant.webhookUrl);
+  if (!ssrf.ok) {
+    logger.warn({ merchantId: charge.merchantId, reason: ssrf.reason }, 'blocked outbound webhook URL by SSRF policy');
     return;
   }
+  // Use dedicated per-merchant whsec_* signing secret (NEVER an API key or its hash)
+  const secretKey = ensureMerchantWebhookSecret(charge.merchantId);
 
   const payload: WebhookPayload = {
     event,
@@ -72,6 +74,11 @@ export async function attemptDelivery(
   const cfg = getConfig();
   const now = nowMs();
 
+  const ssrfCheck = validateWebhookUrl(webhookUrl);
+  if (!ssrfCheck.ok) {
+    db.prepare(`UPDATE webhook_deliveries SET status='exhausted', last_attempt_at=?, last_error=? WHERE id=?`).run(now, ssrfCheck.reason ?? 'Blocked by SSRF policy', deliveryId);
+    return false;
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), cfg.WEBHOOK_DELIVERY_TIMEOUT_MS);
 
@@ -188,26 +195,6 @@ export async function redeliverWebhook(deliveryId: string, merchantId: string): 
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function getMerchantSecretKeyRaw(_merchantId: string): string | null {
-  // We store hashes, not raw keys. For signing, we use the merchant's secret key hash
-  // as the HMAC secret — this is a deliberate design: the operator knows all key hashes,
-  // and merchants verify by re-hashing their own key to compare.
-  //
-  // In production, the merchant's raw secret key is the signing secret.
-  // Since we only store hashes, we use the hash itself as the HMAC input.
-  // Merchants are told: sign_secret = SHA256(your_secret_key).
-  //
-  // This is consistent and verifiable on both sides without storing raw keys.
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT key_hash FROM api_keys
-       WHERE merchant_id=? AND key_type='secret' AND status='active'
-       ORDER BY created_at DESC LIMIT 1`,
-    )
-    .get(_merchantId) as { key_hash: string } | undefined;
-  return row?.key_hash ?? null;
-}
 
 interface DbDelivery {
   id: string;

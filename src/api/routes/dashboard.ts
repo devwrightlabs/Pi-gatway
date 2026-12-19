@@ -29,8 +29,9 @@ import {
 } from '../../auth/session-store';
 import {
   createMerchant,
+  createScopedApiKey,
   getMerchant,
-  rotateKeys,
+  rotateSingleApiKey,
 } from '../../merchants/service';
 import { getCurrentUsage } from '../../metering/service';
 import { getPriceService } from '../../price/service';
@@ -279,13 +280,15 @@ router.get(
     const db = getDb();
     const keys = db
       .prepare(
-        `SELECT id, key_prefix, key_type, status, created_at, revoked_at
+        `SELECT id, key_prefix, key_type, label, env, status, created_at, last_used_at, revoked_at
          FROM api_keys WHERE merchant_id=? ORDER BY created_at DESC`,
       )
       .all(session.merchantId) as Array<{
         id: string;
         key_prefix: string;
         key_type: string;
+        label: string | null;
+        env: string | null;
         status: string;
         created_at: number;
         revoked_at: number | null;
@@ -306,10 +309,101 @@ router.post(
       res.status(400).json({ error: { code: 'NO_MERCHANT', message: 'No merchant account linked to this session' } });
       return;
     }
-    const keys = rotateKeys(session.merchantId);
+    const body = (req.body ?? {}) as {
+      label?: string;
+      env?: string;
+      keyType?: string;
+    };
+
+    // Scoped single-key or labeled-pair creation
+    if (body.keyType || body.label || body.env) {
+      const env: 'test' | 'live' = body.env === 'live' ? 'live' : 'test';
+      if (body.env && body.env !== 'test' && body.env !== 'live') {
+        res.status(400).json({ error: { code: 'INVALID_ENV', message: "env must be 'test' or 'live'" } });
+        return;
+      }
+      const rawType = (body.keyType ?? 'pair').toLowerCase();
+      if (rawType === 'publishable' || rawType === 'public' || rawType === 'secret') {
+        const keyType = rawType === 'secret' ? 'secret' : 'public';
+        const created = createScopedApiKey(session.merchantId, {
+          label: body.label,
+          env,
+          keyType,
+        });
+        res.status(201).json({
+          key: created,
+          warning: 'Copy this key now — it is hashed with SHA-256 and will never be shown again.',
+        });
+        return;
+      }
+      if (rawType !== 'pair') {
+        res.status(400).json({
+          error: { code: 'INVALID_KEY_TYPE', message: "keyType must be 'publishable', 'secret', or 'pair'" },
+        });
+        return;
+      }
+      const pub = createScopedApiKey(session.merchantId, {
+        label: body.label ? `${body.label} (Publishable)` : undefined,
+        env,
+        keyType: 'public',
+      });
+      const sec = createScopedApiKey(session.merchantId, {
+        label: body.label ? `${body.label} (Secret)` : undefined,
+        env,
+        keyType: 'secret',
+      });
+      res.status(201).json({
+        keys: {
+          publicKey: pub.rawKey,
+          secretKey: sec.rawKey,
+          publicKeyId: pub.id,
+          secretKeyId: sec.id,
+          env,
+          label: body.label?.trim() || null,
+        },
+        warning: 'Copy these keys now — they are hashed with SHA-256 and will never be shown again.',
+      });
+      return;
+    }
+
+    // Non-destructive default: issue a fresh test key pair WITHOUT revoking existing keys
+    const pub = createScopedApiKey(session.merchantId, { env: 'test', keyType: 'public' });
+    const sec = createScopedApiKey(session.merchantId, { env: 'test', keyType: 'secret' });
     res.status(201).json({
-      keys,
+      keys: {
+        publicKey: pub.rawKey,
+        secretKey: sec.rawKey,
+        publicKeyId: pub.id,
+        secretKeyId: sec.id,
+        env: 'test',
+        label: null,
+      },
       warning: 'Save these keys now — the secret key will not be shown again.',
+    });
+  }),
+);
+
+/**
+ * POST /v1/dashboard/keys/:keyId/rotate — revoke old key & issue replacement with same scope/label
+ */
+router.post(
+  '/v1/dashboard/keys/:keyId/rotate',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const session = req.pipegSession!;
+    if (!session.merchantId) {
+      res.status(400).json({ error: { code: 'NO_MERCHANT', message: 'No merchant account linked' } });
+      return;
+    }
+    const rotated = rotateSingleApiKey(session.merchantId, req.params['keyId']!);
+    if (!rotated) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Key not found' } });
+      return;
+    }
+    res.status(201).json({
+      key: rotated,
+      rotatedFromId: rotated.rotatedFromId,
+      warning: 'Old key revoked immediately. Copy this replacement key now — it will never be shown again.',
     });
   }),
 );

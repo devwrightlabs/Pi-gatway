@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, nowMs } from '../db';
 import { audit } from '../audit';
@@ -119,6 +120,30 @@ export function createMerchant(input: CreateMerchantInput): CreateMerchantResult
   };
 }
 
+/** Generate a dedicated per-merchant webhook signing secret: whsec_<48 hex chars>. */
+export function generateWebhookSecret(): string {
+  return `whsec_${crypto.randomBytes(24).toString('hex')}`;
+}
+
+/**
+ * Return the merchant's dedicated whsec_* signing secret, lazily generating
+ * and persisting one if the merchant row was created prior to v3.
+ * NEVER uses or hashes any API key.
+ */
+export function ensureMerchantWebhookSecret(merchantId: string): string {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT webhook_secret FROM merchants WHERE id=?`)
+    .get(merchantId) as { webhook_secret: string | null } | undefined;
+  if (!row) throw new MerchantNotFoundError(merchantId);
+  if (row.webhook_secret && row.webhook_secret.startsWith('whsec_')) {
+    return row.webhook_secret;
+  }
+  const secret = generateWebhookSecret();
+  db.prepare(`UPDATE merchants SET webhook_secret=?, updated_at=? WHERE id=?`).run(secret, nowMs(), merchantId);
+  return secret;
+}
+
 export function getMerchant(merchantId: string): Merchant {
   const db = getDb();
   const row = db.prepare(`SELECT * FROM merchants WHERE id=?`).get(merchantId) as DbMerchant | undefined;
@@ -228,6 +253,7 @@ export function resolveApiKey(rawKey: string, keyType: 'public' | 'secret' = 'se
   if (!row) throw new InvalidApiKeyError();
   if (row.merchant_status === 'suspended') throw new MerchantSuspendedError(row.merchant_id);
 
+  db.prepare(`UPDATE api_keys SET last_used_at=? WHERE id=?`).run(nowMs(), row.id);
   const merchant = getMerchant(row.merchant_id);
   return {
     merchant,
@@ -236,6 +262,122 @@ export function resolveApiKey(rawKey: string, keyType: 'public' | 'secret' = 'se
 }
 
 /** Rotate keys: revoke old keys and issue fresh ones. Returns new raw keys (shown once). */
+export interface ScopedApiKeyResult {
+  id: string;
+  rawKey: string;
+  keyPrefix: string;
+  keyType: 'public' | 'secret';
+  env: 'test' | 'live';
+  label: string;
+  status: 'active';
+  createdAt: number;
+  rotatedFromId?: string;
+}
+
+/**
+ * Create a single scoped & labeled API key (publishable pk_* or secret sk_*).
+ * Stores ONLY the SHA-256 hash; caller receives rawKey exactly once.
+ */
+export function createScopedApiKey(
+  merchantId: string,
+  opts: {
+    label?: string;
+    env?: 'test' | 'live';
+    keyType: 'public' | 'secret';
+  },
+): ScopedApiKeyResult {
+  requireActiveMerchant(merchantId);
+  const db = getDb();
+  const now = nowMs();
+  const env: 'test' | 'live' = opts.env === 'live' ? 'live' : 'test';
+  const label = (opts.label?.trim() || `${env === 'live' ? 'Live' : 'Test'} ${opts.keyType === 'public' ? 'Publishable' : 'Secret'} Key`).slice(0, 64);
+  const id = uuidv4();
+  const rawKey = opts.keyType === 'public' ? generatePublicKey(env) : generateSecretKey(env);
+  const prefix = keyPrefix(rawKey);
+
+  db.prepare(
+    `INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, key_type, label, env, status, created_at)
+     VALUES (?,?,?,?,?,?,?,'active',?)`,
+  ).run(id, merchantId, hashKey(rawKey), prefix, opts.keyType, label, env, now);
+
+  audit(db, {
+    merchantId,
+    entityType: 'key',
+    entityId: id,
+    action: 'created',
+    details: { keyType: opts.keyType, env, label, prefix },
+  });
+
+  return {
+    id,
+    rawKey,
+    keyPrefix: prefix,
+    keyType: opts.keyType,
+    env,
+    label,
+    status: 'active',
+    createdAt: now,
+  };
+}
+
+/**
+ * Rotate a single API key by ID: revokes the old key and issues a replacement
+ * with the same keyType, env, and label. Returns the new rawKey once.
+ */
+export function rotateSingleApiKey(merchantId: string, keyId: string): ScopedApiKeyResult | null {
+  requireActiveMerchant(merchantId);
+  const db = getDb();
+  const existing = db
+    .prepare(`SELECT id, key_type, env, label, status FROM api_keys WHERE id=? AND merchant_id=?`)
+    .get(keyId, merchantId) as
+    | { id: string; key_type: 'public' | 'secret'; env: string | null; label: string | null; status: string }
+    | undefined;
+
+  if (!existing) return null;
+
+  const env: 'test' | 'live' = existing.env === 'live' ? 'live' : 'test';
+  const keyType: 'public' | 'secret' = existing.key_type === 'public' ? 'public' : 'secret';
+  const label = existing.label || `${env === 'live' ? 'Live' : 'Test'} ${keyType === 'public' ? 'Publishable' : 'Secret'} Key`;
+  const now = nowMs();
+  const newId = uuidv4();
+  const rawKey = keyType === 'public' ? generatePublicKey(env) : generateSecretKey(env);
+  const prefix = keyPrefix(rawKey);
+
+  const tx = db.transaction(() => {
+    db.prepare(`UPDATE api_keys SET status='revoked', revoked_at=? WHERE id=? AND merchant_id=?`).run(
+      now,
+      existing.id,
+      merchantId,
+    );
+    db.prepare(
+      `INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, key_type, label, env, status, created_at)
+       VALUES (?,?,?,?,?,?,?,'active',?)`,
+    ).run(newId, merchantId, hashKey(rawKey), prefix, keyType, label, env, now);
+
+    audit(db, {
+      merchantId,
+      entityType: 'key',
+      entityId: newId,
+      action: 'rotated',
+      details: { rotatedFromId: existing.id, keyType, env, label, prefix },
+    });
+  });
+
+  tx();
+
+  return {
+    id: newId,
+    rawKey,
+    keyPrefix: prefix,
+    keyType,
+    env,
+    label,
+    status: 'active',
+    createdAt: now,
+    rotatedFromId: existing.id,
+  };
+}
+
 export function rotateKeys(merchantId: string): KeyPair {
   const db = getDb();
   getMerchant(merchantId);

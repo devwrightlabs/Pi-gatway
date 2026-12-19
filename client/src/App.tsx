@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
-import { PublicCheckoutPage, PublicInvoicePage, PublicReceiptPage } from './components/PublicPages';
+import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
+import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
 import { CheckoutTab } from './components/CheckoutTab';
 import { BillingTab } from './components/BillingTab';
@@ -9,7 +10,7 @@ import { DevTab } from './components/DevTab';
 import { ErrorState, LoadingSkeleton, SuccessToast } from './components/States';
 import { HomeIcon, LinkIcon, PiMarkIcon, ReceiptIcon, RepeatIcon, TerminalIcon } from './components/Icons';
 
-type TabKey = 'home' | 'checkout' | 'billing' | 'ledger' | 'dev';
+type TabKey = 'home' | 'pos' | 'checkout' | 'billing' | 'ledger' | 'dev';
 
 declare global {
   interface Window {
@@ -23,8 +24,11 @@ declare global {
   }
 }
 
-function resolvePublicRoute(): { type: 'checkout' | 'invoice' | 'receipt'; param: string } | null {
+function resolvePublicRoute(): { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string } | null {
   const path = window.location.pathname;
+  if (path === '/pos' || path === '/pos/') return { type: 'pos_terminal', param: '' };
+  const posPayMatch = path.match(/^\/pay\/pos\/([^/]+)\/?$/);
+  if (posPayMatch) return { type: 'pos_pay', param: decodeURIComponent(posPayMatch[1]) };
   const payMatch = path.match(/^\/pay\/([^/]+)\/?$/);
   if (payMatch) return { type: 'checkout', param: decodeURIComponent(payMatch[1]) };
   const invMatch = path.match(/^\/invoice\/([^/]+)\/?$/);
@@ -36,6 +40,8 @@ function resolvePublicRoute(): { type: 'checkout' | 'invoice' | 'receipt'; param
 
 export default function App() {
   const publicRoute = resolvePublicRoute();
+  if (publicRoute?.type === 'pos_pay') return <PublicPosPage id={publicRoute.param} />;
+  if (publicRoute?.type === 'pos_terminal') return <PosTab mode="test" onToast={() => {}} standalone />;
   if (publicRoute?.type === 'checkout') return <PublicCheckoutPage slug={publicRoute.param} />;
   if (publicRoute?.type === 'invoice') return <PublicInvoicePage id={publicRoute.param} />;
   if (publicRoute?.type === 'receipt') return <PublicReceiptPage id={publicRoute.param} />;
@@ -51,6 +57,7 @@ const MerchantShell: React.FC = () => {
   const [signingIn, setSigningIn] = useState(false);
 
   const [tab, setTab] = useState<TabKey>('home');
+  const [devSubTab, setDevSubTab] = useState<'keys' | 'webhooks' | 'x402' | 'plugins' | 'alerts'>('keys');
   const [mode, setMode] = useState<'test' | 'live'>('test');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -200,6 +207,21 @@ const MerchantShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTab('pos')}
+              className={`min-h-[30px] px-2.5 rounded-full text-[11px] font-bold transition ${tab === 'pos' ? 'bg-[#0F6B70] text-white' : 'bg-[#F5EFE6] text-[#0F6B70]'}`}
+            >
+              POS
+            </button>
+            <button
+              type="button"
+              aria-label="Alerts"
+              onClick={() => { setDevSubTab('alerts'); setTab('dev'); }}
+              className="min-h-[30px] px-2 rounded-full bg-white border border-[#E2E8F0] text-[12px]"
+            >
+              🔔
+            </button>
             {/* Feature 7: Test-Mode vs Live-Mode Toggle */}
             <div className="inline-flex p-0.5 rounded-full bg-[#E2E8F0]" role="group" aria-label="Environment mode">
               <button
@@ -249,7 +271,8 @@ const MerchantShell: React.FC = () => {
             {tab === 'checkout' && <CheckoutTab mode={mode} merchantName={merchantName} onToast={showToast} />}
             {tab === 'billing' && <BillingTab mode={mode} onToast={showToast} />}
             {tab === 'ledger' && <LedgerTab mode={mode} onToast={showToast} />}
-            {tab === 'dev' && <DevTab onToast={showToast} />}
+            {tab === 'pos' && <PosTab mode={mode} onToast={showToast} />}
+        {tab === 'dev' && <DevTab mode={mode} initialSubTab={devSubTab} onToast={showToast} />}
           </>
         )}
       </main>

@@ -2,7 +2,15 @@ import React, { useEffect, useState, useCallback } from 'react';
 import {
   getPublicCheckout,
   lockPublicCheckoutQuote,
+  approvePublicCheckoutCharge,
+  completePublicCheckoutCharge,
   getPublicInvoice,
+  lockPublicInvoiceQuote,
+  approvePublicInvoiceCharge,
+  completePublicInvoiceCharge,
+  getPublicPos,
+  approvePublicSdkCharge,
+  completePublicSdkCharge,
   getPublicReceipt,
   type PublicCheckoutData,
   type PublicInvoiceData,
@@ -49,7 +57,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
     setPaying(true);
     setStepMsg('Locking live Pi quote...');
     try {
-      const { quote } = await lockPublicCheckoutQuote(slug);
+      const { quote, charge, clientToken } = await lockPublicCheckoutQuote(slug);
       const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
       if (!piSdk) {
         setStepMsg(`Quote locked (${fmtPi(quote.piAmount)} Pi). Open this link in the Pi Browser to confirm in your Pi Wallet.`);
@@ -64,14 +72,31 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
         {
           amount: quote.piAmount,
           memo: `${data.checkout.title} — ${data.checkout.displayName}`,
-          metadata: { quoteId: quote.id, slug },
+          metadata: { quoteId: quote.id, chargeId: charge.id, slug },
         },
         {
-          onReadyForServerApproval: () => setStepMsg('Approving payment with merchant...'),
-          onReadyForServerCompletion: () => {
-            setStepMsg('Payment confirmed.');
-            setToast('Payment sent');
-            setPaying(false);
+          onReadyForServerApproval: async (paymentId: string) => {
+            setStepMsg('Approving payment with merchant...');
+            try {
+              await approvePublicCheckoutCharge(slug, charge.id, { piPaymentId: paymentId, clientToken });
+              setStepMsg('Approved! Waiting for Pi blockchain settlement...');
+            } catch (err) {
+              setStepMsg(err instanceof Error ? err.message : 'Server approval failed. You were not charged.');
+              setPaying(false);
+            }
+          },
+          onReadyForServerCompletion: async (paymentId: string, txid: string) => {
+            setStepMsg('Verifying settlement on Pi Network...');
+            try {
+              const res = await completePublicCheckoutCharge(slug, charge.id, { piPaymentId: paymentId, txid, clientToken });
+              setStepMsg('Payment confirmed! Opening receipt...');
+              setToast('Payment confirmed');
+              setPaying(false);
+              if (res.receiptUrl) window.location.href = res.receiptUrl;
+            } catch (err) {
+              setStepMsg(err instanceof Error ? err.message : 'Settlement verification failed.');
+              setPaying(false);
+            }
           },
           onCancel: () => {
             setStepMsg('Payment cancelled. You were not charged.');
@@ -233,10 +258,58 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
 // ── Public Invoice / Recurring Billing Page (/invoice/:id) ───────────────────
 
 export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
+  const [invPaying, setInvPaying] = useState(false);
+  const [invStepMsg, setInvStepMsg] = useState<string | null>(null);
+  const handlePayInvoice = async (invTitle: string) => {
+    setInvPaying(true);
+    setInvStepMsg('Locking live Pi quote for invoice...');
+    try {
+      const { quote, charge, clientToken } = await lockPublicInvoiceQuote(id);
+      const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
+      if (!piSdk) {
+        setInvStepMsg(`Quote locked (${fmtPi(quote.piAmount)} Pi). Open this invoice in the Pi Browser to confirm in your Pi Wallet.`);
+        setInvPaying(false);
+        return;
+      }
+      await piSdk.init({ version: '2.0' });
+      piSdk.createPayment(
+        { amount: quote.piAmount, memo: `Invoice: ${invTitle}`, metadata: { invoiceId: id, chargeId: charge.id } },
+        {
+          onReadyForServerApproval: async (paymentId: string) => {
+            setInvStepMsg('Approving invoice payment...');
+            try {
+              await approvePublicInvoiceCharge(id, charge.id, { piPaymentId: paymentId, clientToken });
+              setInvStepMsg('Approved! Confirming on Pi Network...');
+            } catch (err) {
+              setInvStepMsg(err instanceof Error ? err.message : 'Approval failed. You were not charged.');
+              setInvPaying(false);
+            }
+          },
+          onReadyForServerCompletion: async (paymentId: string, txid: string) => {
+            setInvStepMsg('Confirming settlement...');
+            try {
+              const res = await completePublicInvoiceCharge(id, charge.id, { piPaymentId: paymentId, txid, clientToken });
+              setInvStepMsg('Invoice paid!');
+              setInvPaying(false);
+              if (res.receiptUrl) window.location.href = res.receiptUrl;
+            } catch (err) {
+              setInvStepMsg(err instanceof Error ? err.message : 'Settlement verification failed.');
+              setInvPaying(false);
+            }
+          },
+          onCancel: () => { setInvStepMsg('Payment cancelled. You were not charged.'); setInvPaying(false); },
+          onError: () => { setInvStepMsg('Payment did not go through. You were not charged.'); setInvPaying(false); },
+        },
+      );
+    } catch (e) {
+      setInvStepMsg(e instanceof Error ? e.message : 'Could not lock invoice quote.');
+      setInvPaying(false);
+    }
+  };
   const [data, setData] = useState<PublicInvoiceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -312,9 +385,9 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>. You&apos;ll confirm it in your Pi Wallet.
                 </p>
 
-                {statusMsg && (
+                {(invStepMsg || statusMsg) && (
                   <div className="rounded-xl bg-white border border-[#E2E8F0] p-3.5 text-[14px] text-[#0F172A]">
-                    {statusMsg}
+                    {invStepMsg || statusMsg}
                   </div>
                 )}
               </div>
@@ -333,11 +406,8 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                 ) : (
                   <button
                     type="button"
-                    onClick={() =>
-                      setStatusMsg(
-                        `Open this invoice link in the Pi Browser to confirm ${fmtPi(data.quotePreview.totalPi)} Pi in your Pi Wallet.`,
-                      )
-                    }
+                    disabled={invPaying}
+                    onClick={() => handlePayInvoice(data.invoice.title)}
                     className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[16px] font-semibold transition"
                   >
                     Send {fmtPi(data.quotePreview.totalPi)} Pi
@@ -478,6 +548,152 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
         </main>
       </div>
       <SuccessToast message={toast} />
+    </div>
+  );
+};
+
+
+// ── Public POS Customer Payment Screen (/pay/pos/:id) ────────────────────────
+
+export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
+  const [pos, setPos] = useState<Awaited<ReturnType<typeof getPublicPos>>['pos'] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [paying, setPaying] = useState(false);
+  const [stepMsg, setStepMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getPublicPos(id);
+      setPos(res.pos);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to load POS payment details.');
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handlePayPos = async () => {
+    if (!pos) return;
+    setPaying(true);
+    setStepMsg('Opening Pi Wallet...');
+    try {
+      const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
+      if (!piSdk) {
+        setStepMsg(`Open this page in the Pi Browser to pay ${fmtPi(pos.piAmount)} Pi to ${pos.merchantName}.`);
+        setPaying(false);
+        return;
+      }
+      await piSdk.init({ version: '2.0' });
+      piSdk.createPayment(
+        {
+          amount: pos.piAmount,
+          memo: pos.note || `POS Payment — ${pos.merchantName}`,
+          metadata: { posId: pos.id, chargeId: pos.chargeId },
+        },
+        {
+          onReadyForServerApproval: async (paymentId: string) => {
+            setStepMsg('Approving payment with merchant...');
+            try {
+              await approvePublicSdkCharge(pos.chargeId, { piPaymentId: paymentId, clientToken: pos.clientToken ?? '' });
+              setStepMsg('Approved! Confirming on Pi Network...');
+            } catch (err) {
+              setStepMsg(err instanceof Error ? err.message : 'Approval failed. You were not charged.');
+              setPaying(false);
+            }
+          },
+          onReadyForServerCompletion: async (paymentId: string, txid: string) => {
+            setStepMsg('Finalizing receipt...');
+            try {
+              const res = await completePublicSdkCharge(pos.chargeId, { piPaymentId: paymentId, txid, clientToken: pos.clientToken ?? '' });
+              setToast('Payment confirmed');
+              setPaying(false);
+              if (res.receiptUrl) window.location.href = res.receiptUrl;
+              else await load();
+            } catch (err) {
+              setStepMsg(err instanceof Error ? err.message : 'Completion verification failed.');
+              setPaying(false);
+            }
+          },
+          onCancel: () => {
+            setStepMsg('Payment cancelled. You were not charged.');
+            setPaying(false);
+          },
+          onError: () => {
+            setStepMsg('Payment did not go through. You were not charged.');
+            setPaying(false);
+          },
+        },
+      );
+    } catch (e) {
+      setStepMsg(e instanceof Error ? e.message : 'Unable to start payment.');
+      setPaying(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+      <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-6 flex-1 flex flex-col justify-between">
+        <header className="flex items-center justify-between mb-4">
+          <span className="text-[15px] font-bold text-[#0F172A]">PiPeg POS Pay</span>
+          <span className="text-[12px] font-medium text-[#64748B]">Pi Wallet Checkout</span>
+        </header>
+
+        <main className="space-y-4 my-auto">
+          {loading ? (
+            <LoadingSkeleton variant="list" />
+          ) : error || !pos ? (
+            <ErrorState title="Payment unavailable" message={error ?? 'POS payment not found.'} onRetry={load} />
+          ) : (
+            <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4">
+              <div className="space-y-1">
+                <p className="text-[12px] font-semibold uppercase tracking-wider text-[#64748B]">{pos.merchantName}</p>
+                <p className="text-[28px] font-bold text-[#0F172A]">${pos.usdAmount.toFixed(2)} USD</p>
+                <p className="text-[16px] font-semibold text-[#0F6B70]">{fmtPi(pos.piAmount)} π</p>
+                {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
+              </div>
+              <div className="h-px bg-[#E6DAC8]" />
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-[#64748B]">Status</span>
+                <span className="font-semibold text-[#0F172A] capitalize">{pos.status}</span>
+              </div>
+              <div className="flex items-center justify-between text-[13px]">
+                <span className="text-[#64748B]">Quoted rate</span>
+                <span className="font-semibold text-[#0F172A]">${pos.piUsdRate.toFixed(4)} / π</span>
+              </div>
+              {stepMsg && <p className="text-[13px] text-[#0F6B70] font-medium">{stepMsg}</p>}
+              {pos.status === 'completed' ? (
+                <a
+                  href={`/receipt/${pos.chargeId}`}
+                  className="block w-full min-h-[48px] leading-[48px] text-center rounded-xl bg-[#047857] text-white font-semibold text-[15px]"
+                >
+                  Paid ✓ — View Receipt
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={paying}
+                  onClick={handlePayPos}
+                  className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
+                >
+                  {paying ? 'Processing...' : `Pay ${fmtPi(pos.piAmount)} π with Pi Wallet`}
+                </button>
+              )}
+              <p className="text-[12px] text-[#64748B] text-center">
+                Verified server-side against Pi Network. Your passphrase is never requested.
+              </p>
+            </section>
+          )}
+        </main>
+        <SuccessToast message={toast} />
+      </div>
     </div>
   );
 };

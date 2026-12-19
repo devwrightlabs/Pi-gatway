@@ -20,9 +20,13 @@ import { getDb, nowMs } from '../../db';
 import { getConfig } from '../../config';
 import { getPriceService } from '../../price/service';
 import { computePiAmount, sumPiExact, sumUsdExact, usdToCents, centsToUsd } from '../../pegging/compute';
+import crypto from 'crypto';
 import { createQuote, consumeQuote } from '../../pegging/quotes';
+import { createCharge } from '../../payment/service';
 import { buildSignatureHeader, verifySignatureWithReplayProtection } from '../../webhooks/verify';
 import { attemptDelivery } from '../../webhooks/delivery';
+import { validateWebhookUrl } from '../../webhooks/ssrf';
+import { ensureMerchantWebhookSecret } from '../../merchants/service';
 import { audit } from '../../audit';
 
 const router = Router();
@@ -366,7 +370,27 @@ router.post(
       productId: link.product_id ?? undefined,
     });
 
-    res.status(201).json({ quote });
+    const charge = await createCharge({
+      merchantId: link.merchant_id,
+      quoteId: quote.id,
+      idempotencyKey: uuidv4(),
+      metadata: { checkoutLinkId: link.id, checkoutSlug: req.params['slug'] },
+    });
+    const clientToken = `ctok_${crypto.randomBytes(16).toString('hex')}`;
+    db.prepare(`UPDATE charges SET client_token=? WHERE id=?`).run(clientToken, charge.id);
+
+    res.status(201).json({
+      quote,
+      charge: {
+        id: charge.id,
+        quoteId: charge.quoteId,
+        status: charge.status,
+        usdAmount: charge.usdAmount,
+        piAmountQuoted: charge.piAmountQuoted,
+        clientToken,
+      },
+      clientToken,
+    });
   }),
 );
 
@@ -602,8 +626,10 @@ router.get(
       )
       .all(merchantId);
 
+    const webhookSecret = ensureMerchantWebhookSecret(merchantId);
     res.json({
       webhookUrl: merchant?.webhook_url ?? null,
+      webhookSecret,
       deliveries,
     });
   }),
@@ -617,12 +643,20 @@ router.put(
     const db = getDb();
     const merchantId = req.pipegSession!.merchantId ?? '';
     if (!merchantId) { res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } }); return; }
+    if (body.webhookUrl) {
+      const ssrf = validateWebhookUrl(body.webhookUrl);
+      if (!ssrf.ok) {
+        res.status(400).json({ error: { code: 'INVALID_WEBHOOK_URL', message: ssrf.reason ?? 'Blocked webhook URL' } });
+        return;
+      }
+    }
+    const webhookSecret = ensureMerchantWebhookSecret(merchantId);
     db.prepare(`UPDATE merchants SET webhook_url=?, updated_at=? WHERE id=?`).run(
       body.webhookUrl,
       nowMs(),
       merchantId,
     );
-    res.json({ webhookUrl: body.webhookUrl });
+    res.json({ webhookUrl: body.webhookUrl, webhookSecret });
   }),
 );
 

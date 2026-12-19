@@ -18,6 +18,7 @@ import { audit } from '../audit';
 import { logger } from '../logger';
 import { recordChargeMeter } from '../metering/service';
 import { enqueueWebhook } from '../webhooks/delivery';
+import { dispatchMerchantAlert } from '../alerts/service';
 
 // ── Create Charge ─────────────────────────────────────────────────────────────
 
@@ -260,6 +261,15 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
     recordChargeMeter(charge).catch((e) =>
       logger.error({ err: e, chargeId: charge.id }, 'metering record failed'),
     );
+    dispatchMerchantAlert(charge.merchantId, {
+      eventType: 'charge.completed',
+      title: 'Payment completed',
+      message: `Charge ${charge.id.slice(0, 8)} settled via Pi Network.`,
+      usdAmount: charge.usdAmount,
+      piAmount: charge.piAmountPaid ?? charge.piAmountQuoted,
+      chargeId: charge.id,
+      mode: 'live',
+    }).catch(() => null);
     enqueueWebhook(charge, 'charge.completed').catch((e) =>
       logger.error({ err: e, chargeId: charge.id }, 'webhook enqueue failed'),
     );
@@ -509,6 +519,15 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
 
   const result = refundTxn();
 
+  dispatchMerchantAlert(result.charge.merchantId, {
+    eventType: 'refund.recorded',
+    title: 'Refund recorded',
+    message: `Refund recorded for charge ${result.charge.id.slice(0, 8)} (manual Pi payout required).`,
+    usdAmount: result.refund.usdAmount,
+    piAmount: result.refund.piAmount,
+    chargeId: result.charge.id,
+    mode: 'live',
+  }).catch(() => null);
   enqueueWebhook(result.charge, 'charge.refunded').catch((e) =>
     logger.error({ err: e, chargeId: result.charge.id, refundId: result.refund.id }, 'refund webhook enqueue failed'),
   );

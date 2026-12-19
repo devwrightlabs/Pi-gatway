@@ -1,0 +1,2227 @@
+import { ASSETS } from "./assets.js";
+
+const EFFECTIVE_DATE = "December 18, 2026";
+const DEFAULT_BUFFER = 0.02;
+// Pi App Studio Pi Auth spec: framing controlled only via CSP frame-ancestors (no X-Frame-Options).
+const CONTENT_SECURITY_POLICY =
+  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com";
+const APP_STUDIO_LOGIN_URL = "https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login";
+const SESSION_COOKIE_NAME = "pipeg_session";
+
+function sessionCookie(token) {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${7 * 24 * 60 * 60}`;
+}
+function clearSessionCookie() {
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0`;
+}
+function readSessionCookie(req) {
+  const header = req.headers.get("Cookie") || "";
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === SESSION_COOKIE_NAME) {
+      const raw = part.slice(idx + 1).trim();
+      try { return decodeURIComponent(raw) || null; } catch { return raw || null; }
+    }
+  }
+  return null;
+}
+
+async function ensurePiIdentityTable(env) {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS pi_identities (pi_uid TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, pi_username TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+  ).run();
+}
+
+// Exchange a Pi access token server-side with Pi App Studio. Never calls api.minepi.com/v2/me.
+async function exchangeWithAppStudio(accessToken) {
+  let res;
+  try {
+    res = await fetch(APP_STUDIO_LOGIN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ accessToken }),
+    });
+  } catch {
+    return null;
+  }
+  if (res.status !== 200) return null;
+  let body;
+  try { body = await res.json(); } catch { return null; }
+  const uid = body?.user?.uid;
+  const username = body?.user?.username;
+  if (typeof uid !== "string" || !uid.trim() || typeof username !== "string" || !username.trim()) return null;
+  return { uid: uid.trim(), username: username.trim() };
+}
+const QUOTE_TTL_MS = 90_000;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// ── P0 + v3 Helpers: Integer Stroops/Cents, Scoped CORS, SSRF, whsec_, Rate Limiting, Browser SDK ──
+const STROOPS_PER_PI = 10_000_000;
+function piToStroops(pi) { return BigInt(Math.round(Number(pi) * STROOPS_PER_PI)); }
+function stroopsToPi(s) { const n = s < 0n; const a = n ? -s : s; const num = Number(a / BigInt(STROOPS_PER_PI)) + Number(a % BigInt(STROOPS_PER_PI)) / STROOPS_PER_PI; return n ? -num : num; }
+function usdToCents(u) { return Math.round(Number(u) * 100); }
+function centsToUsd(c) { return Math.round(c) / 100; }
+function computePiAmountStroops(usdAmount, piUsdRate, buffer = DEFAULT_BUFFER) {
+  const cents = usdToCents(usdAmount);
+  const usdExact = centsToUsd(cents);
+  const raw = (usdExact / Number(piUsdRate)) * (1 + Number(buffer));
+  const ceil6 = Math.ceil(raw * 1_000_000) / 1_000_000;
+  return stroopsToPi(piToStroops(ceil6));
+}
+
+const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    root.PiPeg = factory();\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(//+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PiPeg request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PiPeg payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PiPeg checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
+
+function buildCorsHeaders(req) {
+  const origin = req?.headers?.get?.("Origin") || "";
+  const allowedOrigin = origin && (origin.startsWith("https://") || origin.startsWith("http://localhost")) ? origin : "*";
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof",
+    "Access-Control-Expose-Headers": "X-Payment-Required, X-Payment-Settled, WWW-Authenticate",
+    "Vary": "Origin",
+  };
+}
+
+// Per-isolate sliding window rate limiter (120 req/min per IP or key prefix)
+const _rateBuckets = new Map();
+function checkWorkerRateLimit(req, limit = 120, windowMs = 60_000) {
+  const ip = req.headers.get("CF-Connecting-IP") || req.headers.get("X-Forwarded-For") || "local";
+  const now = Date.now();
+  const bucket = _rateBuckets.get(ip) || [];
+  const fresh = bucket.filter((ts) => now - ts < windowMs);
+  if (fresh.length >= limit) {
+    _rateBuckets.set(ip, fresh);
+    return false;
+  }
+  fresh.push(now);
+  _rateBuckets.set(ip, fresh);
+  if (_rateBuckets.size > 1000) {
+    const firstKey = _rateBuckets.keys().next().value;
+    if (firstKey) _rateBuckets.delete(firstKey);
+  }
+  return true;
+}
+
+const BLOCKED_SSRF_HOSTS = new Set([
+  "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
+  "metadata.google.internal", "metadata", "instance-data",
+]);
+function isPrivateIpv4Worker(host) {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map(Number);
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+function isPrivateIpv6Worker(rawHost) {
+  const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host.includes(":")) return false;
+  if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/.test(host)) return true;
+  if (host.startsWith("::ffff:")) {
+    const tail = host.slice(7);
+    if (isPrivateIpv4Worker(tail)) return true;
+  }
+  return false;
+}
+function validateWorkerWebhookUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return { ok: false, reason: "Webhook URL is required" };
+  let parsed;
+  try { parsed = new URL(rawUrl.trim()); } catch { return { ok: false, reason: "Webhook URL must be a valid URL" }; }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return { ok: false, reason: "Webhook URL must use https:// or http://" };
+  if (parsed.username || parsed.password) return { ok: false, reason: "Webhook URL must not embed credentials" };
+  const host = parsed.hostname.toLowerCase();
+  if (!host || BLOCKED_SSRF_HOSTS.has(host) || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return { ok: false, reason: "Private or internal webhook hostnames are blocked (SSRF protection)" };
+  }
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(host) || isPrivateIpv4Worker(host) || isPrivateIpv6Worker(host)) {
+    return { ok: false, reason: "Private or loopback IP addresses are blocked (SSRF protection)" };
+  }
+  return { ok: true };
+}
+
+async function ensureV3WorkerTables(env) {
+  const stmts = [
+    "CREATE TABLE IF NOT EXISTS pos_charges (id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, charge_id TEXT NOT NULL, quote_id TEXT NOT NULL, usd_amount REAL NOT NULL, pi_amount REAL NOT NULL, pi_usd_rate REAL NOT NULL, note TEXT, mode TEXT NOT NULL DEFAULT 'test', status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, paid_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS alert_channels (id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, type TEXT NOT NULL, label TEXT NOT NULL, target TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS alert_events (id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, channel_id TEXT, channel_type TEXT NOT NULL, event_type TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL, payload TEXT, delivery_status TEXT NOT NULL DEFAULT 'in_app', last_error TEXT, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS subscriptions (id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, customer_handle TEXT NOT NULL, plan_name TEXT NOT NULL, usd_amount REAL NOT NULL, interval TEXT NOT NULL DEFAULT 'monthly', status TEXT NOT NULL DEFAULT 'active', adapter TEXT NOT NULL DEFAULT 'simulated_pirc2', mode TEXT NOT NULL DEFAULT 'test', next_billing_at INTEGER NOT NULL, last_billed_at INTEGER, renewal_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS subscription_renewals (id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL, merchant_id TEXT NOT NULL, charge_id TEXT, invoice_id TEXT, usd_amount REAL NOT NULL, pi_amount REAL NOT NULL, adapter TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'succeeded', tx_ref TEXT, error_message TEXT, created_at INTEGER NOT NULL)",
+  ];
+  for (const s of stmts) {
+    try { await env.DB.prepare(s).run(); } catch {}
+  }
+  // Safe additive columns on existing D1 tables
+  const alters = [
+    "ALTER TABLE merchants ADD COLUMN webhook_secret TEXT",
+    "ALTER TABLE api_keys ADD COLUMN label TEXT",
+    "ALTER TABLE api_keys ADD COLUMN env TEXT NOT NULL DEFAULT 'test'",
+    "ALTER TABLE api_keys ADD COLUMN last_used_at INTEGER",
+    "ALTER TABLE charges ADD COLUMN client_token TEXT",
+  ];
+  for (const a of alters) {
+    try { await env.DB.prepare(a).run(); } catch {}
+  }
+}
+
+async function ensureWorkerWebhookSecret(env, merchantId) {
+  await ensureV3WorkerTables(env);
+  const row = await env.DB.prepare("SELECT webhook_secret FROM merchants WHERE id = ? LIMIT 1").bind(merchantId).first();
+  if (row?.webhook_secret && String(row.webhook_secret).startsWith("whsec_")) return String(row.webhook_secret);
+  const secret = "whsec_" + randomHex(24);
+  await env.DB.prepare("UPDATE merchants SET webhook_secret = ?, updated_at = ? WHERE id = ?").bind(secret, Date.now(), merchantId).run();
+  return secret;
+}
+
+async function signWorkerHmac(payloadJson, secret) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadJson));
+  const hex = Array.from(new Uint8Array(sigBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return "sha256=" + hex;
+}
+
+async function enqueueWorkerWebhook(env, merchantId, chargeRow, eventType) {
+  const merchant = await env.DB.prepare("SELECT webhook_url FROM merchants WHERE id = ? LIMIT 1").bind(merchantId).first();
+  if (!merchant?.webhook_url) return null;
+  const ssrf = validateWorkerWebhookUrl(merchant.webhook_url);
+  if (!ssrf.ok) return null;
+  const secret = await ensureWorkerWebhookSecret(env, merchantId);
+  const now = Date.now();
+  const payload = {
+    event: eventType,
+    chargeId: chargeRow.id,
+    merchantId,
+    status: chargeRow.status,
+    usdAmount: chargeRow.usd_amount,
+    piAmountQuoted: chargeRow.pi_amount_quoted,
+    piAmountPaid: chargeRow.pi_amount_paid ?? null,
+    piUsdRate: chargeRow.pi_usd_rate,
+    timestamp: now,
+  };
+  const payloadJson = JSON.stringify(payload);
+  const sig = await signWorkerHmac(payloadJson, secret);
+  const deliveryId = crypto.randomUUID();
+  let status = "pending";
+  let lastError = null;
+  let deliveredAt = null;
+  try {
+    const res = await fetch(merchant.webhook_url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-PiPeg-Signature": sig,
+        "X-PiPeg-Delivery": deliveryId,
+      },
+      body: payloadJson,
+    });
+    if (res.ok) {
+      status = "delivered";
+      deliveredAt = now;
+    } else {
+      status = "pending";
+      lastError = "HTTP " + res.status;
+    }
+  } catch (err) {
+    status = "pending";
+    lastError = err instanceof Error ? err.message : String(err);
+  }
+  await env.DB.prepare(
+    "INSERT INTO webhook_deliveries (id, merchant_id, charge_id, event_type, payload, signature, status, attempt_count, last_attempt_at, last_error, created_at, delivered_at) VALUES (?,?,?,?,?,?,?,1,?,?,?,?)"
+  ).bind(deliveryId, merchantId, chargeRow.id, eventType, payloadJson, sig, status, now, lastError, now, deliveredAt).run();
+  return deliveryId;
+}
+
+async function createScopedWorkerKey(env, merchantId, { label, envScope = "test", keyType = "public" }) {
+  await ensureV3WorkerTables(env);
+  const scope = envScope === "live" ? "live" : "test";
+  const type = keyType === "secret" ? "secret" : "public";
+  const rawKey = (type === "public" ? "pk_" : "sk_") + scope + "_" + randomHex(24);
+  const id = crypto.randomUUID();
+  const keyHash = await sha256Hex(rawKey);
+  const prefix = rawKey.slice(0, 12);
+  const cleanLabel = (label && String(label).trim()) || ((scope === "live" ? "Live " : "Test ") + (type === "public" ? "Publishable Key" : "Secret Key"));
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, key_type, label, env, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)"
+  ).bind(id, merchantId, keyHash, prefix, type, cleanLabel.slice(0, 64), scope, now).run();
+  return { id, rawKey, keyPrefix: prefix, keyType: type, env: scope, label: cleanLabel.slice(0, 64), status: "active", createdAt: now };
+}
+
+
+function renderLegalHtml(title, bodyHtml) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title} — Pi Gateway (DevWright Labs)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 780px; margin: 0 auto; padding: 20px; line-height: 1.6; color: #1f2937; }
+    header nav { margin-bottom: 24px; padding-bottom: 12px; border-bottom: 1px solid #e5e7eb; }
+    header nav a, footer a { color: #5b21b6; text-decoration: none; }
+    footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid #e5e7eb; font-size: 0.9rem; color: #4b5563; }
+    code { background: #f3f4f6; padding: 2px 5px; border-radius: 4px; font-size: 0.9em; }
+  </style>
+</head>
+<body>
+  <header>
+    <nav>
+      <a href="/">Pi Gateway Home</a> |
+      <a href="/terms">Terms of Service</a> |
+      <a href="/privacy">Privacy Policy</a>
+    </nav>
+  </header>
+  <main>${bodyHtml}</main>
+  <footer>
+    <p>Pi Gateway by DevWright Labs. Effective ${EFFECTIVE_DATE}.</p>
+    <p><a href="/terms">Terms of Service</a> | <a href="/privacy">Privacy Policy</a> | <a href="/">Back to Portal</a></p>
+  </footer>
+</body>
+</html>`;
+}
+
+const TERMS_HTML = `
+<h1>Terms of Service</h1>
+<p><strong>Effective Date:</strong> ${EFFECTIVE_DATE}</p>
+<p>These Terms of Service ("Terms") govern your access to and use of Pi Gateway (also known as PiPeg), a USD-pegged Pi Network payment gateway operated by DevWright Labs ("DevWright Labs", "we", "us"). By creating a merchant account, generating API keys, or integrating the Pi Gateway API, you agree to these Terms.</p>
+<section>
+  <h2>1. Merchant Gateway Usage</h2>
+  <p>Pi Gateway provides REST APIs and developer tooling for locking short-lived USD-to-Pi price quotes, creating and verifying Pi Network payment charges, delivering signed webhooks, and issuing refunds. You are responsible for your integration, your end-user checkout experience, and compliance with all applicable laws and Pi Network developer policies.</p>
+</section>
+<section>
+  <h2>2. Account Registration &amp; API Key Security</h2>
+  <p>You may register a merchant account via self-serve onboarding. Upon registration, you receive test API keys (<code>pk_test_...</code> and <code>sk_test_...</code>). You are solely responsible for safeguarding your secret API keys (<code>sk_*</code>), session tokens, and account credentials. Never embed secret keys in client-side code or public repositories. If you suspect a key has been compromised, rotate or revoke it immediately through the developer dashboard.</p>
+</section>
+<section>
+  <h2>3. Pi Payment Processing, Pricing, Fees &amp; Volatility Buffer</h2>
+  <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, Pi Gateway fails closed and returns HTTP 503 rather than guessing a rate.</p>
+  <ul>
+    <li><strong>Platform Usage Fee:</strong> 1% per completed charge.</li>
+    <li><strong>Pro Plan Subscription:</strong> $9.99/month (payable in Pi at the live quote rate).</li>
+    <li><strong>Quote Volatility Buffer:</strong> 2% buffer applied to live Pi/USD exchange quotes.</li>
+  </ul>
+  <p>Charges are settled directly on the Pi Network according to Pi Network verification rules. DevWright Labs does not take custody of customer Pi funds and is not a bank, money transmitter, or escrow agent.</p>
+</section>
+<section>
+  <h2>4. Refunds &amp; Disputes</h2>
+  <p>Merchants are solely responsible for setting and honoring refund policies with their customers. Pi Gateway provides full and partial refund APIs (<code>POST /v1/charges/:id/refund</code>) and dashboard controls to record refunds, update charge status (<code>partially_refunded</code> or <code>refunded</code>), emit <code>charge.refunded</code> webhooks, and maintain an audit trail. Merchants must resolve customer disputes directly with their buyers.</p>
+</section>
+<section>
+  <h2>5. Acceptable Use</h2>
+  <p>You agree not to use Pi Gateway for unlawful transactions, fraud, money laundering, sanctions evasion, abusive rate-limit bypassing, credential stuffing, or unauthorized access attempts. We may suspend or terminate merchant accounts that violate these Terms or threaten platform stability.</p>
+</section>
+<section>
+  <h2>6. Service Availability &amp; Disclaimers</h2>
+  <p>Pi Gateway is provided "as is" and "as available" without warranties of any kind. We do not guarantee uninterrupted uptime of third-party services including Pi Network APIs or market price providers. To the maximum extent permitted by law, DevWright Labs is not liable for indirect, incidental, or consequential damages arising from your use of the service.</p>
+</section>
+<section>
+  <h2>7. Contact</h2>
+  <p>Questions about these Terms may be directed to DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>.</p>
+</section>
+`;
+
+const PRIVACY_HTML = `
+<h1>Privacy Policy</h1>
+<p><strong>Effective Date:</strong> ${EFFECTIVE_DATE}</p>
+<p>This Privacy Policy explains how DevWright Labs ("we", "us") collects, uses, retains, and protects information when you use Pi Gateway (PiPeg).</p>
+<section>
+  <h2>1. Information We Collect</h2>
+  <ul>
+    <li><strong>Merchant Account Data:</strong> Business name and Pi uid / Pi username returned by the Pi App Studio Pi Auth exchange during Pi sign-in.</li>
+    <li><strong>API &amp; Transaction Metadata:</strong> Hashed API keys (SHA-256; raw secret keys are never stored in plaintext), quote rates, charge amounts (USD and Pi), Pi payment identifiers, refund records, webhook delivery logs, and audit logs.</li>
+    <li><strong>Operational &amp; Security Data:</strong> Request IDs, rate-limit counters, and basic HTTP access logs used to prevent abuse and diagnose errors.</li>
+  </ul>
+</section>
+<section>
+  <h2>2. How We Use Information</h2>
+  <p>We use collected information solely to authenticate merchants, generate and verify API keys, compute USD-pegged Pi quotes, process charge and refund records, deliver signed webhooks, enforce rate limits, and maintain auditability and platform security. We do not sell merchant or customer data.</p>
+</section>
+<section>
+  <h2>3. Cookies, Local Storage &amp; Sessions</h2>
+  <p>The Pi Gateway developer portal stores your dashboard session token (<code>pipeg_token</code>) in browser local storage to keep you signed in across page loads. Sessions expire automatically and can be invalidated at any time via Sign Out (<code>POST /v1/auth/signout</code>). We do not use third-party advertising trackers or behavioral ad cookies.</p>
+</section>
+<section>
+  <h2>4. Data Sharing &amp; Third-Party Services</h2>
+  <p>We interact with third-party providers only as required to operate the gateway: Pi Network APIs (to verify Pi identities and payments), market price providers such as CoinGecko (to fetch public Pi/USD rates), and merchant-configured webhook endpoints (to deliver signed payment and refund events).</p>
+</section>
+<section>
+  <h2>5. Data Retention &amp; Security</h2>
+  <p>Passwords are hashed with salted PBKDF2-SHA256 / scrypt. API keys are stored as SHA-256 hashes. Transaction, refund, and audit records are retained as needed for merchant accounting, dispute resolution, and security compliance. You may request account deletion or data export by contacting us.</p>
+</section>
+<section>
+  <h2>6. Contact</h2>
+  <p>For privacy inquiries, data access, or deletion requests, contact DevWright Labs at <a href="mailto:privacy@devwrightlabs.io">privacy@devwrightlabs.io</a>.</p>
+</section>
+`;
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+      ...extraHeaders,
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    },
+  });
+}
+
+function errJson(code, message, status = 400) {
+  return json({ error: { code, message } }, status);
+}
+
+function html(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+      "Content-Type": "text/html; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+function toHex(buf) {
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function fromHex(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function randomHex(byteLen) {
+  const arr = new Uint8Array(byteLen);
+  crypto.getRandomValues(arr);
+  return toHex(arr);
+}
+
+async function sha256Hex(str) {
+  const data = new TextEncoder().encode(str);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return toHex(digest);
+}
+
+async function hashPassword(password) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2$100000$${toHex(salt)}$${toHex(derived)}`;
+}
+
+async function verifyPassword(password, stored) {
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = parseInt(parts[1], 10);
+  const salt = fromHex(parts[2]);
+  const expected = parts[3];
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+    keyMaterial,
+    256
+  );
+  const actual = toHex(derived);
+  if (actual.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actual.length; i++) {
+    diff |= actual.charCodeAt(i) ^ expected.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function parseBody(req) {
+  try {
+    const text = await req.text();
+    if (!text) return {};
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function round6(n) {
+  return Math.round(n * 1_000_000) / 1_000_000;
+}
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+async function fetchJsonWithTimeout(url, headers = {}, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function computeMedian(values) {
+  const clean = values.filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (clean.length === 0) return null;
+  const mid = Math.floor(clean.length / 2);
+  return clean.length % 2 === 1 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
+}
+
+async function getPiUsdPrice(env) {
+  const now = Date.now();
+  try {
+    const cached = await env.DB.prepare(
+      "SELECT provider, pi_usd_rate, fetched_at FROM price_snapshots WHERE provider != 'reference-fallback' ORDER BY fetched_at DESC LIMIT 1"
+    ).first();
+    if (cached && cached.pi_usd_rate > 0 && now - cached.fetched_at < 60_000) {
+      return { piUsdRate: cached.pi_usd_rate, source: cached.provider, fetchedAt: cached.fetched_at, isLive: true };
+    }
+  } catch {}
+
+  // 1. Primary: median of Gate.io, OKX, and Bitget
+  const [gateData, okxData, bitgetData] = await Promise.all([
+    fetchJsonWithTimeout("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=PI_USDT", { Accept: "application/json", "User-Agent": "PiGateway/2.0" }),
+    fetchJsonWithTimeout("https://www.okx.com/api/v5/market/ticker?instId=PI-USDT", { Accept: "application/json", "User-Agent": "PiGateway/2.0" }),
+    fetchJsonWithTimeout("https://api.bitget.com/api/v2/spot/market/tickers?symbol=PIUSDT", { Accept: "application/json", "User-Agent": "PiGateway/2.0" }),
+  ]);
+
+  const samples = [];
+  const gateRate = Number(gateData?.[0]?.last);
+  if (Number.isFinite(gateRate) && gateRate > 0) samples.push({ name: "gateio", rate: gateRate });
+  const okxRate = Number(okxData?.data?.[0]?.last);
+  if (Number.isFinite(okxRate) && okxRate > 0) samples.push({ name: "okx", rate: okxRate });
+  const bitgetRate = Number(bitgetData?.data?.[0]?.lastPr);
+  if (Number.isFinite(bitgetRate) && bitgetRate > 0) samples.push({ name: "bitget", rate: bitgetRate });
+
+  if (samples.length > 0) {
+    const medianRate = computeMedian(samples.map((s) => s.rate));
+    const source = `median(${samples.map((s) => s.name).join(",")})`;
+    try {
+      await env.DB.prepare(
+        "INSERT INTO price_snapshots (id, provider, pi_usd_rate, fetched_at) VALUES (?, ?, ?, ?)"
+      ).bind(crypto.randomUUID(), source, medianRate, now).run();
+    } catch {}
+    return { piUsdRate: medianRate, source, fetchedAt: now, isLive: true };
+  }
+
+  // 2. Fallback: CoinGecko
+  const cgData = await fetchJsonWithTimeout(
+    "https://api.coingecko.com/api/v3/simple/price?ids=pi-network&vs_currencies=usd",
+    { Accept: "application/json", "User-Agent": "PiGateway/2.0" }
+  );
+  const cgRate = cgData?.["pi-network"]?.usd;
+  if (typeof cgRate === "number" && Number.isFinite(cgRate) && cgRate > 0) {
+    try {
+      await env.DB.prepare(
+        "INSERT INTO price_snapshots (id, provider, pi_usd_rate, fetched_at) VALUES (?, ?, ?, ?)"
+      ).bind(crypto.randomUUID(), "coingecko-fallback", cgRate, now).run();
+    } catch {}
+    return { piUsdRate: cgRate, source: "coingecko-fallback", fetchedAt: now, isLive: true };
+  }
+
+  // 3. Fail closed — NEVER return a hardcoded fallback rate
+  return null;
+}
+
+async function ensureV2Tables(env) {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS checkout_links (id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, description TEXT, display_name TEXT NOT NULL, brand_color TEXT NOT NULL DEFAULT '#0F6B70', product_id TEXT, usd_amount REAL NOT NULL, mode TEXT NOT NULL DEFAULT 'test', active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+  ).run();
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, customer_handle TEXT NOT NULL, title TEXT NOT NULL, description TEXT, usd_amount REAL NOT NULL, interval TEXT NOT NULL DEFAULT 'monthly', due_date INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', charge_id TEXT, reminder_sent_at INTEGER, reminder_count INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'test', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+  ).run();
+  try {
+    await env.DB.prepare("ALTER TABLE charges ADD COLUMN mode TEXT NOT NULL DEFAULT 'live'").run();
+  } catch {}
+}
+
+async function hmacSha256Hex(payload, secret) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
+  return toHex(sig);
+}
+
+function escapeCsvCell(value) {
+  if (value === null || value === undefined) return "";
+  let str = String(value);
+  if (/^[=+\-@]/.test(str)) str = "'" + str;
+  if (/[",\r\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
+  return str;
+}
+
+function extractCustomerHandle(metadataJson) {
+  if (!metadataJson) return "Anonymous Pioneer";
+  try {
+    const p = JSON.parse(metadataJson);
+    const raw = p?.customerHandle ?? p?.customer ?? p?.piUsername ?? p?.email;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : "Anonymous Pioneer";
+  } catch {
+    return "Anonymous Pioneer";
+  }
+}
+
+async function verifyPiNetworkApi(env, apiPath, method = "GET", body = undefined) {
+  const apiKey = (env.PI_API_KEY || "").trim();
+  if (!apiKey) {
+    return {
+      error: errJson(
+        "PI_API_UNCONFIGURED",
+        "Pi Network API key (PI_API_KEY) is not configured on this server; cannot verify Pi payment.",
+        503
+      ),
+    };
+  }
+  const baseUrl = (env.PI_API_BASE_URL || "https://api.minepi.com").replace(/\/$/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`${baseUrl}${apiPath}`, {
+      method,
+      headers: {
+        Authorization: `Key ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return {
+        error: errJson(
+          "PAYMENT_VERIFICATION_FAILED",
+          `Pi Network API rejected payment (${res.status}): ${text.slice(0, 200)}`,
+          422
+        ),
+      };
+    }
+    const payment = await res.json();
+    return { payment };
+  } catch (err) {
+    return {
+      error: errJson(
+        "PAYMENT_VERIFICATION_FAILED",
+        `Pi Network API verification failed: ${err instanceof Error ? err.message : String(err)}`,
+        422
+      ),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function getBearerToken(req) {
+  const auth = req.headers.get("Authorization") || "";
+  if (auth.startsWith("Bearer ")) return auth.slice(7).trim();
+  return null;
+}
+
+async function requireSession(req, env) {
+  const token = getBearerToken(req) || readSessionCookie(req);
+  if (!token) return { error: errJson("UNAUTHORIZED", "Missing Bearer session token", 401) };
+  const row = await env.DB.prepare(
+    "SELECT * FROM pi_sessions WHERE token = ? LIMIT 1"
+  ).bind(token).first();
+  if (!row) return { error: errJson("UNAUTHORIZED", "Invalid or expired session token", 401) };
+  if (row.expires_at < Date.now()) {
+    await env.DB.prepare("DELETE FROM pi_sessions WHERE id = ?").bind(row.id).run();
+    return { error: errJson("SESSION_EXPIRED", "Session expired. Please sign in again.", 401) };
+  }
+  return { session: row };
+}
+
+async function requireMerchantApiKey(req, env, { requireSecret = false } = {}) {
+  const rawKey = getBearerToken(req) || req.headers.get("X-API-Key");
+  if (!rawKey) return { error: errJson("UNAUTHORIZED", "Missing API key in Authorization Bearer or X-API-Key header", 401) };
+  const keyHash = await sha256Hex(rawKey);
+  const keyRow = await env.DB.prepare(
+    "SELECT * FROM api_keys WHERE key_hash = ? AND status = 'active' LIMIT 1"
+  ).bind(keyHash).first();
+  if (!keyRow) return { error: errJson("INVALID_API_KEY", "Invalid or revoked API key", 401) };
+  if (requireSecret && (keyRow.key_type !== "secret" || rawKey.startsWith("pk_"))) {
+    return {
+      error: errJson(
+        "SECRET_KEY_REQUIRED",
+        "This endpoint requires a secret API key (sk_*). Publishable keys (pk_*) are not permitted.",
+        403
+      ),
+    };
+  }
+  const merchant = await env.DB.prepare(
+    "SELECT * FROM merchants WHERE id = ? LIMIT 1"
+  ).bind(keyRow.merchant_id).first();
+  if (!merchant || merchant.status !== "active") {
+    return { error: errJson("MERCHANT_INACTIVE", "Merchant account is not active", 403) };
+  }
+  try { await env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(Date.now(), keyRow.id).run(); } catch {}
+  return { merchant, apiKey: keyRow };
+}
+
+async function generateKeyPair(env, merchantId) {
+  const now = Date.now();
+  const publicKey = "pk_test_" + randomHex(24);
+  const secretKey = "sk_test_" + randomHex(24);
+  const publicKeyId = crypto.randomUUID();
+  const secretKeyId = crypto.randomUUID();
+  const [pubHash, secHash] = await Promise.all([sha256Hex(publicKey), sha256Hex(secretKey)]);
+
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, key_type, status, created_at) VALUES (?, ?, ?, ?, 'public', 'active', ?)"
+    ).bind(publicKeyId, merchantId, pubHash, publicKey.slice(0, 12), now),
+    env.DB.prepare(
+      "INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, key_type, status, created_at) VALUES (?, ?, ?, ?, 'secret', 'active', ?)"
+    ).bind(secretKeyId, merchantId, secHash, secretKey.slice(0, 12), now),
+  ]);
+
+  return { publicKey, secretKey, publicKeyId, secretKeyId };
+}
+
+async function createSessionRow(env, { piUid, piUsername, merchantId, tier = "free" }) {
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  const token = "ppsg_" + randomHex(32);
+  const expiresAt = now + SESSION_TTL_MS;
+  await env.DB.prepare(
+    "INSERT INTO pi_sessions (id, token, pi_uid, pi_username, merchant_id, tier, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  ).bind(id, token, piUid, piUsername, merchantId, tier, now, expiresAt).run();
+  return { id, token, piUid, piUsername, merchantId, tier, createdAt: now, expiresAt };
+}
+
+function serializeCharge(row, refundedUsdAmount = 0) {
+  return {
+    id: row.id,
+    status: row.status,
+    quoteId: row.quote_id,
+    usdAmount: row.usd_amount,
+    piAmountQuoted: row.pi_amount_quoted,
+    piAmountPaid: row.pi_amount_paid,
+    piUsdRate: row.pi_usd_rate,
+    refundedUsdAmount: round2(refundedUsdAmount),
+    productId: row.product_id,
+    productRef: row.product_ref,
+    metadata: row.metadata ? JSON.parse(row.metadata) : null,
+    entitlementGranted: Boolean(row.entitlement_granted),
+    failureReason: row.failure_reason,
+    createdAt: row.created_at,
+    approvedAt: row.approved_at,
+    completedAt: row.completed_at,
+    failedAt: row.failed_at,
+  };
+}
+
+function serializeRefund(row) {
+  return {
+    id: row.id,
+    chargeId: row.charge_id,
+    usdAmount: row.usd_amount,
+    piAmount: row.pi_amount,
+    reason: row.reason,
+    status: row.status,
+    createdAt: row.created_at,
+  };
+}
+
+// Strict refund request validation: allowlisted keys only, and require either
+// usdAmount (partial) or fullRefund: true (full). Prevents typos like
+// "amountUsd" from silently triggering a full refund.
+const REFUND_ALLOWED_KEYS = ["usdAmount", "reason", "fullRefund"];
+function validateRefundBody(body) {
+  const missing = () =>
+    errJson(
+      "MISSING_REFUND_AMOUNT",
+      "Provide usdAmount for a partial refund or fullRefund: true for a full refund.",
+      400
+    );
+  if (body === null || body === undefined || typeof body !== "object" || Array.isArray(body)) {
+    return missing();
+  }
+  const unknown = Object.keys(body).filter((k) => !REFUND_ALLOWED_KEYS.includes(k));
+  if (unknown.length > 0) {
+    return errJson("UNKNOWN_FIELD", "Unknown field(s): " + unknown.join(", "), 400);
+  }
+  if (body.usdAmount !== undefined && body.usdAmount !== null) {
+    if (typeof body.usdAmount !== "number" || !Number.isFinite(body.usdAmount) || body.usdAmount <= 0) {
+      return errJson("INVALID_REFUND_AMOUNT", "usdAmount must be a positive number", 422);
+    }
+    return null;
+  }
+  if (body.fullRefund === true) return null;
+  return missing();
+}
+
+async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
+  const charge = await env.DB.prepare(
+    "SELECT * FROM charges WHERE id = ? AND merchant_id = ? LIMIT 1"
+  ).bind(chargeId, merchantId).first();
+  if (!charge) {
+    return { error: errJson("CHARGE_NOT_FOUND", "Charge not found", 404) };
+  }
+  if (charge.status !== "completed" && charge.status !== "partially_refunded") {
+    return {
+      error: errJson(
+        "CHARGE_NOT_REFUNDABLE",
+        `Charge in status '${charge.status}' cannot be refunded. Only completed or partially_refunded charges can be refunded.`,
+        409
+      ),
+    };
+  }
+
+  const agg = await env.DB.prepare(
+    "SELECT COALESCE(SUM(usd_amount), 0) AS total_refunded FROM refunds WHERE charge_id = ? AND status IN ('recorded', 'completed')"
+  ).bind(chargeId).first();
+  const alreadyRefunded = Number(agg?.total_refunded ?? 0);
+  const remaining = round2(charge.usd_amount - alreadyRefunded);
+
+  if (remaining <= 0) {
+    return { error: errJson("ALREADY_FULLY_REFUNDED", "Charge has already been fully refunded", 409) };
+  }
+
+  const refundUsd = usdAmount !== undefined ? round2(Number(usdAmount)) : remaining;
+  if (!Number.isFinite(refundUsd) || refundUsd <= 0) {
+    return { error: errJson("VALIDATION_ERROR", "usdAmount must be a positive number", 422) };
+  }
+  if (refundUsd > remaining + 0.001) {
+    return {
+      error: errJson(
+        "REFUND_EXCEEDS_REMAINING",
+        `Requested refund ($${refundUsd}) exceeds remaining refundable amount ($${remaining})`,
+        422
+      ),
+    };
+  }
+
+  const paidPi = charge.pi_amount_paid ?? charge.pi_amount_quoted;
+  const refundPi = round6((refundUsd / charge.usd_amount) * paidPi);
+  const now = Date.now();
+  const refundId = crypto.randomUUID();
+  const newTotalRefunded = round2(alreadyRefunded + refundUsd);
+  const newStatus = newTotalRefunded >= charge.usd_amount - 0.001 ? "refunded" : "partially_refunded";
+
+  const chargeUpdateStmt =
+    newStatus === "refunded"
+      ? env.DB.prepare("UPDATE charges SET status = ?, entitlement_granted = 0 WHERE id = ?").bind(newStatus, chargeId)
+      : env.DB.prepare("UPDATE charges SET status = ? WHERE id = ?").bind(newStatus, chargeId);
+
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'recorded', ?)"
+    ).bind(refundId, chargeId, merchantId, refundUsd, refundPi, reason ?? null, now),
+    chargeUpdateStmt,
+    env.DB.prepare(
+      "INSERT INTO audit_log (id, merchant_id, entity_type, entity_id, action, details, created_at) VALUES (?, ?, 'charge', ?, 'charge.refunded', ?, ?)"
+    ).bind(crypto.randomUUID(), merchantId, chargeId, JSON.stringify({ refundId, refundUsd, refundPi, reason: reason ?? null }), now),
+  ]);
+
+  const updatedCharge = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+  const refundRow = await env.DB.prepare("SELECT * FROM refunds WHERE id = ?").bind(refundId).first();
+
+  return {
+    refund: serializeRefund(refundRow),
+    charge: serializeCharge(updatedCharge, newTotalRefunded),
+  };
+}
+
+// ── Main Fetch Handler ───────────────────────────────────────────────────────
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+
+    if (method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+    }
+
+    // Real drop-in JS SDK (NEVER text/html!)
+    if (method === "GET" && (path === "/sdk/v1/pipeg.js" || path === "/sdk/pipeg.js" || path === "/pipeg-embed.js")) {
+      return new Response(PIPEG_BROWSER_SDK_JS, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          ...buildCorsHeaders(request),
+        },
+      });
+    }
+
+    if (path.startsWith("/v1/") && !checkWorkerRateLimit(request)) {
+      return errJson("RATE_LIMIT_EXCEEDED", "Too many requests. Please slow down.", 429);
+    }
+
+    // ── Health ────────────────────────────────────────────────────────────────
+    if (method === "GET" && path === "/health") {
+      return json({ status: "ok", ts: Date.now() });
+    }
+    if (method === "GET" && path === "/health/live") {
+      return json({ status: "alive", ts: Date.now() });
+    }
+    if (method === "GET" && path === "/health/ready") {
+      let dbStatus = "ok";
+      try {
+        await env.DB.prepare("SELECT 1 AS ok").first();
+      } catch {
+        dbStatus = "fail";
+      }
+      const healthy = dbStatus === "ok";
+      return json(
+        { status: healthy ? "ready" : "degraded", checks: { db: dbStatus, price_circuit: "CLOSED" } },
+        healthy ? 200 : 503
+      );
+    }
+
+    // ── Legal pages ───────────────────────────────────────────────────────────
+    if (method === "GET" && path === "/terms") {
+      return html(renderLegalHtml("Terms of Service", TERMS_HTML));
+    }
+    if (method === "GET" && path === "/privacy") {
+      return html(renderLegalHtml("Privacy Policy", PRIVACY_HTML));
+    }
+
+    // ── Auth Routes ───────────────────────────────────────────────────────────
+    if (method === "POST" && path === "/v1/auth/signin") {
+      // Pi Auth is the ONLY sign-in method.
+      const body = await parseBody(request);
+      const accessToken = String(body?.accessToken ?? "");
+      if (!accessToken) {
+        return errJson("VALIDATION_ERROR", "accessToken is required", 422);
+      }
+      if (accessToken.startsWith("mock_")) {
+        return errJson(
+          "MOCK_AUTH_DISABLED",
+          "Mock Pi authentication is disabled in production. Sign in with Pi Auth via the Pi Browser.",
+          401
+        );
+      }
+      // Identity comes ONLY from Pi App Studio's verified response;
+      // browser-supplied uid/username/user fields are ignored.
+      const identity = await exchangeWithAppStudio(accessToken);
+      if (!identity) {
+        return errJson("INVALID_PI_TOKEN", "Pi identity verification failed", 401);
+      }
+      const piUid = identity.uid;
+      const piUsername = identity.username;
+
+      await ensurePiIdentityTable(env);
+      let merchant = null;
+      let isNewMerchant = false;
+      let issuedKeys = null;
+
+      const linked = await env.DB.prepare(
+        "SELECT merchant_id FROM pi_identities WHERE pi_uid = ? LIMIT 1"
+      ).bind(piUid).first();
+      if (linked) {
+        merchant = await env.DB.prepare("SELECT * FROM merchants WHERE id = ? LIMIT 1").bind(linked.merchant_id).first();
+      }
+      if (!merchant) {
+        merchant = await env.DB.prepare(
+          "SELECT m.* FROM merchants m LEFT JOIN pi_identities i ON i.merchant_id = m.id WHERE m.pi_payee_username = ? AND i.pi_uid IS NULL ORDER BY m.created_at ASC LIMIT 1"
+        ).bind(piUsername).first();
+      }
+      if (!merchant) {
+        const now = Date.now();
+        const mid = crypto.randomUUID();
+        await env.DB.prepare(
+          "INSERT INTO merchants (id, name, pi_payee_username, rate_limit_tier, fee_model, fee_rate, status, created_at, updated_at) VALUES (?, ?, ?, 'standard', 'percentage', 0.01, 'active', ?, ?)"
+        ).bind(mid, `${piUsername}'s Pi Gateway Account`, piUsername, now, now).run();
+        issuedKeys = await generateKeyPair(env, mid);
+        isNewMerchant = true;
+        merchant = await env.DB.prepare("SELECT * FROM merchants WHERE id = ?").bind(mid).first();
+      }
+      if (merchant.status === "suspended") {
+        return errJson("MERCHANT_SUSPENDED", "This merchant account is suspended", 403);
+      }
+      const nowTs = Date.now();
+      await env.DB.prepare(
+        "INSERT INTO pi_identities (pi_uid, merchant_id, pi_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(pi_uid) DO UPDATE SET merchant_id = excluded.merchant_id, pi_username = excluded.pi_username, updated_at = excluded.updated_at"
+      ).bind(piUid, merchant.id, piUsername, nowTs, nowTs).run();
+
+      // One active session per Pi user
+      await env.DB.prepare("DELETE FROM pi_sessions WHERE pi_uid = ?").bind(piUid).run();
+
+      const session = await createSessionRow(env, {
+        piUid,
+        piUsername,
+        merchantId: merchant.id,
+        tier: merchant.subscription_tier === "pro" ? "pro" : "free",
+      });
+      return json({
+        sessionToken: session.token,
+        token: session.token,
+        isNewMerchant,
+        session: { id: session.id, piUid, piUsername, tier: session.tier, expiresAt: session.expiresAt },
+        merchant: {
+          id: merchant.id,
+          name: merchant.name,
+          piPayeeUsername: merchant.pi_payee_username,
+          rateLimitTier: merchant.rate_limit_tier,
+          status: merchant.status,
+        },
+        ...(issuedKeys
+          ? { keys: issuedKeys, warning: "Save your secret key (sk_test_...) now — it will not be shown again." }
+          : {}),
+      }, 200, { "Set-Cookie": sessionCookie(session.token) });
+    }
+
+    if (method === "POST" && (path === "/v1/auth/signout" || path === "/v1/auth/logout")) {
+      const token = getBearerToken(request) || readSessionCookie(request);
+      if (token) {
+        await env.DB.prepare("DELETE FROM pi_sessions WHERE token = ?").bind(token).run();
+      }
+      return json({ success: true }, 200, { "Set-Cookie": clearSessionCookie() });
+    }
+
+    // ── Dashboard Price (public) ──────────────────────────────────────────────
+    if (method === "GET" && path === "/v1/dashboard/price") {
+      const p = await getPiUsdPrice(env);
+      if (!p) {
+        return json({
+          priceUsd: null,
+          piUsdRate: null,
+          isLive: false,
+          source: "unavailable",
+          fetchedAt: null,
+          examples: null,
+        });
+      }
+      return json({
+        priceUsd: p.piUsdRate,
+        piUsdRate: p.piUsdRate,
+        isLive: Boolean(p.isLive),
+        source: p.source,
+        fetchedAt: p.fetchedAt,
+        examples: {
+          "10 USD in Pi": round6((10 / p.piUsdRate) * (1 + DEFAULT_BUFFER)),
+          "1 Pi in USD": round6(p.piUsdRate),
+        },
+      });
+    }
+
+    // ── Authenticated Dashboard Routes ────────────────────────────────────────
+    if (method === "GET" && (path === "/v1/dashboard/me" || path === "/v1/auth/me")) {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const { session } = auth;
+      const merchant = session.merchant_id
+        ? await env.DB.prepare("SELECT * FROM merchants WHERE id = ?").bind(session.merchant_id).first()
+        : null;
+      return json({
+        piUsername: session.pi_username,
+        tier: session.tier,
+        expiresAt: session.expires_at,
+        merchant: merchant
+          ? {
+              id: merchant.id,
+              name: merchant.name,
+              piPayeeUsername: merchant.pi_payee_username,
+              rateLimitTier: merchant.rate_limit_tier,
+              subscriptionTier: merchant.subscription_tier,
+              status: merchant.status,
+            }
+          : null,
+      });
+    }
+
+    if (method === "GET" && path === "/v1/dashboard/overview") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const { session } = auth;
+      const mid = session.merchant_id;
+      const [merchant, keysCount, prodCount, chargeCount, refundCount, price] = await Promise.all([
+        env.DB.prepare("SELECT * FROM merchants WHERE id = ?").bind(mid).first(),
+        env.DB.prepare("SELECT COUNT(*) AS c FROM api_keys WHERE merchant_id = ? AND status = 'active'").bind(mid).first(),
+        env.DB.prepare("SELECT COUNT(*) AS c FROM products WHERE merchant_id = ? AND active = 1").bind(mid).first(),
+        env.DB.prepare("SELECT COUNT(*) AS c FROM charges WHERE merchant_id = ?").bind(mid).first(),
+        env.DB.prepare("SELECT COUNT(*) AS c FROM refunds WHERE merchant_id = ?").bind(mid).first(),
+        getPiUsdPrice(env),
+      ]);
+      return json({
+        merchant: merchant
+          ? {
+              id: merchant.id,
+              name: merchant.name,
+              piPayeeUsername: merchant.pi_payee_username,
+              rateLimitTier: merchant.rate_limit_tier,
+              subscriptionTier: merchant.subscription_tier,
+              status: merchant.status,
+            }
+          : null,
+        tier: session.tier,
+        counts: {
+          activeKeys: Number(keysCount?.c ?? 0),
+          products: Number(prodCount?.c ?? 0),
+          charges: Number(chargeCount?.c ?? 0),
+          refunds: Number(refundCount?.c ?? 0),
+        },
+        price,
+      });
+    }
+
+    if (method === "GET" && path === "/v1/dashboard/keys") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      await ensureV3WorkerTables(env);
+      const rows = await env.DB.prepare(
+        "SELECT id, key_prefix, key_type, label, env, status, created_at, last_used_at, revoked_at FROM api_keys WHERE merchant_id = ? ORDER BY created_at DESC"
+      ).bind(auth.session.merchant_id).all();
+      return json({ keys: rows.results ?? [] });
+    }
+
+    if (method === "POST" && path === "/v1/dashboard/keys") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const body = (await parseBody(request)) || {};
+      if (body.env && body.env !== "test" && body.env !== "live") {
+        return errJson("INVALID_ENV", "env must be 'test' or 'live'", 400);
+      }
+      const envScope = body.env === "live" ? "live" : "test";
+      const rawType = String(body.keyType || "pair").toLowerCase();
+      if (rawType === "publishable" || rawType === "public" || rawType === "secret") {
+        const key = await createScopedWorkerKey(env, auth.session.merchant_id, {
+          label: body.label,
+          envScope,
+          keyType: rawType === "secret" ? "secret" : "public",
+        });
+        return json({ key, warning: "Copy this key now — it is hashed with SHA-256 and will never be shown again." }, 201);
+      }
+      // Non-destructive pair creation (NEVER revokes existing keys!)
+      const pub = await createScopedWorkerKey(env, auth.session.merchant_id, {
+        label: body.label ? `${body.label} (Publishable)` : undefined,
+        envScope,
+        keyType: "public",
+      });
+      const sec = await createScopedWorkerKey(env, auth.session.merchant_id, {
+        label: body.label ? `${body.label} (Secret)` : undefined,
+        envScope,
+        keyType: "secret",
+      });
+      return json(
+        {
+          keys: { publicKey: pub.rawKey, secretKey: sec.rawKey, publicKeyId: pub.id, secretKeyId: sec.id, env: envScope, label: body.label || null },
+          warning: "Save your new secret key now — it will not be shown again.",
+        },
+        201
+      );
+    }
+
+    const rotKeyMatch = path.match(/^\/v1\/dashboard\/keys\/([^/]+)\/rotate$/);
+    if (method === "POST" && rotKeyMatch) {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      await ensureV3WorkerTables(env);
+      const existing = await env.DB.prepare("SELECT * FROM api_keys WHERE id = ? AND merchant_id = ? LIMIT 1").bind(rotKeyMatch[1], auth.session.merchant_id).first();
+      if (!existing) return errJson("NOT_FOUND", "Key not found", 404);
+      await env.DB.prepare("UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE id = ?").bind(Date.now(), existing.id).run();
+      const key = await createScopedWorkerKey(env, auth.session.merchant_id, {
+        label: existing.label,
+        envScope: existing.env === "live" ? "live" : "test",
+        keyType: existing.key_type === "secret" ? "secret" : "public",
+      });
+      return json({ key: { ...key, rotatedFromId: existing.id }, rotatedFromId: existing.id, warning: "Old key revoked. Copy this replacement key now." }, 201);
+    }
+
+    const delKeyMatch = path.match(/^\/v1\/dashboard\/keys\/([^/]+)$/);
+    if (method === "DELETE" && delKeyMatch) {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const keyId = delKeyMatch[1];
+      const existing = await env.DB.prepare(
+        "SELECT id FROM api_keys WHERE id = ? AND merchant_id = ?"
+      ).bind(keyId, auth.session.merchant_id).first();
+      if (!existing) return errJson("KEY_NOT_FOUND", "API key not found", 404);
+      await env.DB.prepare(
+        "UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE id = ?"
+      ).bind(Date.now(), keyId).run();
+      return json({ success: true });
+    }
+
+    if (method === "GET" && path === "/v1/dashboard/usage") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const mid = auth.session.merchant_id;
+      const agg = await env.DB.prepare(
+        "SELECT COUNT(*) AS charge_count, COALESCE(SUM(usd_amount), 0) AS volume_usd, COALESCE(SUM(COALESCE(pi_amount_paid, pi_amount_quoted)), 0) AS volume_pi FROM charges WHERE merchant_id = ? AND status IN ('completed', 'partially_refunded', 'refunded')"
+      ).bind(mid).first();
+      const now = new Date();
+      const cycleStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+      const cycleEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - 1;
+      const volUsd = round2(Number(agg?.volume_usd ?? 0));
+      const isPro = auth.session.tier === "pro";
+      return json({
+        usage: {
+          chargeCount: Number(agg?.charge_count ?? 0),
+          volumeUsd: volUsd,
+          volumePi: round6(Number(agg?.volume_pi ?? 0)),
+          feeUsd: round2(volUsd * 0.01),
+          cycleStart,
+          cycleEnd,
+        },
+        sessionTier: auth.session.tier,
+        tierLimits: isPro
+          ? { rpm: 300, webhooks: true, priceLockTtl: true }
+          : { rpm: 60, webhooks: false, priceLockTtl: false },
+      });
+    }
+
+    if (method === "POST" && path === "/v1/dashboard/upgrade") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const p = await getPiUsdPrice(env);
+      if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable.", 503);
+      const usdAmount = 9.99;
+      const piAmount = round6((usdAmount / p.piUsdRate) * (1 + DEFAULT_BUFFER));
+      return json({
+        success: false,
+        mock: false,
+        message: "Live Pi Network SDK checkout is required to complete Pro upgrades in production.",
+        piAmount,
+        usdAmount,
+      });
+    }
+
+    if (method === "GET" && path === "/v1/dashboard/products") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const rows = await env.DB.prepare(
+        "SELECT id, ref, name, description, usd_amount, active, created_at, updated_at FROM products WHERE merchant_id = ? ORDER BY created_at DESC"
+      ).bind(auth.session.merchant_id).all();
+      return json({
+        products: (rows.results ?? []).map((r) => ({
+          id: r.id,
+          ref: r.ref,
+          name: r.name,
+          description: r.description,
+          usdAmount: r.usd_amount,
+          active: Boolean(r.active),
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+      });
+    }
+
+    if (method === "POST" && path === "/v1/dashboard/products") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      if (!body) return errJson("INVALID_JSON", "Invalid JSON body", 400);
+      const ref = String(body.ref ?? "").trim();
+      const name = String(body.name ?? "").trim();
+      const description = body.description ? String(body.description) : null;
+      const usdAmount = Number(body.usdAmount);
+      if (!ref || !name || !Number.isFinite(usdAmount) || usdAmount <= 0) {
+        return errJson("VALIDATION_ERROR", "ref, name, and positive usdAmount are required", 422);
+      }
+      const now = Date.now();
+      const id = crypto.randomUUID();
+      try {
+        await env.DB.prepare(
+          "INSERT INTO products (id, merchant_id, ref, name, description, usd_amount, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)"
+        ).bind(id, auth.session.merchant_id, ref, name, description, usdAmount, now, now).run();
+      } catch {
+        return errJson("PRODUCT_EXISTS", "A product with this ref already exists", 409);
+      }
+      return json({ product: { id, ref, name, description, usdAmount, active: true, createdAt: now, updatedAt: now } }, 201);
+    }
+
+    if (method === "GET" && path === "/v1/dashboard/charges") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const rows = await env.DB.prepare(
+        `SELECT c.*, COALESCE((SELECT SUM(r.usd_amount) FROM refunds r WHERE r.charge_id = c.id AND r.status IN ('recorded', 'completed')), 0) AS refunded_usd
+         FROM charges c WHERE c.merchant_id = ? ORDER BY c.created_at DESC LIMIT 100`
+      ).bind(auth.session.merchant_id).all();
+      return json({
+        charges: (rows.results ?? []).map((r) => serializeCharge(r, Number(r.refunded_usd ?? 0))),
+      });
+    }
+
+    if (method === "POST" && path === "/v1/dashboard/charges") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      const usdAmount = round2(Number(body?.usdAmount ?? 25));
+      if (!Number.isFinite(usdAmount) || usdAmount <= 0) {
+        return errJson("VALIDATION_ERROR", "usdAmount must be positive", 422);
+      }
+      const productRef = body?.productRef ? String(body.productRef) : "demo-item";
+      const price = await getPiUsdPrice(env);
+      if (!price) {
+        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable. Refusing to quote.", 503);
+      }
+      const piAmount = round6((usdAmount / price.piUsdRate) * (1 + DEFAULT_BUFFER));
+      const now = Date.now();
+      const quoteId = crypto.randomUUID();
+      const chargeId = crypto.randomUUID();
+      const piPaymentId = "pi_demo_" + randomHex(8);
+      const demoMeta = JSON.stringify({ is_demo: true, payment_source: "dashboard_demo" });
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'consumed', ?, ?, ?)"
+        ).bind(quoteId, auth.session.merchant_id, usdAmount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now, now),
+        env.DB.prepare(
+          "INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, pi_payment_id, product_ref, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata, entitlement_granted, created_at, approved_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, 1, ?, ?, ?)"
+        ).bind(chargeId, auth.session.merchant_id, quoteId, "demo_" + randomHex(12), piPaymentId, productRef, usdAmount, piAmount, piAmount, price.piUsdRate, demoMeta, now, now, now),
+      ]);
+
+      const row = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+      return json({ charge: serializeCharge(row, 0), is_demo: true, payment_source: "dashboard_demo" }, 201);
+    }
+
+    const dashRefundMatch = path.match(/^\/v1\/dashboard\/charges\/([^/]+)\/refund$/);
+    if (method === "POST" && dashRefundMatch) {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      if (body === null) return errJson("INVALID_JSON", "Invalid JSON body", 400);
+      const refundValidation = validateRefundBody(body);
+      if (refundValidation) return refundValidation;
+      const res = await processRefund(env, auth.session.merchant_id, dashRefundMatch[1], {
+        usdAmount: body.usdAmount,
+        reason: body.reason,
+      });
+      if (res.error) return res.error;
+      return json(res, 201);
+    }
+
+    if (method === "GET" && path === "/v1/dashboard/refunds") {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      const rows = await env.DB.prepare(
+        "SELECT * FROM refunds WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 100"
+      ).bind(auth.session.merchant_id).all();
+      return json({ refunds: (rows.results ?? []).map(serializeRefund) });
+    }
+
+    if (method === "POST" && path === "/v1/dev/seed") {
+      return errJson(
+        "DEV_SEED_DISABLED",
+        "Dev seed endpoint is disabled in production. Sign in with Pi Auth to create your merchant account and API keys.",
+        403
+      );
+    }
+
+    // ── Merchant API Key Routes ───────────────────────────────────────────────
+    if (method === "GET" && path === "/v1/catalog") {
+      const auth = await requireMerchantApiKey(request, env);
+      if (auth.error) return auth.error;
+      const rows = await env.DB.prepare(
+        "SELECT * FROM products WHERE merchant_id = ? AND active = 1 ORDER BY created_at DESC"
+      ).bind(auth.merchant.id).all();
+      const price = await getPiUsdPrice(env);
+      if (!price) {
+        return json({
+          merchantId: auth.merchant.id,
+          piUsdRate: null,
+          source: "unavailable",
+          fetchedAt: null,
+          products: (rows.results ?? []).map((p) => ({
+            ref: p.ref,
+            name: p.name,
+            description: p.description,
+            usdAmount: p.usd_amount,
+            piAmount: null,
+            piUsdRate: null,
+          })),
+          priceAvailable: false,
+        });
+      }
+      const buffer = auth.merchant.buffer_override ?? DEFAULT_BUFFER;
+      return json({
+        merchantId: auth.merchant.id,
+        piUsdRate: price.piUsdRate,
+        source: price.source,
+        fetchedAt: price.fetchedAt,
+        products: (rows.results ?? []).map((p) => ({
+          ref: p.ref,
+          name: p.name,
+          description: p.description,
+          usdAmount: p.usd_amount,
+          piAmount: round6((p.usd_amount / price.piUsdRate) * (1 + buffer)),
+          piUsdRate: price.piUsdRate,
+        })),
+        priceAvailable: true,
+      });
+    }
+
+    if (method === "POST" && path === "/v1/quotes") {
+      const auth = await requireMerchantApiKey(request, env);
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      if (!body) return errJson("INVALID_JSON", "Invalid JSON body", 400);
+
+      let usdAmount = body.usdAmount !== undefined ? Number(body.usdAmount) : undefined;
+      let productId = null;
+
+      if (body.productRef) {
+        const prod = await env.DB.prepare(
+          "SELECT * FROM products WHERE merchant_id = ? AND ref = ? AND active = 1 LIMIT 1"
+        ).bind(auth.merchant.id, String(body.productRef)).first();
+        if (!prod) return errJson("PRODUCT_NOT_FOUND", "Product not found", 404);
+        usdAmount = prod.usd_amount;
+        productId = prod.id;
+      }
+
+      if (!Number.isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
+        return errJson("VALIDATION_ERROR", "Provide a valid productRef or positive usdAmount", 422);
+      }
+
+      const price = await getPiUsdPrice(env);
+      if (!price) {
+        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable. Refusing to quote.", 503);
+      }
+      const buffer = auth.merchant.buffer_override ?? DEFAULT_BUFFER;
+      const piAmount = round6((usdAmount / price.piUsdRate) * (1 + buffer));
+      const now = Date.now();
+      const quoteId = crypto.randomUUID();
+      const expiresAt = now + QUOTE_TTL_MS;
+
+      await env.DB.prepare(
+        "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)"
+      ).bind(quoteId, auth.merchant.id, productId, usdAmount, piAmount, price.piUsdRate, buffer, price.source, expiresAt, now).run();
+
+      return json(
+        {
+          quoteId,
+          usdAmount,
+          piAmount,
+          piUsdRate: price.piUsdRate,
+          buffer,
+          source: price.source,
+          expiresAt,
+          createdAt: now,
+        },
+        201
+      );
+    }
+
+    if (method === "POST" && path === "/v1/charges") {
+      const auth = await requireMerchantApiKey(request, env);
+      if (auth.error) return auth.error;
+      const idempotencyKey = request.headers.get("Idempotency-Key");
+      if (!idempotencyKey || !/^[\x21-\x7e]{1,128}$/.test(idempotencyKey)) {
+        return errJson("MISSING_IDEMPOTENCY_KEY", "Idempotency-Key header is required (1-128 printable ASCII chars)", 422);
+      }
+
+      const existing = await env.DB.prepare(
+        "SELECT * FROM charges WHERE merchant_id = ? AND idempotency_key = ? LIMIT 1"
+      ).bind(auth.merchant.id, idempotencyKey).first();
+      if (existing) {
+        return json(serializeCharge(existing, 0), 200);
+      }
+
+      const body = await parseBody(request);
+      if (!body || !body.quoteId) {
+        return errJson("VALIDATION_ERROR", "quoteId is required", 422);
+      }
+
+      const quote = await env.DB.prepare(
+        "SELECT * FROM quotes WHERE id = ? AND merchant_id = ? LIMIT 1"
+      ).bind(String(body.quoteId), auth.merchant.id).first();
+      if (!quote) return errJson("QUOTE_NOT_FOUND", "Quote not found", 404);
+      if (quote.status !== "pending") return errJson("QUOTE_ALREADY_USED", "Quote has already been consumed or expired", 409);
+      if (quote.expires_at < Date.now()) {
+        await env.DB.prepare("UPDATE quotes SET status = 'expired' WHERE id = ?").bind(quote.id).run();
+        return errJson("QUOTE_EXPIRED", "Quote has expired", 409);
+      }
+
+      const now = Date.now();
+      const chargeId = crypto.randomUUID();
+      const lockRes = await env.DB.prepare(
+        "UPDATE quotes SET status = 'consumed', consumed_at = ? WHERE id = ? AND status = 'pending'"
+      ).bind(now, quote.id).run();
+      if ((lockRes?.meta?.changes ?? 0) !== 1) {
+        return errJson("QUOTE_ALREADY_USED", "Quote has already been consumed by a concurrent request", 409);
+      }
+      await env.DB.prepare(
+        "INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_id, product_ref, usd_amount, pi_amount_quoted, pi_usd_rate, status, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)"
+      ).bind(
+        chargeId,
+        auth.merchant.id,
+        quote.id,
+        idempotencyKey,
+        quote.product_id,
+        body.productRef ? String(body.productRef) : null,
+        centsToUsd(usdToCents(quote.usd_amount)),
+        stroopsToPi(piToStroops(quote.pi_amount)),
+        quote.pi_usd_rate,
+        body.metadata ? JSON.stringify(body.metadata) : null,
+        now
+      ).run();
+
+      const row = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+      return json(serializeCharge(row, 0), 201);
+    }
+
+    if (method === "GET" && path === "/v1/charges") {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const rows = await env.DB.prepare(
+        `SELECT c.*, COALESCE((SELECT SUM(r.usd_amount) FROM refunds r WHERE r.charge_id = c.id AND r.status IN ('recorded', 'completed')), 0) AS refunded_usd
+         FROM charges c WHERE c.merchant_id = ? ORDER BY c.created_at DESC LIMIT 100`
+      ).bind(auth.merchant.id).all();
+      return json({
+        charges: (rows.results ?? []).map((r) => serializeCharge(r, Number(r.refunded_usd ?? 0))),
+      });
+    }
+
+    const approveMatch = path.match(/^\/v1\/charges\/([^/]+)\/approve$/);
+    if (method === "POST" && approveMatch) {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      if (!body?.piPaymentId) return errJson("VALIDATION_ERROR", "piPaymentId is required", 422);
+      const charge = await env.DB.prepare(
+        "SELECT * FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(approveMatch[1], auth.merchant.id).first();
+      if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
+      if (charge.status !== "pending") return errJson("INVALID_STATE", `Cannot approve charge in status '${charge.status}'`, 409);
+
+      // Pre-check amount if supplied in request body
+      const suppliedPaidPi = body.paidPiAmount ?? body.paidPi ?? body.amount;
+      if (suppliedPaidPi !== undefined) {
+        const parsedPaid = Number(suppliedPaidPi);
+        if (!Number.isFinite(parsedPaid) || parsedPaid < charge.pi_amount_quoted * 0.9999) {
+          return json(
+            {
+              error: {
+                code: "UNDERPAYMENT",
+                message: `Paid amount (${parsedPaid} Pi) is less than quoted amount (${charge.pi_amount_quoted} Pi)`,
+                quotedPi: charge.pi_amount_quoted,
+                paidPi: parsedPaid,
+              },
+            },
+            422
+          );
+        }
+      }
+
+      // Verify payment with real Pi Network Platform API (fail closed)
+      const piPaymentId = String(body.piPaymentId);
+      const getCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}`, "GET");
+      if (getCheck.error) return getCheck.error;
+
+      const verifiedAmount = Number(getCheck.payment?.amount);
+      if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+        return json(
+          {
+            error: {
+              code: "UNDERPAYMENT",
+              message: `Pi Network payment amount (${verifiedAmount} Pi) is less than quoted amount (${charge.pi_amount_quoted} Pi)`,
+              quotedPi: charge.pi_amount_quoted,
+              paidPi: verifiedAmount,
+            },
+          },
+          422
+        );
+      }
+
+      const approveCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}/approve`, "POST");
+      if (approveCheck.error) return approveCheck.error;
+
+      const now = Date.now();
+      await env.DB.prepare(
+        "UPDATE charges SET status = 'approved', pi_payment_id = ?, approved_at = ? WHERE id = ?"
+      ).bind(piPaymentId, now, charge.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+      await enqueueWorkerWebhook(env, auth.merchant.id, updated, "charge.completed");
+      return json(serializeCharge(updated, 0));
+    }
+
+    const completeMatch = path.match(/^\/v1\/charges\/([^/]+)\/complete$/);
+    if (method === "POST" && completeMatch) {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      const paidPi = Number(body?.paidPiAmount ?? body?.paidPi);
+      if (!body?.piPaymentId || !body?.txid || !Number.isFinite(paidPi) || paidPi <= 0) {
+        return errJson("VALIDATION_ERROR", "piPaymentId, txid, and positive paidPiAmount (or paidPi) are required", 422);
+      }
+      const charge = await env.DB.prepare(
+        "SELECT * FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(completeMatch[1], auth.merchant.id).first();
+      if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
+
+      // Strict underpayment check FIRST (at most 0.01% floating-point tolerance)
+      if (paidPi < charge.pi_amount_quoted * 0.9999) {
+        return json(
+          {
+            error: {
+              code: "UNDERPAYMENT",
+              message: `Paid amount (${paidPi} Pi) is less than quoted amount (${charge.pi_amount_quoted} Pi)`,
+              quotedPi: charge.pi_amount_quoted,
+              paidPi,
+            },
+          },
+          422
+        );
+      }
+
+      if (charge.status !== "approved") {
+        return errJson("INVALID_STATE", `Cannot complete charge in status '${charge.status}' (must be approved via Pi Network first)`, 409);
+      }
+
+      const piPaymentId = String(body.piPaymentId);
+      const txid = String(body.txid);
+      if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
+        return errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422);
+      }
+
+      // Verify payment & txid with real Pi Network Platform API (fail closed)
+      const getCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}`, "GET");
+      if (getCheck.error) return getCheck.error;
+
+      const verifiedAmount = Number(getCheck.payment?.amount);
+      if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+        return json(
+          {
+            error: {
+              code: "UNDERPAYMENT",
+              message: `Pi Network payment amount (${verifiedAmount} Pi) is less than quoted amount (${charge.pi_amount_quoted} Pi)`,
+              quotedPi: charge.pi_amount_quoted,
+              paidPi: verifiedAmount,
+            },
+          },
+          422
+        );
+      }
+
+      const remoteTxid = getCheck.payment?.transaction?.txid;
+      if (remoteTxid && remoteTxid !== txid) {
+        return errJson("PAYMENT_VERIFICATION_FAILED", "txid does not match Pi Network transaction", 422);
+      }
+
+      const completeCheck = await verifyPiNetworkApi(
+        env,
+        `/v2/payments/${encodeURIComponent(piPaymentId)}/complete`,
+        "POST",
+        { txid }
+      );
+      if (completeCheck.error) return completeCheck.error;
+
+      const effectivePaidPi = Math.min(paidPi, verifiedAmount);
+      const now = Date.now();
+      await env.DB.prepare(
+        "UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, completed_at = ? WHERE id = ?"
+      ).bind(piPaymentId, effectivePaidPi, now, charge.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+      await enqueueWorkerWebhook(env, auth.merchant.id, updated, "charge.completed");
+      return json(serializeCharge(updated, 0));
+    }
+
+    const failMatch = path.match(/^\/v1\/charges\/([^/]+)\/fail$/);
+    if (method === "POST" && failMatch) {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      const charge = await env.DB.prepare(
+        "SELECT * FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(failMatch[1], auth.merchant.id).first();
+      if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
+      const now = Date.now();
+      await env.DB.prepare(
+        "UPDATE charges SET status = 'failed', failure_reason = ?, failed_at = ? WHERE id = ?"
+      ).bind(String(body?.reason ?? "Cancelled by merchant"), now, charge.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+      return json(serializeCharge(updated, 0));
+    }
+
+    const apiRefundMatch = path.match(/^\/v1\/charges\/([^/]+)\/refund$/);
+    if (method === "POST" && apiRefundMatch) {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const body = await parseBody(request);
+      if (body === null) return errJson("INVALID_JSON", "Invalid JSON body", 400);
+      const refundValidation = validateRefundBody(body);
+      if (refundValidation) return refundValidation;
+      const res = await processRefund(env, auth.merchant.id, apiRefundMatch[1], {
+        usdAmount: body.usdAmount,
+        reason: body.reason,
+      });
+      if (res.error) return res.error;
+      return json(res, 201);
+    }
+
+    const chargeRefundsMatch = path.match(/^\/v1\/charges\/([^/]+)\/refunds$/);
+    if (method === "GET" && chargeRefundsMatch) {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const charge = await env.DB.prepare(
+        "SELECT id FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(chargeRefundsMatch[1], auth.merchant.id).first();
+      if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
+      const rows = await env.DB.prepare(
+        "SELECT * FROM refunds WHERE merchant_id = ? AND charge_id = ? ORDER BY created_at DESC"
+      ).bind(auth.merchant.id, charge.id).all();
+      return json({ refunds: (rows.results ?? []).map(serializeRefund) });
+    }
+
+    if (method === "GET" && path === "/v1/refunds") {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const rows = await env.DB.prepare(
+        "SELECT * FROM refunds WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 100"
+      ).bind(auth.merchant.id).all();
+      return json({ refunds: (rows.results ?? []).map(serializeRefund) });
+    }
+
+    const getChargeMatch = path.match(/^\/v1\/charges\/([^/]+)$/);
+    if (method === "GET" && getChargeMatch) {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const charge = await env.DB.prepare(
+        "SELECT * FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(getChargeMatch[1], auth.merchant.id).first();
+      if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
+      const agg = await env.DB.prepare(
+        "SELECT COALESCE(SUM(usd_amount), 0) AS total_refunded FROM refunds WHERE charge_id = ? AND status IN ('recorded', 'completed')"
+      ).bind(charge.id).first();
+      return json(serializeCharge(charge, Number(agg?.total_refunded ?? 0)));
+    }
+
+    // ── Pi Gateway v2 Merchant Features (8 features) ──────────────────────────
+    if (path === "/v1/dashboard/checkout-links" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const modeParam = url.searchParams.get("mode");
+      const rows = (modeParam === "test" || modeParam === "live")
+        ? await env.DB.prepare("SELECT * FROM checkout_links WHERE merchant_id = ? AND mode = ? ORDER BY created_at DESC").bind(s.session.merchant_id, modeParam).all()
+        : await env.DB.prepare("SELECT * FROM checkout_links WHERE merchant_id = ? ORDER BY created_at DESC").bind(s.session.merchant_id).all();
+      return json({ checkoutLinks: rows.results || [] });
+    }
+
+    if (path === "/v1/dashboard/checkout-links" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const body = await parseBody(request);
+      if (!body || !body.title || typeof body.usdAmount !== "number" || body.usdAmount <= 0) {
+        return errJson("VALIDATION_ERROR", "title and positive usdAmount are required", 400);
+      }
+      const id = crypto.randomUUID();
+      const now = Date.now();
+      const slug = (body.slug && /^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/.test(body.slug))
+        ? body.slug
+        : String(body.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 42) + "-" + id.slice(0, 6);
+      const dup = await env.DB.prepare("SELECT id FROM checkout_links WHERE slug = ?").bind(slug).first();
+      if (dup) return errJson("SLUG_TAKEN", `Checkout slug "${slug}" is already in use`, 409);
+      const merchant = await env.DB.prepare("SELECT name FROM merchants WHERE id = ?").bind(s.session.merchant_id).first();
+      await env.DB.prepare(
+        "INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)"
+      ).bind(id, s.session.merchant_id, slug, String(body.title).slice(0, 120), body.description || null, body.displayName || merchant?.name || "Merchant", /^#[0-9a-fA-F]{6}$/.test(body.brandColor || "") ? body.brandColor : "#0F6B70", body.productId || null, body.usdAmount, body.mode === "live" ? "live" : "test", now, now).run();
+      const created = await env.DB.prepare("SELECT * FROM checkout_links WHERE id = ?").bind(id).first();
+      return json({ checkoutLink: created, sharePath: `/pay/${slug}` }, 201);
+    }
+
+    const delCheckoutMatch = path.match(/^\/v1\/dashboard\/checkout-links\/([^/]+)$/);
+    if (delCheckoutMatch && method === "DELETE") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const res = await env.DB.prepare("DELETE FROM checkout_links WHERE id = ? AND merchant_id = ?").bind(delCheckoutMatch[1], s.session.merchant_id).run();
+      if (!res.meta?.changes) return errJson("NOT_FOUND", "Checkout link not found", 404);
+      return json({ deleted: true, id: delCheckoutMatch[1] });
+    }
+
+    const pubCheckoutMatch = path.match(/^\/v1\/public\/checkout\/([^/]+)$/);
+    if (pubCheckoutMatch && method === "GET") {
+      await ensureV2Tables(env);
+      const link = await env.DB.prepare(
+        "SELECT cl.*, m.pi_payee_username, m.buffer_override FROM checkout_links cl JOIN merchants m ON m.id = cl.merchant_id WHERE cl.slug = ? AND cl.active = 1"
+      ).bind(decodeURIComponent(pubCheckoutMatch[1])).first();
+      if (!link) return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
+      const price = await getPiUsdPrice(env);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
+      const buf = typeof link.buffer_override === "number" ? link.buffer_override : DEFAULT_BUFFER;
+      const basePi = Math.ceil((link.usd_amount / price.piUsdRate) * 1_000_000) / 1_000_000;
+      const totalPi = Math.ceil((link.usd_amount / price.piUsdRate) * (1 + buf) * 1_000_000) / 1_000_000;
+      return json({
+        checkout: { id: link.id, slug: link.slug, title: link.title, description: link.description, displayName: link.display_name, payeeUsername: link.pi_payee_username, brandColor: link.brand_color, usdAmount: link.usd_amount, mode: link.mode },
+        quotePreview: { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi, piUsdRate: price.piUsdRate, source: price.source, fetchedAt: price.fetchedAt },
+      });
+    }
+
+    const pubCheckoutQuoteMatch = path.match(/^\/v1\/public\/checkout\/([^/]+)\/quote$/);
+    if (pubCheckoutQuoteMatch && method === "POST") {
+      await ensureV2Tables(env);
+      const link = await env.DB.prepare("SELECT * FROM checkout_links WHERE slug = ? AND active = 1").bind(decodeURIComponent(pubCheckoutQuoteMatch[1])).first();
+      if (!link) return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
+      const price = await getPiUsdPrice(env);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
+      const id = crypto.randomUUID();
+      const now = Date.now();
+      const piAmount = Math.ceil((link.usd_amount / price.piUsdRate) * (1 + DEFAULT_BUFFER) * 1_000_000) / 1_000_000;
+      await env.DB.prepare(
+        "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)"
+      ).bind(id, link.merchant_id, link.product_id || null, link.usd_amount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now).run();
+      return json({ quote: { id, piAmount, expiresAt: now + QUOTE_TTL_MS } }, 201);
+    }
+
+    if (path === "/v1/dashboard/invoices" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const now = Date.now();
+      await env.DB.prepare("UPDATE invoices SET status = 'overdue', updated_at = ? WHERE merchant_id = ? AND status = 'open' AND due_date < ?").bind(now, s.session.merchant_id, now).run();
+      const modeParam = url.searchParams.get("mode");
+      const rows = (modeParam === "test" || modeParam === "live")
+        ? await env.DB.prepare("SELECT * FROM invoices WHERE merchant_id = ? AND mode = ? ORDER BY due_date ASC").bind(s.session.merchant_id, modeParam).all()
+        : await env.DB.prepare("SELECT * FROM invoices WHERE merchant_id = ? ORDER BY due_date ASC").bind(s.session.merchant_id).all();
+      return json({ invoices: rows.results || [] });
+    }
+
+    if (path === "/v1/dashboard/invoices" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const body = await parseBody(request);
+      if (!body || !body.customerHandle || !body.title || typeof body.usdAmount !== "number" || body.usdAmount <= 0 || !body.dueDate) {
+        return errJson("VALIDATION_ERROR", "customerHandle, title, positive usdAmount, and dueDate are required", 400);
+      }
+      const id = crypto.randomUUID();
+      const now = Date.now();
+      const status = body.dueDate < now ? "overdue" : "open";
+      await env.DB.prepare(
+        "INSERT INTO invoices (id, merchant_id, customer_handle, title, description, usd_amount, interval, due_date, status, mode, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+      ).bind(id, s.session.merchant_id, String(body.customerHandle).slice(0, 80), String(body.title).slice(0, 140), body.description || null, body.usdAmount, ["one_time","weekly","monthly","yearly"].includes(body.interval) ? body.interval : "monthly", Number(body.dueDate), status, body.mode === "live" ? "live" : "test", now, now).run();
+      const created = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(id).first();
+      return json({ invoice: created, sharePath: `/invoice/${id}` }, 201);
+    }
+
+    const invRemindMatch = path.match(/^\/v1\/dashboard\/invoices\/([^/]+)\/remind$/);
+    if (invRemindMatch && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const existing = await env.DB.prepare("SELECT * FROM invoices WHERE id = ? AND merchant_id = ?").bind(invRemindMatch[1], s.session.merchant_id).first();
+      if (!existing) return errJson("NOT_FOUND", "Invoice not found", 404);
+      if (existing.status === "paid" || existing.status === "cancelled") return errJson("INVOICE_CLOSED", "Cannot remind closed invoice", 409);
+      const now = Date.now();
+      await env.DB.prepare("UPDATE invoices SET reminder_sent_at = ?, reminder_count = reminder_count + 1, updated_at = ? WHERE id = ?").bind(now, now, existing.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(existing.id).first();
+      return json({ invoice: updated, reminderRecorded: true });
+    }
+
+    const invPatchMatch = path.match(/^\/v1\/dashboard\/invoices\/([^/]+)$/);
+    if (invPatchMatch && method === "PATCH") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const body = await parseBody(request);
+      const existing = await env.DB.prepare("SELECT * FROM invoices WHERE id = ? AND merchant_id = ?").bind(invPatchMatch[1], s.session.merchant_id).first();
+      if (!existing) return errJson("NOT_FOUND", "Invoice not found", 404);
+      await env.DB.prepare("UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?").bind(body?.status || existing.status, Date.now(), existing.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(existing.id).first();
+      return json({ invoice: updated });
+    }
+
+    const pubInvMatch = path.match(/^\/v1\/public\/invoices\/([^/]+)$/);
+    if (pubInvMatch && method === "GET") {
+      await ensureV2Tables(env);
+      const inv = await env.DB.prepare(
+        "SELECT i.*, m.name AS merchant_name, m.pi_payee_username, m.buffer_override FROM invoices i JOIN merchants m ON m.id = i.merchant_id WHERE i.id = ?"
+      ).bind(pubInvMatch[1]).first();
+      if (!inv) return errJson("NOT_FOUND", "Invoice not found", 404);
+      const price = await getPiUsdPrice(env);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
+      const buf = typeof inv.buffer_override === "number" ? inv.buffer_override : DEFAULT_BUFFER;
+      const basePi = Math.ceil((inv.usd_amount / price.piUsdRate) * 1_000_000) / 1_000_000;
+      const totalPi = Math.ceil((inv.usd_amount / price.piUsdRate) * (1 + buf) * 1_000_000) / 1_000_000;
+      return json({
+        invoice: { id: inv.id, title: inv.title, description: inv.description, customerHandle: inv.customer_handle, usdAmount: inv.usd_amount, interval: inv.interval, dueDate: inv.due_date, status: inv.status, chargeId: inv.charge_id, mode: inv.mode, merchantName: inv.merchant_name, payeeUsername: inv.pi_payee_username },
+        quotePreview: { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi, piUsdRate: price.piUsdRate, source: price.source, fetchedAt: price.fetchedAt },
+      });
+    }
+
+    if (path === "/v1/dashboard/webhooks" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      const merchant = await env.DB.prepare("SELECT webhook_url FROM merchants WHERE id = ?").bind(s.session.merchant_id).first();
+      const rows = await env.DB.prepare("SELECT id, charge_id, event_type, payload, signature, status, attempt_count, last_attempt_at, last_error, created_at, delivered_at FROM webhook_deliveries WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 50").bind(s.session.merchant_id).all();
+      return json({ webhookUrl: merchant?.webhook_url || null, deliveries: rows.results || [] });
+    }
+
+    if (path === "/v1/dashboard/webhooks/config" && method === "PUT") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      const body = await parseBody(request);
+      const u = body?.webhookUrl || null;
+      if (u && !/^https:\/\//.test(u)) return errJson("VALIDATION_ERROR", "Webhook URL must start with https://", 400);
+      await env.DB.prepare("UPDATE merchants SET webhook_url = ?, updated_at = ? WHERE id = ?").bind(u, Date.now(), s.session.merchant_id).run();
+      return json({ webhookUrl: u });
+    }
+
+    if (path === "/v1/dashboard/webhooks/verify-signature" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      const body = await parseBody(request);
+      if (!body || !body.payload || !body.secret) return errJson("VALIDATION_ERROR", "payload and secret are required", 400);
+      const expected = "sha256=" + (await hmacSha256Hex(String(body.payload), String(body.secret)));
+      if (body.mode === "sign") return json({ signature: expected, timestampMs: body.timestampMs || Date.now() });
+      const sigValid = typeof body.signature === "string" && body.signature === expected;
+      let ts = typeof body.timestampMs === "number" ? body.timestampMs : null;
+      if (ts === null) { try { ts = JSON.parse(body.payload)?.timestamp ?? null; } catch {} }
+      const maxSkewMs = (Number(body.maxSkewSeconds) || 300) * 1000;
+      const skewMs = ts !== null ? Math.abs(Date.now() - (ts < 1e12 ? ts * 1000 : ts)) : null;
+      const tsValid = skewMs !== null && skewMs <= maxSkewMs;
+      return json({ valid: sigValid && tsValid, signatureValid: sigValid, timestampValid: tsValid, skewMs, reason: !sigValid ? "HMAC-SHA256 signature mismatch" : !tsValid ? "Timestamp outside replay window" : undefined });
+    }
+
+    const whRetryMatch = path.match(/^\/v1\/dashboard\/webhooks\/([^/]+)\/retry$/);
+    if (whRetryMatch && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      const delivery = await env.DB.prepare("SELECT * FROM webhook_deliveries WHERE id = ? AND merchant_id = ?").bind(whRetryMatch[1], s.session.merchant_id).first();
+      if (!delivery) return errJson("NOT_FOUND", "Webhook delivery not found", 404);
+      const merchant = await env.DB.prepare("SELECT webhook_url FROM merchants WHERE id = ?").bind(s.session.merchant_id).first();
+      if (!merchant?.webhook_url) return errJson("WEBHOOK_URL_NOT_CONFIGURED", "Configure a webhook URL first.", 400);
+      let ok = false; let lastErr = null;
+      try {
+        const resp = await fetch(merchant.webhook_url, { method: "POST", headers: { "Content-Type": "application/json", "X-PiPeg-Signature": delivery.signature, "X-PiPeg-Delivery": delivery.id }, body: delivery.payload });
+        ok = resp.ok;
+        if (!ok) lastErr = `HTTP ${resp.status}`;
+      } catch (e) { lastErr = String(e?.message || e); }
+      const now = Date.now();
+      await env.DB.prepare("UPDATE webhook_deliveries SET status = ?, attempt_count = attempt_count + 1, last_attempt_at = ?, last_error = ?, delivered_at = ? WHERE id = ?")
+        .bind(ok ? "delivered" : "pending", now, lastErr, ok ? now : delivery.delivered_at, delivery.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM webhook_deliveries WHERE id = ?").bind(delivery.id).first();
+      return json({ delivered: ok, delivery: updated });
+    }
+
+    if ((path === "/v1/dashboard/ledger" || path === "/v1/dashboard/ledger/export.csv") && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const statusF = url.searchParams.get("status") || "all";
+      const modeF = url.searchParams.get("mode") || "all";
+      const rowsRes = await env.DB.prepare(
+        "SELECT c.id, c.quote_id, c.pi_payment_id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.metadata, c.entitlement_granted, c.created_at, c.completed_at, COALESCE(SUM(r.usd_amount),0) AS refunded_usd, COALESCE(SUM(r.pi_amount),0) AS refunded_pi, COUNT(r.id) AS refund_count FROM charges c LEFT JOIN refunds r ON r.charge_id = c.id WHERE c.merchant_id = ? GROUP BY c.id ORDER BY c.created_at DESC LIMIT 500"
+      ).bind(s.session.merchant_id).all();
+      const filtered = (rowsRes.results || []).filter((r) => {
+        if (statusF !== "all" && r.status !== statusF) return false;
+        if ((modeF === "test" || modeF === "live") && r.mode !== modeF) return false;
+        if (q) {
+          const hay = `${r.id} ${r.pi_payment_id || ""} ${r.product_ref || ""} ${r.metadata || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (path.endsWith(".csv")) {
+        const lines = ["charge_id,created_at_iso,mode,status,customer,product_ref,usd_amount,pi_amount_quoted,pi_amount_paid,pi_usd_rate,refunded_usd,refunded_pi,pi_payment_id,receipt_path"];
+        for (const r of filtered) {
+          lines.push([r.id, new Date(r.created_at).toISOString(), r.mode, r.status, extractCustomerHandle(r.metadata), r.product_ref || "", Number(r.usd_amount).toFixed(2), Number(r.pi_amount_quoted).toFixed(6), r.pi_amount_paid != null ? Number(r.pi_amount_paid).toFixed(6) : "", Number(r.pi_usd_rate).toFixed(6), Number(r.refunded_usd).toFixed(2), Number(r.refunded_pi).toFixed(6), r.pi_payment_id || "", `/receipt/${r.id}`].map(escapeCsvCell).join(","));
+        }
+        return new Response(lines.join("\r\n") + "\r\n", { status: 200, headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="pipeg-ledger.csv"', "X-Content-Type-Options": "nosniff" } });
+      }
+      const entries = filtered.map((r) => ({ ...r, customerHandle: extractCustomerHandle(r.metadata), receiptPath: `/receipt/${r.id}` }));
+      return json({ entries, total: entries.length });
+    }
+
+    const pubRcptMatch = path.match(/^\/v1\/public\/receipts\/([^/]+)$/);
+    if (pubRcptMatch && method === "GET") {
+      await ensureV2Tables(env);
+      const row = await env.DB.prepare(
+        "SELECT c.id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.entitlement_granted, c.created_at, c.completed_at, c.metadata, m.name AS merchant_name, m.pi_payee_username FROM charges c JOIN merchants m ON m.id = c.merchant_id WHERE c.id = ?"
+      ).bind(pubRcptMatch[1]).first();
+      if (!row) return errJson("NOT_FOUND", "Receipt not found", 404);
+      const rfs = (await env.DB.prepare("SELECT id, usd_amount, pi_amount, reason, status, created_at FROM refunds WHERE charge_id = ? ORDER BY created_at DESC").bind(row.id).all()).results || [];
+      return json({
+        receipt: {
+          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: row.status, mode: row.mode, entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
+          refundedUsd: round2(rfs.reduce((a, b) => a + Number(b.usd_amount), 0)), refundedPi: round6(rfs.reduce((a, b) => a + Number(b.pi_amount), 0)),
+          refunds: rfs.map((r) => ({ id: r.id, usdAmount: r.usd_amount, piAmount: r.pi_amount, reason: r.reason, status: r.status, payoutNote: "Recorded — manual Pi payout required", createdAt: r.created_at })),
+        },
+      });
+    }
+
+    if (path === "/v1/dashboard/sandbox/simulate" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const body = await parseBody(request);
+      if ((body?.mode || "test") !== "test") {
+        return errJson("SANDBOX_TEST_MODE_ONLY", "Sandbox payment simulation is strictly restricted to Test Mode and never runs on live charges.", 403);
+      }
+      const price = await getPiUsdPrice(env);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable.", 503);
+      const usdAmount = Math.min(Math.max(Number(body?.usdAmount) || 10, 0.5), 10000);
+      const piAmount = Math.ceil((usdAmount / price.piUsdRate) * (1 + DEFAULT_BUFFER) * 1_000_000) / 1_000_000;
+      const now = Date.now();
+      const quoteId = crypto.randomUUID();
+      const chargeId = crypto.randomUUID();
+      const isFailed = body?.outcome === "failed";
+      await env.DB.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at, consumed_at) VALUES (?,?,?,?,?,?,?,'consumed',?,?,?)").bind(quoteId, s.session.merchant_id, usdAmount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now, now).run();
+      await env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, pi_payment_id, product_ref, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, failure_reason, metadata, entitlement_granted, mode, created_at, approved_at, completed_at, failed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'test',?,?,?,?)")
+        .bind(chargeId, s.session.merchant_id, quoteId, `sim-${chargeId}`, `sim_test_${chargeId.slice(0,12)}`, body?.productRef || "sandbox-checkout", usdAmount, piAmount, isFailed ? null : piAmount, price.piUsdRate, isFailed ? "failed" : "completed", isFailed ? "Simulated sandbox cancellation" : null, JSON.stringify({ customerHandle: body?.customerHandle || "@sandbox_pioneer", sandboxSimulated: true }), isFailed ? 0 : 1, now, isFailed ? null : now, isFailed ? null : now, isFailed ? now : null).run();
+      const deliveryId = crypto.randomUUID();
+      const payloadJson = JSON.stringify({ event: isFailed ? "charge.failed" : "charge.completed", chargeId, merchantId: s.session.merchant_id, mode: "test", usdAmount, piAmountQuoted: piAmount, timestamp: now });
+      const sig = "sha256=" + (await hmacSha256Hex(payloadJson, `sandbox_secret_${s.session.merchant_id}`));
+      await env.DB.prepare("INSERT INTO webhook_deliveries (id, merchant_id, charge_id, event_type, payload, signature, status, attempt_count, last_attempt_at, created_at, delivered_at) VALUES (?,?,?,?,?,?,'delivered',1,?,?,?)").bind(deliveryId, s.session.merchant_id, chargeId, isFailed ? "charge.failed" : "charge.completed", payloadJson, sig, now, now, now).run();
+      if (body?.outcome === "partial_refund" || body?.outcome === "full_refund") {
+        const rfUsd = body.outcome === "full_refund" ? usdAmount : round2(usdAmount / 2);
+        const rfPi = round6((rfUsd / usdAmount) * piAmount);
+        const isFull = rfUsd >= usdAmount;
+        await env.DB.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, reason, status, created_at) VALUES (?,?,?,?,?,?,'recorded',?)").bind(crypto.randomUUID(), chargeId, s.session.merchant_id, rfUsd, rfPi, "Sandbox simulated refund", now).run();
+        await env.DB.prepare("UPDATE charges SET status = ?, entitlement_granted = ? WHERE id = ?").bind(isFull ? "refunded" : "partially_refunded", isFull ? 0 : 1, chargeId).run();
+      }
+      const charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+      return json({ simulated: true, mode: "test", charge, webhookDeliveryId: deliveryId, receiptPath: `/receipt/${chargeId}` }, 201);
+    }
+
+    if (path === "/v1/dashboard/analytics" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const modeF = url.searchParams.get("mode") || "all";
+      const allCharges = (await env.DB.prepare("SELECT id, product_ref, usd_amount, pi_amount_quoted, pi_amount_paid, status, COALESCE(mode,'live') AS mode FROM charges WHERE merchant_id = ?").bind(s.session.merchant_id).all()).results || [];
+      const charges = (modeF === "test" || modeF === "live") ? allCharges.filter((c) => c.mode === modeF) : allCharges;
+      const chargeIds = new Set(charges.map((c) => c.id));
+      const allRefunds = (await env.DB.prepare("SELECT charge_id, usd_amount, pi_amount FROM refunds WHERE merchant_id = ?").bind(s.session.merchant_id).all()).results || [];
+      const refunds = allRefunds.filter((r) => chargeIds.has(r.charge_id));
+      const paid = charges.filter((c) => ["completed", "partially_refunded", "refunded"].includes(c.status));
+      const grossUsdVolume = round2(paid.reduce((a, c) => a + Number(c.usd_amount), 0));
+      const grossPiVolume = round6(paid.reduce((a, c) => a + Number(c.pi_amount_paid ?? c.pi_amount_quoted), 0));
+      const refundedUsd = round2(refunds.reduce((a, r) => a + Number(r.usd_amount), 0));
+      const refundedPi = round6(refunds.reduce((a, r) => a + Number(r.pi_amount), 0));
+      const totalCharges = charges.length;
+      const completedCharges = paid.length;
+      const conversionRate = totalCharges > 0 ? Math.round((completedCharges / totalCharges) * 1000) / 10 : 0;
+      const refundedIds = new Set(refunds.map((r) => r.charge_id));
+      const refundRate = completedCharges > 0 ? Math.round((refundedIds.size / completedCharges) * 1000) / 10 : 0;
+      const prodMap = new Map();
+      for (const c of paid) {
+        const k = c.product_ref || "Direct Pi Checkout";
+        const cur = prodMap.get(k) || { productRef: k, count: 0, usdVolume: 0, piVolume: 0 };
+        cur.count += 1; cur.usdVolume = round2(cur.usdVolume + Number(c.usd_amount)); cur.piVolume = round6(cur.piVolume + Number(c.pi_amount_paid ?? c.pi_amount_quoted));
+        prodMap.set(k, cur);
+      }
+      const topProducts = Array.from(prodMap.values()).sort((a, b) => b.usdVolume - a.usdVolume).slice(0, 5);
+      return json({ mode: modeF, metrics: { grossPiVolume, grossUsdVolume, totalCharges, completedCharges, failedCharges: charges.filter((c) => c.status === "failed" || c.status === "rejected").length, pendingCharges: charges.filter((c) => c.status === "pending" || c.status === "approved").length, conversionRate, refundCount: refunds.length, refundedUsd, refundedPi, refundRate }, topProducts });
+    }
+
+    // Unknown /v1/* API route -> JSON 404
+
+    // ── v3: POS Counter / Tablet QR Terminal ──────────────────────────────────
+    if (path === "/v1/dashboard/pos/charges" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const body = (await parseBody(request)) || {};
+      const usdAmount = centsToUsd(usdToCents(Number(body.usdAmount)));
+      if (!Number.isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 100000) {
+        return errJson("INVALID_AMOUNT", "Valid usdAmount is required", 400);
+      }
+      const price = await fetchLivePiPrice(env);
+      if (!price || !price.piUsdRate) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable", 503);
+      const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
+      const now = Date.now();
+      const quoteId = crypto.randomUUID();
+      const chargeId = crypto.randomUUID();
+      const posId = crypto.randomUUID();
+      const clientToken = "ctok_" + randomHex(16);
+      const mode = body.mode === "live" ? "live" : "test";
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at, consumed_at) VALUES (?,?,?,?,?,?,?,'consumed',?,?,?)")
+          .bind(quoteId, s.session.merchant_id, usdAmount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now, now),
+        env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_ref, usd_amount, pi_amount_quoted, pi_usd_rate, status, metadata, mode, created_at, client_token) VALUES (?,?,?,?,'pos',?,?,?,'pending',?,?,?,?)")
+          .bind(chargeId, s.session.merchant_id, quoteId, posId, usdAmount, piAmount, price.piUsdRate, JSON.stringify({ posId, note: body.note || null }), mode, now, clientToken),
+        env.DB.prepare("INSERT INTO pos_charges (id, merchant_id, charge_id, quote_id, usd_amount, pi_amount, pi_usd_rate, note, mode, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,'pending',?)")
+          .bind(posId, s.session.merchant_id, chargeId, quoteId, usdAmount, piAmount, price.piUsdRate, body.note || null, mode, now),
+      ]);
+      const payUrl = `/pay/pos/${posId}`;
+      return json({ posCharge: { id: posId, chargeId, quoteId, usdAmount, piAmount, piUsdRate: price.piUsdRate, note: body.note || null, mode, status: "pending", expiresAt: now + QUOTE_TTL_MS, createdAt: now, paidAt: null }, payUrl, qrPayload: payUrl }, 201);
+    }
+
+    if (path === "/v1/dashboard/pos/charges" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const rows = await env.DB.prepare("SELECT * FROM pos_charges WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 25").bind(s.session.merchant_id).all();
+      return json({ posCharges: rows.results ?? [] });
+    }
+
+    const posSimMatch = path.match(/^\/v1\/dashboard\/pos\/charges\/([^/]+)\/simulate$/);
+    if (posSimMatch && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const pos = await env.DB.prepare("SELECT * FROM pos_charges WHERE id = ? AND merchant_id = ?").bind(posSimMatch[1], s.session.merchant_id).first();
+      if (!pos) return errJson("NOT_FOUND", "POS charge not found", 404);
+      if (pos.mode !== "test") return errJson("SANDBOX_TEST_MODE_ONLY", "POS simulation is strictly restricted to Test Mode", 403);
+      const now = Date.now();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE charges SET status='completed', entitlement_granted=1, pi_amount_paid=?, completed_at=? WHERE id=?").bind(pos.pi_amount, now, pos.charge_id),
+        env.DB.prepare("UPDATE pos_charges SET status='completed', paid_at=? WHERE id=?").bind(now, pos.id),
+      ]);
+      const updatedCharge = await env.DB.prepare("SELECT * FROM charges WHERE id=?").bind(pos.charge_id).first();
+      if (updatedCharge) await enqueueWorkerWebhook(env, s.session.merchant_id, updatedCharge, "charge.completed");
+      return json({ posCharge: { ...pos, status: "completed", paidAt: now }, receiptUrl: `/receipt/${pos.charge_id}` });
+    }
+
+    // ── v3: x402 HTTP 402 Demo & Tester ───────────────────────────────────────
+    if (path === "/v1/x402/demo" && method === "GET") {
+      const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
+      if (auth.error) return auth.error;
+      const proof = (request.headers.get("X-Payment-Proof") || "").trim();
+      if (proof) {
+        const ch = await env.DB.prepare("SELECT id, status, entitlement_granted, usd_amount, pi_amount_paid FROM charges WHERE id = ? AND merchant_id = ?").bind(proof, auth.merchant.id).first();
+        if (ch && ch.status === "completed" && Number(ch.entitlement_granted) === 1) {
+          return json({ ok: true, protocol: "PiPeg-x402", message: "Payment verified! Resource unlocked.", chargeId: ch.id }, 200, { "X-Payment-Settled": "true" });
+        }
+      }
+      const price = await fetchLivePiPrice(env);
+      if (!price || !price.piUsdRate) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable", 503);
+      const piAmount = computePiAmountStroops(0.25, price.piUsdRate, DEFAULT_BUFFER);
+      const now = Date.now();
+      const quoteId = crypto.randomUUID();
+      const chargeId = crypto.randomUUID();
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at, consumed_at) VALUES (?,?,?,?,?,?,?,'consumed',?,?,?)")
+          .bind(quoteId, auth.merchant.id, 0.25, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now, now),
+        env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_ref, usd_amount, pi_amount_quoted, pi_usd_rate, status, created_at) VALUES (?,?,?,?,'x402',?,?,?,'pending',?)")
+          .bind(chargeId, auth.merchant.id, quoteId, "x402-" + chargeId, 0.25, piAmount, price.piUsdRate, now),
+      ]);
+      const challenge = { protocol: "PiPeg-x402", amountUsd: 0.25, amountPi: piAmount, quoteId, chargeId, payUrl: `/pay/pos/${chargeId}`, expiresAt: now + QUOTE_TTL_MS };
+      return json({ error: { code: "PAYMENT_REQUIRED", message: "Pay and retry with X-Payment-Proof: <chargeId>" }, paymentRequired: challenge }, 402, {
+        "WWW-Authenticate": "PiPeg-x402",
+        "X-Payment-Required": JSON.stringify(challenge),
+      });
+    }
+
+    // ── v3: Instant Merchant Alerts ───────────────────────────────────────────
+    if (path === "/v1/dashboard/alerts/channels" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const rows = await env.DB.prepare("SELECT * FROM alert_channels WHERE merchant_id = ? ORDER BY created_at DESC").bind(s.session.merchant_id).all();
+      return json({ channels: rows.results ?? [] });
+    }
+    if (path === "/v1/dashboard/alerts/channels" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const body = (await parseBody(request)) || {};
+      if (!["telegram", "discord", "push"].includes(body.type) || !body.label || !body.target) {
+        return errJson("INVALID_REQUEST", "type, label, and target are required", 400);
+      }
+      if (body.type === "discord") {
+        const ssrf = validateWorkerWebhookUrl(body.target);
+        if (!ssrf.ok) return errJson("INVALID_WEBHOOK_URL", ssrf.reason, 400);
+      }
+      const id = crypto.randomUUID();
+      const now = Date.now();
+      await env.DB.prepare("INSERT INTO alert_channels (id, merchant_id, type, label, target, enabled, created_at, updated_at) VALUES (?,?,?,?,?,1,?,?)")
+        .bind(id, s.session.merchant_id, body.type, String(body.label).slice(0, 80), String(body.target).slice(0, 500), now, now).run();
+      return json({ channel: { id, type: body.type, label: body.label, target: body.target, enabled: 1, created_at: now } }, 201);
+    }
+    if (path === "/v1/dashboard/alerts/feed" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const rows = await env.DB.prepare("SELECT * FROM alert_events WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 40").bind(s.session.merchant_id).all();
+      return json({ events: rows.results ?? [] });
+    }
+
+    // ── v3: Recurring Subscriptions & Renewals ────────────────────────────────
+    if (path === "/v1/dashboard/subscriptions" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const rows = await env.DB.prepare("SELECT * FROM subscriptions WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 50").bind(s.session.merchant_id).all();
+      return json({ subscriptions: rows.results ?? [], mainnetHook: { adapter: "live_pirc2", featureFlag: "PI_MAINNET_PIRC2_ENABLED", enabled: false } });
+    }
+    if (path === "/v1/dashboard/subscriptions" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const body = (await parseBody(request)) || {};
+      const usdAmount = centsToUsd(usdToCents(Number(body.usdAmount)));
+      if (!body.customerHandle || !body.planName || !Number.isFinite(usdAmount) || usdAmount <= 0) {
+        return errJson("INVALID_REQUEST", "customerHandle, planName, and positive usdAmount required", 400);
+      }
+      const interval = ["weekly", "monthly", "yearly"].includes(body.interval) ? body.interval : "monthly";
+      const intervalMs = interval === "weekly" ? 7 * 86400000 : interval === "yearly" ? 365 * 86400000 : 30 * 86400000;
+      const id = crypto.randomUUID();
+      const now = Date.now();
+      await env.DB.prepare("INSERT INTO subscriptions (id, merchant_id, customer_handle, plan_name, usd_amount, interval, status, adapter, mode, next_billing_at, renewal_count, created_at, updated_at) VALUES (?,?,?,?,?,?,'active','simulated_pirc2',?,?,0,?,?)")
+        .bind(id, s.session.merchant_id, String(body.customerHandle), String(body.planName), usdAmount, interval, body.mode === "live" ? "live" : "test", now + intervalMs, now, now).run();
+      const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ?").bind(id).first();
+      return json({ subscription: sub }, 201);
+    }
+
+
+    if (path.startsWith("/v1/")) {
+      return errJson("NOT_FOUND", "Endpoint not found", 404);
+    }
+
+    // ── Static Assets & SPA Fallback ──────────────────────────────────────────
+    if (method === "GET" || method === "HEAD") {
+      const exact = ASSETS[path];
+      if (exact) {
+        return new Response(method === "HEAD" ? null : exact.body, {
+          status: 200,
+          headers: {
+            "Content-Type": exact.contentType,
+            "Cache-Control": path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "public, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+            ...(exact.contentType.startsWith("text/html") ? { "Content-Security-Policy": CONTENT_SECURITY_POLICY } : {}),
+          },
+        });
+      }
+      const indexAsset = ASSETS["/index.html"];
+      return new Response(method === "HEAD" ? null : indexAsset.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    }
+
+    return errJson("METHOD_NOT_ALLOWED", "Method not allowed", 405);
+  },
+};

@@ -11,6 +11,7 @@ import { dashboardRouter } from './routes/dashboard';
 import { seedRouter } from './routes/seed';
 import { legalRouter } from './routes/legal';
 import { featuresRouter } from './routes/features';
+import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
 
 export const CONTENT_SECURITY_POLICY = [
@@ -53,6 +54,7 @@ export function createApp() {
   app.use(adminRouter);
   app.use(legalRouter);
   app.use(featuresRouter);
+  app.use(v3Router);
 
   // Serve the React dashboard (client/dist) — skip in test env
   if (process.env['NODE_ENV'] !== 'test') {

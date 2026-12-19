@@ -1,5 +1,19 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { listInvoices, createInvoice, remindInvoice, updateInvoiceStatus, type Invoice } from '../api';
+import {
+  listInvoices,
+  createInvoice,
+  remindInvoice,
+  updateInvoiceStatus,
+  listSubscriptions,
+  createSubscription,
+  renewSubscriptionNow,
+  runDueSubscriptions,
+  pauseSubscription,
+  resumeSubscription,
+  cancelSubscription,
+  type Invoice,
+  type SubscriptionItem,
+} from '../api';
 import { EmptyState, ErrorState, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
 
@@ -7,26 +21,39 @@ export const BillingTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
 }> = ({ mode, onToast }) => {
+  const [section, setSection] = useState<'subscriptions' | 'invoices'>('subscriptions');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [subs, setSubs] = useState<SubscriptionItem[]>([]);
+  const [mainnetFlag, setMainnetFlag] = useState<string>('PI_MAINNET_PIRC2_ENABLED');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
 
+  // Invoice form
+  const [showInvForm, setShowInvForm] = useState(false);
   const [customerHandle, setCustomerHandle] = useState('@');
   const [title, setTitle] = useState('');
   const [usdAmount, setUsdAmount] = useState('25.00');
   const [interval, setIntervalVal] = useState<'monthly' | 'weekly' | 'yearly' | 'one_time'>('monthly');
   const [dueDays, setDueDays] = useState('7');
+
+  // Subscription form
+  const [showSubForm, setShowSubForm] = useState(false);
+  const [subCustomer, setSubCustomer] = useState('@pioneer');
+  const [subPlan, setSubPlan] = useState('Pro Monthly');
+  const [subUsd, setSubUsd] = useState('9.99');
+  const [subInterval, setSubInterval] = useState<'weekly' | 'monthly' | 'yearly'>('monthly');
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await listInvoices(mode);
-      setInvoices(res.invoices);
+      const [invRes, subRes] = await Promise.all([listInvoices(mode), listSubscriptions()]);
+      setInvoices(invRes.invoices);
+      setSubs(subRes.subscriptions);
+      if (subRes.mainnetHook?.featureFlag) setMainnetFlag(subRes.mainnetHook.featureFlag);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load invoices.');
+      setError(e instanceof Error ? e.message : 'Unable to load billing data.');
     } finally {
       setLoading(false);
     }
@@ -36,7 +63,53 @@ export const BillingTab: React.FC<{
     load();
   }, [load]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreateSub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const usd = parseFloat(subUsd);
+    if (!subCustomer.trim() || !subPlan.trim() || !isFinite(usd) || usd <= 0) {
+      onToast('Fill in customer, plan name, and valid amount');
+      return;
+    }
+    setSaving(true);
+    try {
+      await createSubscription({
+        customerHandle: subCustomer.trim(),
+        planName: subPlan.trim(),
+        usdAmount: usd,
+        interval: subInterval,
+        mode,
+      });
+      setShowSubForm(false);
+      onToast('Recurring subscription created');
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not create subscription');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRenewNow = async (id: string) => {
+    try {
+      const res = await renewSubscriptionNow(id);
+      onToast(`Renewed (${res.renewal.piAmount.toFixed(2)} π) — receipt ready`);
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Renewal failed');
+    }
+  };
+
+  const handleRunDue = async () => {
+    try {
+      const res = await runDueSubscriptions();
+      onToast(`Processed ${res.processed} due renewal(s)`);
+      await load();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Batch renewal failed');
+    }
+  };
+
+  const handleCreateInv = async (e: React.FormEvent) => {
     e.preventDefault();
     const usd = parseFloat(usdAmount);
     const days = parseInt(dueDays, 10) || 7;
@@ -55,8 +128,8 @@ export const BillingTab: React.FC<{
         mode,
       });
       setTitle('');
-      setShowForm(false);
-      onToast('Billing link created');
+      setShowInvForm(false);
+      onToast('Invoice link created');
       await load();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not create invoice');
@@ -65,198 +138,322 @@ export const BillingTab: React.FC<{
     }
   };
 
-  const handleRemind = async (id: string) => {
-    try {
-      await remindInvoice(id);
-      onToast('Due-date reminder logged');
-      await load();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not log reminder');
-    }
-  };
-
-  const handleCancel = async (id: string) => {
-    try {
-      await updateInvoiceStatus(id, 'cancelled');
-      onToast('Invoice cancelled');
-      await load();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not update invoice');
-    }
-  };
-
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://pi-gateway-app.pages.dev';
-
-  const badgeClass = (status: Invoice['status']) => {
-    if (status === 'paid') return 'bg-[#ECFDF5] text-[#047857]';
-    if (status === 'overdue') return 'bg-[#FEF2F2] text-[#B91C1C]';
-    if (status === 'cancelled') return 'bg-[#F1F5F9] text-[#64748B]';
-    return 'bg-[#F5EFE6] text-[#0F6B70]';
-  };
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-[16px] font-semibold text-[#0F172A]">Subscriptions &amp; invoices</h2>
-          <p className="text-[13px] text-[#64748B]">Recurring Pi billing links with due-date tracking.</p>
+          <h2 className="text-[16px] font-semibold text-[#0F172A]">Subscriptions &amp; Invoices</h2>
+          <p className="text-[13px] text-[#64748B]">Automated renewals + shareable invoice links.</p>
         </div>
         <button
           type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className="min-h-[44px] px-3.5 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[14px] font-semibold shrink-0"
+          onClick={() => (section === 'subscriptions' ? setShowSubForm((v) => !v) : setShowInvForm((v) => !v))}
+          className="min-h-[40px] px-3.5 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold shrink-0"
         >
-          {showForm ? 'Close' : 'New invoice'}
+          + New
         </button>
       </div>
 
-      {showForm && (
-        <form onSubmit={handleCreate} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
-          <label className="block">
-            <span className="text-[12px] font-medium text-[#475569]">Customer Pi handle</span>
-            <input
-              type="text"
-              required
-              placeholder="@keisha_pi"
-              value={customerHandle}
-              onChange={(e) => setCustomerHandle(e.target.value)}
-              className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
-            />
-          </label>
-          <label className="block">
-            <span className="text-[12px] font-medium text-[#475569]">Plan or invoice title</span>
-            <input
-              type="text"
-              required
-              placeholder="Monthly Coffee Club"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
-            />
-          </label>
-          <div className="grid grid-cols-3 gap-2">
-            <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">USD</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0.50"
-                required
-                value={usdAmount}
-                onChange={(e) => setUsdAmount(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-2.5 rounded-xl border border-[#CBD5E1] text-[14px]"
-              />
-            </label>
-            <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Interval</span>
-              <select
-                value={interval}
-                onChange={(e) => setIntervalVal(e.target.value as typeof interval)}
-                className="mt-1 w-full min-h-[44px] px-2 rounded-xl border border-[#CBD5E1] text-[13px] bg-white"
-              >
-                <option value="monthly">Monthly</option>
-                <option value="weekly">Weekly</option>
-                <option value="yearly">Yearly</option>
-                <option value="one_time">One-time</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Due in days</span>
-              <input
-                type="number"
-                min="1"
-                max="365"
-                value={dueDays}
-                onChange={(e) => setDueDays(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-2.5 rounded-xl border border-[#CBD5E1] text-[14px]"
-              />
-            </label>
-          </div>
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[15px] font-semibold"
-          >
-            {saving ? 'Creating...' : 'Create billing link'}
-          </button>
-        </form>
-      )}
+      {/* Section toggle */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setSection('subscriptions')}
+          className={`min-h-[40px] rounded-xl text-[13px] font-semibold ${section === 'subscriptions' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
+        >
+          Subscriptions ({subs.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('invoices')}
+          className={`min-h-[40px] rounded-xl text-[13px] font-semibold ${section === 'invoices' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
+        >
+          Invoices ({invoices.length})
+        </button>
+      </div>
 
-      {loading && <LoadingSkeleton variant="list" />}
-      {!loading && error && <ErrorState message={error} onRetry={load} />}
-      {!loading && !error && invoices.length === 0 && !showForm && (
-        <EmptyState
-          icon={<RepeatIcon className="w-6 h-6" />}
-          title="No invoices or subscriptions"
-          description="Send recurring or one-time Pi billing links with due dates and payment reminders."
-          actionLabel="Create invoice"
-          onAction={() => setShowForm(true)}
-        />
-      )}
-
-      {!loading && !error && invoices.length > 0 && (
+      {loading ? (
+        <LoadingSkeleton variant="list" />
+      ) : error ? (
+        <ErrorState title="Could not load billing" message={error} onRetry={load} />
+      ) : section === 'subscriptions' ? (
         <div className="space-y-3">
-          {invoices.map((inv) => {
-            const shareUrl = `${origin}/invoice/${inv.id}`;
-            return (
-              <article key={inv.id} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-2.5">
+          <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[12px] font-semibold text-[#0F172A]">Simulated PiRC2 Adapter Active</p>
+              <p className="text-[11px] text-[#64748B] truncate">Mainnet hook parked ({mainnetFlag})</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleRunDue}
+              className="px-3 min-h-[34px] rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] shrink-0"
+            >
+              Run Due
+            </button>
+          </div>
+
+          {showSubForm && (
+            <form onSubmit={handleCreateSub} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+              <p className="text-[14px] font-semibold text-[#0F172A]">New recurring subscription</p>
+              <input
+                type="text"
+                value={subCustomer}
+                onChange={(e) => setSubCustomer(e.target.value)}
+                placeholder="Customer handle (@pioneer)"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              />
+              <input
+                type="text"
+                value={subPlan}
+                onChange={(e) => setSubPlan(e.target.value)}
+                placeholder="Plan name (e.g. Pro Monthly)"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  value={subUsd}
+                  onChange={(e) => setSubUsd(e.target.value)}
+                  placeholder="USD"
+                  className="min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                />
+                <select
+                  value={subInterval}
+                  onChange={(e) => setSubInterval(e.target.value as 'weekly' | 'monthly' | 'yearly')}
+                  className="min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                >
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="yearly">Yearly</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold disabled:opacity-60"
+              >
+                {saving ? 'Saving...' : 'Create subscription'}
+              </button>
+            </form>
+          )}
+
+          {subs.length === 0 ? (
+            <EmptyState
+              icon={<RepeatIcon className="w-6 h-6" />}
+              title="No recurring subscriptions yet"
+              description="Create a subscription to test automated PiRC2-ready renewals with receipts and alerts."
+              actionLabel="Create subscription"
+              onAction={() => setShowSubForm(true)}
+            />
+          ) : (
+            subs.map((s) => (
+              <div key={s.id} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-[15px] font-semibold text-[#0F172A] truncate">{inv.title}</p>
-                    <p className="text-[13px] text-[#475569]">
-                      {inv.customer_handle} · ${inv.usd_amount.toFixed(2)} · {inv.interval.replace('_', ' ')}
+                    <p className="text-[14px] font-semibold text-[#0F172A] truncate">{s.plan_name}</p>
+                    <p className="text-[12px] text-[#64748B]">
+                      {s.customer_handle} · ${s.usd_amount.toFixed(2)}/{s.interval} · {s.renewal_count} renewal(s)
                     </p>
                   </div>
-                  <span className={`px-2.5 py-1 rounded-full text-[12px] font-semibold capitalize shrink-0 ${badgeClass(inv.status)}`}>
-                    {inv.status}
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                      s.status === 'active'
+                        ? 'bg-[#ECFDF5] text-[#047857]'
+                        : s.status === 'paused'
+                          ? 'bg-[#FEF3C7] text-[#B45309]'
+                          : 'bg-[#F1F5F9] text-[#64748B]'
+                    }`}
+                  >
+                    {s.status}
                   </span>
                 </div>
 
-                <p className="text-[12px] text-[#64748B]">
-                  Due {new Date(inv.due_date).toLocaleDateString()}
-                  {inv.reminder_count > 0 ? ` · ${inv.reminder_count} reminder(s) logged` : ''}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await navigator.clipboard?.writeText(shareUrl).catch(() => null);
-                      onToast('Invoice link copied');
-                    }}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#F5EFE6] text-[#0F6B70] text-[13px] font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <CopyIcon className="w-3.5 h-3.5" />
-                    Copy link
-                  </button>
-                  <a
-                    href={`/invoice/${inv.id}`}
-                    className="min-h-[40px] px-3 leading-[40px] rounded-xl bg-[#F1F5F9] text-[#0F172A] text-[13px] font-semibold"
-                  >
-                    Open
-                  </a>
-                  {(inv.status === 'open' || inv.status === 'overdue') && (
+                <div className="flex flex-wrap gap-1.5">
+                  {s.status === 'active' && (
                     <>
                       <button
                         type="button"
-                        onClick={() => handleRemind(inv.id)}
-                        className="min-h-[40px] px-3 rounded-xl bg-[#F1F5F9] text-[#0F6B70] text-[13px] font-semibold"
+                        onClick={() => handleRenewNow(s.id)}
+                        className="min-h-[36px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
                       >
-                        Send reminder
+                        Run Renewal Now
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleCancel(inv.id)}
-                        className="min-h-[40px] px-2 text-[13px] text-[#B91C1C] ml-auto"
+                        onClick={async () => {
+                          await pauseSubscription(s.id);
+                          onToast('Subscription paused');
+                          await load();
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#475569]"
+                      >
+                        Pause
+                      </button>
+                    </>
+                  )}
+                  {s.status === 'paused' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await resumeSubscription(s.id);
+                        onToast('Subscription resumed');
+                        await load();
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
+                    >
+                      Resume
+                    </button>
+                  )}
+                  {s.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await cancelSubscription(s.id);
+                        onToast('Subscription cancelled');
+                        await load();
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+
+                {s.renewals && s.renewals.length > 0 && (
+                  <div className="pt-1 border-t border-[#F1F5F9] space-y-1">
+                    {s.renewals.slice(0, 3).map((r) => (
+                      <div key={r.id} className="flex items-center justify-between text-[11px] text-[#475569]">
+                        <span>
+                          ${r.usd_amount.toFixed(2)} ({r.pi_amount.toFixed(2)} π) · {r.adapter}
+                        </span>
+                        {r.charge_id && (
+                          <a href={`/receipt/${r.charge_id}`} className="font-semibold text-[#0F6B70]">
+                            Receipt →
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {showInvForm && (
+            <form onSubmit={handleCreateInv} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+              <p className="text-[14px] font-semibold text-[#0F172A]">New invoice link</p>
+              <input
+                type="text"
+                value={customerHandle}
+                onChange={(e) => setCustomerHandle(e.target.value)}
+                placeholder="Customer handle (@pioneer)"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              />
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Invoice title"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  value={usdAmount}
+                  onChange={(e) => setUsdAmount(e.target.value)}
+                  className="min-h-[44px] px-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                />
+                <select
+                  value={interval}
+                  onChange={(e) => setIntervalVal(e.target.value as Invoice['interval'])}
+                  className="min-h-[44px] px-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[12px]"
+                >
+                  <option value="one_time">One-time</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="yearly">Yearly</option>
+                </select>
+                <input
+                  type="number"
+                  value={dueDays}
+                  onChange={(e) => setDueDays(e.target.value)}
+                  placeholder="Days"
+                  className="min-h-[44px] px-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold disabled:opacity-60"
+              >
+                {saving ? 'Creating...' : 'Create invoice link'}
+              </button>
+            </form>
+          )}
+
+          {invoices.length === 0 ? (
+            <EmptyState icon={<span className="text-[20px]">✦</span>} title="No invoices yet" description="Create a shareable invoice link for one-time or recurring Pi billing." />
+          ) : (
+            invoices.map((inv) => (
+              <div key={inv.id} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-semibold text-[#0F172A] truncate">{inv.title}</p>
+                    <p className="text-[12px] text-[#64748B]">
+                      {inv.customer_handle} · ${inv.usd_amount.toFixed(2)} · {inv.interval}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">
+                    {inv.status}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(`${origin}/invoice/${inv.id}`);
+                      onToast('Invoice link copied');
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#0F172A] inline-flex items-center gap-1"
+                  >
+                    <CopyIcon className="w-3.5 h-3.5" /> Copy Link
+                  </button>
+                  {inv.status === 'open' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await remindInvoice(inv.id);
+                          onToast('Reminder logged');
+                          await load();
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#F5EFE6] text-[12px] font-semibold text-[#0F6B70]"
+                      >
+                        Remind ({inv.reminder_count})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await updateInvoiceStatus(inv.id, 'cancelled');
+                          onToast('Invoice cancelled');
+                          await load();
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
                       >
                         Cancel
                       </button>
                     </>
                   )}
                 </div>
-              </article>
-            );
-          })}
+              </div>
+            ))
+          )}
         </div>
       )}
     </div>
