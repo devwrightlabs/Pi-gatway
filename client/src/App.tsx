@@ -744,7 +744,7 @@ function ChargesRefundsPanel() {
     setMessage(null);
     try {
       const res = await refundDashboardCharge(charge.id, {
-        ...(parsedAmount !== undefined ? { usdAmount: parsedAmount } : {}),
+        ...(parsedAmount !== undefined ? { usdAmount: parsedAmount } : { fullRefund: true }),
         ...(refundReason.trim() ? { reason: refundReason.trim() } : {}),
       });
       setMessage(`Refund ${res.refund.id} recorded (${res.refund.usdAmount.toFixed(2)} / ${res.refund.piAmount} Pi). Manual Pi payout is required to return Pi on-chain.`);
@@ -921,7 +921,7 @@ function Dashboard() {
       </header>
 
       <nav className="bg-white border-b border-gray-100 sticky top-14 z-10">
-        <div className="max-w-2xl mx-auto flex overflow-x-auto">
+        <div className="max-w-2xl mx-auto flex flex-wrap">
           {tabs.map(t => (
             <button
               key={t.id}

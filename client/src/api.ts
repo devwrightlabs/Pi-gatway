@@ -253,7 +253,7 @@ export async function listDashboardRefunds(): Promise<{ refunds: DashboardRefund
 
 export async function refundDashboardCharge(
   chargeId: string,
-  input: { usdAmount?: number; reason?: string },
+  input: { usdAmount?: number; reason?: string; fullRefund?: boolean },
 ): Promise<{ refund: DashboardRefund; charge: DashboardCharge }> {
   return apiFetch<{ refund: DashboardRefund; charge: DashboardCharge }>(
     `/dashboard/charges/${chargeId}/refund`,

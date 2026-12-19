@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { validateRefundRequest } from '../refundValidation';
 import { asyncHandler } from '../errors';
 import { requireMerchantAuth, requirePublicOrSecretAuth } from '../middleware/auth';
 import { merchantRateLimit } from '../middleware/rate-limit';
@@ -162,6 +163,7 @@ function serializeCharge(charge: Awaited<ReturnType<typeof getCharge>>) {
 const refundSchema = z.object({
   usdAmount: z.number().positive().optional(),
   reason: z.string().max(512).optional(),
+  fullRefund: z.boolean().optional(),
 });
 
 router.post(
@@ -169,7 +171,13 @@ router.post(
   requireMerchantAuth,
   merchantRateLimit,
   asyncHandler(async (req, res) => {
-    const body = refundSchema.parse(req.body ?? {});
+    const rawBody = (req.body ?? {}) as unknown;
+    const validationError = validateRefundRequest(rawBody);
+    if (validationError) {
+      res.status(400).json(validationError);
+      return;
+    }
+    const body = refundSchema.parse(rawBody);
     const { refund, charge } = await refundCharge({
       chargeId: req.params['id']!,
       merchantId: req.merchantId!,

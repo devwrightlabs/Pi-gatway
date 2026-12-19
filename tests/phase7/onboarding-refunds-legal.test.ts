@@ -192,7 +192,7 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       const refundRes = await request(app)
         .post(`/v1/charges/${charge.id}/refund`)
         .set('Authorization', `Bearer ${sk}`)
-        .send({ reason: 'Customer changed mind' });
+        .send({ fullRefund: true, reason: 'Customer changed mind' });
 
       expect(refundRes.status).toBe(201);
       expect(refundRes.body.refund.usdAmount).toBe(25);
@@ -256,7 +256,7 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       const pendingRefund = await request(app)
         .post(`/v1/charges/${pendingCharge.body.id}/refund`)
         .set('Authorization', `Bearer ${sk}`)
-        .send({});
+        .send({ fullRefund: true });
       expect(pendingRefund.status).toBe(409);
       expect(pendingRefund.body.error.code).toBe('CHARGE_STATE_CONFLICT');
 
@@ -301,6 +301,103 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(found.refundedUsdAmount).toBe(20);
       expect(found.status).toBe('refunded');
       expect(found.entitlementGranted).toBe(false);
+    });
+
+    it('rejects unknown refund fields (e.g. amountUsd) with 400 UNKNOWN_FIELD on API and dashboard routes', async () => {
+      const signup = await request(app)
+        .post('/v1/auth/signup')
+        .send({
+          businessName: 'Refund Strict Store',
+          email: 'refund-strict-unknown@example.com',
+          password: 'strong-password-123',
+        })
+        .expect(201);
+      const sk = signup.body.keys.secretKey as string;
+      const sessionToken = signup.body.sessionToken as string;
+      const charge = await createCompletedCharge(sk, 20);
+
+      for (const bad of [{ amountUsd: 5 }, { amount: 5 }, { usdAmount: 5, amountUsd: 5 }]) {
+        const apiRes = await request(app)
+          .post('/v1/charges/' + charge.id + '/refund')
+          .set('Authorization', 'Bearer ' + sk)
+          .send(bad);
+        expect(apiRes.status).toBe(400);
+        expect(apiRes.body.error.code).toBe('UNKNOWN_FIELD');
+
+        const dashRes = await request(app)
+          .post('/v1/dashboard/charges/' + charge.id + '/refund')
+          .set('Authorization', 'Bearer ' + sessionToken)
+          .send(bad);
+        expect(dashRes.status).toBe(400);
+        expect(dashRes.body.error.code).toBe('UNKNOWN_FIELD');
+      }
+      const typo = await request(app)
+        .post('/v1/charges/' + charge.id + '/refund')
+        .set('Authorization', 'Bearer ' + sk)
+        .send({ amountUsd: 5 });
+      expect(typo.body.error.message).toMatch(/^Unknown field\(s\): amountUsd/);
+
+      // Charge untouched: no refund recorded
+      const list = await request(app)
+        .get('/v1/charges/' + charge.id + '/refunds')
+        .set('Authorization', 'Bearer ' + sk)
+        .expect(200);
+      expect(list.body.refunds).toHaveLength(0);
+      const got = await request(app)
+        .get('/v1/charges/' + charge.id)
+        .set('Authorization', 'Bearer ' + sk)
+        .expect(200);
+      expect(got.body.status).toBe('completed');
+    });
+
+    it('rejects refund requests with neither usdAmount nor fullRefund: true with 400 MISSING_REFUND_AMOUNT', async () => {
+      const signup = await request(app)
+        .post('/v1/auth/signup')
+        .send({
+          businessName: 'Refund Missing Store',
+          email: 'refund-strict-missing@example.com',
+          password: 'strong-password-123',
+        })
+        .expect(201);
+      const sk = signup.body.keys.secretKey as string;
+      const sessionToken = signup.body.sessionToken as string;
+      const charge = await createCompletedCharge(sk, 20);
+
+      for (const body of [{}, { reason: 'test' }, { fullRefund: false }]) {
+        const apiRes = await request(app)
+          .post('/v1/charges/' + charge.id + '/refund')
+          .set('Authorization', 'Bearer ' + sk)
+          .send(body);
+        expect(apiRes.status).toBe(400);
+        expect(apiRes.body.error.code).toBe('MISSING_REFUND_AMOUNT');
+        expect(apiRes.body.error.message).toBe(
+          'Provide usdAmount for a partial refund or fullRefund: true for a full refund.',
+        );
+
+        const dashRes = await request(app)
+          .post('/v1/dashboard/charges/' + charge.id + '/refund')
+          .set('Authorization', 'Bearer ' + sessionToken)
+          .send(body);
+        expect(dashRes.status).toBe(400);
+        expect(dashRes.body.error.code).toBe('MISSING_REFUND_AMOUNT');
+      }
+
+      const list = await request(app)
+        .get('/v1/charges/' + charge.id + '/refunds')
+        .set('Authorization', 'Bearer ' + sk)
+        .expect(200);
+      expect(list.body.refunds).toHaveLength(0);
+
+      // Explicit fullRefund: true via dashboard performs the full refund
+      const full = await request(app)
+        .post('/v1/dashboard/charges/' + charge.id + '/refund')
+        .set('Authorization', 'Bearer ' + sessionToken)
+        .send({ fullRefund: true, reason: 'test' })
+        .expect(201);
+      expect(full.body.refund.status).toBe('recorded');
+      expect(full.body.refund.usdAmount).toBe(20);
+      expect(full.body.charge.status).toBe('refunded');
+      expect(full.body.charge.entitlementGranted).toBe(false);
     });
   });
 

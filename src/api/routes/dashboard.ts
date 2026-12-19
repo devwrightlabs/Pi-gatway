@@ -15,6 +15,7 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
+import { validateRefundRequest } from '../refundValidation';
 import { asyncHandler } from '../errors';
 import { requireSession } from '../../auth/middleware';
 import { verifyPiAccessToken } from '../../auth/pi-verify';
@@ -57,6 +58,7 @@ const loginSchema = z.object({
 const dashboardRefundSchema = z.object({
   usdAmount: z.number().positive().optional(),
   reason: z.string().max(512).optional(),
+  fullRefund: z.boolean().optional(),
 });
 
 const signInSchema = z.object({
@@ -630,7 +632,13 @@ router.post(
       res.status(400).json({ error: { code: 'NO_MERCHANT', message: 'No merchant account linked' } });
       return;
     }
-    const body = dashboardRefundSchema.parse(req.body ?? {});
+    const rawBody = (req.body ?? {}) as unknown;
+    const validationError = validateRefundRequest(rawBody);
+    if (validationError) {
+      res.status(400).json(validationError);
+      return;
+    }
+    const body = dashboardRefundSchema.parse(rawBody);
     const result = await refundCharge({
       chargeId: req.params['id']!,
       merchantId: session.merchantId,
