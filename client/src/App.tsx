@@ -1,8 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
   signIn,
-  signUp,
-  login,
   signOut,
   isLoggedIn,
   getMe,
@@ -21,7 +19,7 @@ import {
   type ApiKey,
   type RotateKeysResult,
   type UsageResult,
-  type SignUpResult,
+  type SignInResult,
   type DashboardCharge,
   type DashboardRefund,
 } from './api';
@@ -73,57 +71,61 @@ function LegalFooter() {
   );
 }
 
-// ── Sign In / Self-Serve Onboarding Screen (minimal functional scaffold) ──────
+// ── Pi SDK typings (minimal) ──────────────────────────────────────────────────
 
-function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
-  const [mode, setMode] = useState<'signup' | 'login'>('signup');
+interface PiSdkAuthResult {
+  accessToken: string;
+  // user.uid / user.username from the browser are NOT trusted and never used.
+  user?: unknown;
+}
+
+interface PiSdk {
+  init(options: { version: '2.0' }): Promise<void> | void;
+  authenticate(
+    scopes: string[],
+    onIncompletePaymentFound: (payment: unknown) => void,
+  ): Promise<PiSdkAuthResult>;
+}
+
+declare global {
+  interface Window {
+    Pi?: PiSdk;
+  }
+}
+
+function onIncompletePaymentFound(payment: unknown) {
+  // Incomplete payments are handled server-side during charge verification.
+  console.info('Pi incomplete payment found', payment ? 'yes' : 'no');
+}
+
+// ── Pi Auth Sign-In Screen (Pi Auth is the only sign-in method) ──────────────
+
+function SignInScreen({ onSignedIn }: { onSignedIn: (result: SignInResult) => void }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Self-serve fields
-  const [businessName, setBusinessName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [piUsername, setPiUsername] = useState('');
-  const [signupResult, setSignupResult] = useState<SignUpResult | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Dev-only mock sign-in
   const [devUsername, setDevUsername] = useState('');
   const isDev = import.meta.env.DEV;
 
-  const copyText = (label: string, val: string) => {
-    navigator.clipboard?.writeText(val);
-    setCopiedKey(label);
-    setTimeout(() => setCopiedKey(null), 2000);
-  };
-
-  const handleSignUp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePiSignIn = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await signUp({
-        businessName: businessName.trim(),
-        email: email.trim(),
-        password,
-        ...(piUsername.trim() ? { piUsername: piUsername.trim() } : {}),
-      });
-      setSignupResult(res);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    setError(null);
-    try {
-      await login({ email: email.trim(), password });
-      onSignedIn();
+      const Pi = window.Pi;
+      if (!Pi) {
+        throw new Error('Pi SDK not available. Please open Pi Gateway in the Pi Browser.');
+      }
+      // No sandbox flag — Pi Browser / sandbox mode is auto-detected.
+      await Pi.init({ version: '2.0' });
+      const auth = await Pi.authenticate(['username'], onIncompletePaymentFound);
+      // Keep ONLY the accessToken; ignore any browser-returned uid/username.
+      const accessToken = auth?.accessToken;
+      if (!accessToken) {
+        throw new Error('Pi authentication did not return an access token.');
+      }
+      const result = await signIn(accessToken);
+      onSignedIn(result);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -136,8 +138,8 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
     setLoading(true);
     setError(null);
     try {
-      await signIn(`mock_${u}`);
-      onSignedIn();
+      const result = await signIn(`mock_${u}`);
+      onSignedIn(result);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -150,7 +152,7 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
     setError(null);
     try {
       await seedDemo();
-      onSignedIn();
+      onSignedIn({ sessionToken: '', session: { id: '', piUsername: '', tier: 'free', expiresAt: 0 }, merchant: { id: '', name: '', piPayeeUsername: '', rateLimitTier: '', status: '' } });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -158,153 +160,18 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
     }
   };
 
-  if (signupResult) {
-    return (
-      <main style={{ maxWidth: 560, margin: '40px auto', padding: 16 }}>
-        <h1>Merchant Account Created</h1>
-        <p>
-          Welcome, <strong>{signupResult.merchant.name}</strong> ({signupResult.merchant.email}).
-        </p>
-        <p><strong>{signupResult.warning}</strong></p>
-
-        <section style={{ margin: '16px 0', padding: 12, border: '1px solid #ccc' }}>
-          <h2>Your Initial Test API Keys</h2>
-          <div style={{ marginBottom: 12 }}>
-            <label>Public Key</label>
-            <div>
-              <code>{signupResult.keys.publicKey}</code>{' '}
-              <button type="button" onClick={() => copyText('pk', signupResult.keys.publicKey)}>
-                {copiedKey === 'pk' ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-          </div>
-          <div>
-            <label>Secret Key (save now)</label>
-            <div>
-              <code>{signupResult.keys.secretKey}</code>{' '}
-              <button type="button" onClick={() => copyText('sk', signupResult.keys.secretKey)}>
-                {copiedKey === 'sk' ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <button type="button" onClick={onSignedIn}>
-          Continue to Dashboard
-        </button>
-
-        <LegalFooter />
-      </main>
-    );
-  }
-
   return (
     <main style={{ maxWidth: 480, margin: '40px auto', padding: 16 }}>
       <h1>Pi Gateway (PiPeg)</h1>
-      <p>USD-pegged Pi Network payment rails — Self-Serve Merchant Portal</p>
+      <p>USD-pegged Pi Network payment rails — Merchant Portal</p>
 
-      <nav style={{ margin: '16px 0', display: 'flex', gap: 8 }}>
-        <button
-          type="button"
-          onClick={() => { setMode('signup'); setError(null); }}
-          aria-pressed={mode === 'signup'}
-        >
-          Create Merchant Account (Get API Keys)
+      <section style={{ margin: '16px 0' }}>
+        <h2>Merchant Sign In</h2>
+        <p>Sign in with your Pi account. New merchants get a merchant account and test API keys automatically.</p>
+        <button type="button" onClick={handlePiSignIn} disabled={loading}>
+          {loading ? 'Signing in…' : 'Sign in with Pi'}
         </button>
-        <button
-          type="button"
-          onClick={() => { setMode('login'); setError(null); }}
-          aria-pressed={mode === 'login'}
-        >
-          Sign In
-        </button>
-      </nav>
-
-      {mode === 'signup' ? (
-        <form onSubmit={handleSignUp} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <h2>Create Merchant Account</h2>
-          <label>
-            Business Name
-            <br />
-            <input
-              type="text"
-              required
-              value={businessName}
-              onChange={e => setBusinessName(e.target.value)}
-              placeholder="Acme Store"
-              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
-            />
-          </label>
-          <label>
-            Email
-            <br />
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={e => setEmail(e.target.value)}
-              placeholder="merchant@example.com"
-              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
-            />
-          </label>
-          <label>
-            Password (min 8 characters)
-            <br />
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
-            />
-          </label>
-          <label>
-            Pi Username (optional)
-            <br />
-            <input
-              type="text"
-              value={piUsername}
-              onChange={e => setPiUsername(e.target.value)}
-              placeholder="optional_pi_handle"
-              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
-            />
-          </label>
-          <button type="submit" disabled={loading}>
-            {loading ? 'Creating account...' : 'Create Account & Generate API Keys'}
-          </button>
-        </form>
-      ) : (
-        <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <h2>Merchant Sign In</h2>
-          <label>
-            Email
-            <br />
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={e => setEmail(e.target.value)}
-              placeholder="merchant@example.com"
-              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
-            />
-          </label>
-          <label>
-            Password
-            <br />
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              style={{ width: '100%', padding: 6, border: '1px solid #999' }}
-            />
-          </label>
-          <button type="submit" disabled={loading}>
-            {loading ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
-      )}
+      </section>
 
       {error && (
         <p role="alert" style={{ color: 'crimson', marginTop: 12 }}>
@@ -330,6 +197,55 @@ function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
           </button>
         </section>
       )}
+
+      <LegalFooter />
+    </main>
+  );
+}
+
+// ── First-login API keys (shown once) ────────────────────────────────────────
+
+function NewKeysScreen({ result, onContinue }: { result: SignInResult; onContinue: () => void }) {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyText = (label: string, val: string) => {
+    navigator.clipboard?.writeText(val);
+    setCopiedKey(label);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+  const keys = result.keys!;
+  return (
+    <main style={{ maxWidth: 560, margin: '40px auto', padding: 16 }}>
+      <h1>Merchant Account Created</h1>
+      <p>
+        Welcome, <strong>@{result.merchant.piPayeeUsername}</strong>.
+      </p>
+      <p><strong>{result.warning ?? 'Save your secret key now — it will not be shown again.'}</strong></p>
+
+      <section style={{ margin: '16px 0', padding: 12, border: '1px solid #ccc' }}>
+        <h2>Your Initial Test API Keys</h2>
+        <div style={{ marginBottom: 12 }}>
+          <label>Public Key</label>
+          <div>
+            <code>{keys.publicKey}</code>{' '}
+            <button type="button" onClick={() => copyText('pk', keys.publicKey)}>
+              {copiedKey === 'pk' ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        </div>
+        <div>
+          <label>Secret Key (save now)</label>
+          <div>
+            <code>{keys.secretKey}</code>{' '}
+            <button type="button" onClick={() => copyText('sk', keys.secretKey)}>
+              {copiedKey === 'sk' ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <button type="button" onClick={onContinue}>
+        Continue to Dashboard
+      </button>
 
       <LegalFooter />
     </main>
@@ -982,9 +898,27 @@ function Dashboard() {
 // ── Root ──────────────────────────────────────────────────────────────────────
 
 export default function App() {
-  const [loggedIn, setLoggedIn] = useState(isLoggedIn());
+  // Session may live in the HttpOnly pipeg_session cookie, so probe /dashboard/me
+  // (sent with credentials) instead of relying only on the localStorage token.
+  const [loggedIn, setLoggedIn] = useState<boolean | null>(isLoggedIn() ? true : null);
+  const [newKeys, setNewKeys] = useState<SignInResult | null>(null);
 
+  useEffect(() => {
+    if (loggedIn === null) {
+      getMe().then(() => setLoggedIn(true)).catch(() => setLoggedIn(false));
+    }
+  }, [loggedIn]);
+
+  if (newKeys) {
+    return <NewKeysScreen result={newKeys} onContinue={() => { setNewKeys(null); setLoggedIn(true); }} />;
+  }
+  if (loggedIn === null) {
+    return <div className="min-h-screen flex items-center justify-center bg-gray-50"><Spinner /></div>;
+  }
   return loggedIn
     ? <Dashboard />
-    : <SignInScreen onSignedIn={() => setLoggedIn(true)} />;
+    : <SignInScreen onSignedIn={(result) => {
+        if (result.isNewMerchant && result.keys) setNewKeys(result);
+        setLoggedIn(true);
+      }} />;
 }

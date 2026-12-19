@@ -3,7 +3,7 @@
 USD-pegged Pi Network payment rails by **DevWright Labs**.
 
 ## Features
-- **Self-Serve Merchant Onboarding**: Sign up at `/` or via `POST /v1/auth/signup` to immediately receive `pk_test_...` and `sk_test_...` API keys.
+- **Pi Auth Merchant Onboarding**: Sign in with Pi (Pi SDK + Pi App Studio exchange) at `/` or via `POST /v1/auth/signin`. First-time Pi users get a merchant account automatically and immediately receive `pk_test_...` and `sk_test_...` API keys. Pi Auth is the only sign-in method; sessions are issued as a Bearer token plus an `HttpOnly; Secure; SameSite=None` `pipeg_session` cookie.
 - **USD-Pegged Quotes**: Lock short-lived USD→Pi rates with volatility buffers (`POST /v1/quotes`).
 - **Idempotent Charges & Pi Verification**: Create, approve, and complete Pi Network payments (`/v1/charges`).
 - **End-to-End Refunds**: Full and partial refunds (`POST /v1/charges/:id/refund`, `GET /v1/refunds`, `GET /v1/charges/:id/refunds`) with `charge.refunded` webhooks and audit logging.

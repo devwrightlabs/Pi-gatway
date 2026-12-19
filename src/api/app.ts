@@ -12,6 +12,15 @@ import { seedRouter } from './routes/seed';
 import { legalRouter } from './routes/legal';
 import { errorHandler } from './errors';
 
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://sdk.minepi.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self' https://socialchain.app",
+  "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com",
+].join('; ');
+
 export function createApp() {
   const app = express();
 
@@ -22,7 +31,9 @@ export function createApp() {
   // Security headers
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
+    // NOTE: No X-Frame-Options — Pi Gateway must be embeddable in the Pi Browser
+    // (PiNet). Framing is controlled solely by CSP frame-ancestors below.
+    res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
   });

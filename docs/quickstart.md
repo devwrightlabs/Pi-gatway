@@ -4,22 +4,30 @@ PiPeg is a USD-pegged Pi Network payment service. You get a REST API to create
 price quotes, run the Pi SDK payment flow, and receive webhook callbacks when
 payments complete.
 
-## 1. Get your API keys (Self-Serve Onboarding)
+## 1. Get your API keys (Pi Auth Onboarding)
 
-Create a merchant account directly via the web portal or the self-serve signup endpoint:
+Merchant sign-in is **Pi Auth only**. Open the web portal (`/`) in the Pi Browser and
+click **Sign in with Pi**. The portal loads the Pi SDK, calls `Pi.init({ version: "2.0" })`
+(no `sandbox` flag) and `Pi.authenticate(["username"], ...)`, then sends **only** the
+resulting `accessToken` to the server:
 
 ```http
-POST /v1/auth/signup
+POST /v1/auth/signin
 Content-Type: application/json
 
 {
-  "businessName": "Acme Store",
-  "email": "merchant@acme.example",
-  "password": "your-strong-password"
+  "accessToken": "<Pi SDK accessToken>"
 }
 ```
 
-Response (201) immediately returns your dashboard session token and initial test API key pair:
+The server exchanges the `accessToken` with Pi App Studio
+(`POST https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login`)
+and uses only the `uid` / `username` returned by App Studio. Any `uid`, `username`, or
+`user` fields sent by the browser are ignored.
+
+The response returns your dashboard session token, sets a
+`pipeg_session` cookie (`HttpOnly; Secure; SameSite=None; Path=/`), and — for a
+first-time Pi user — auto-creates the merchant account and returns the initial test API key pair:
 
 ```
 publicKey:  pk_test_<48-char-hex>
@@ -27,8 +35,10 @@ secretKey:  sk_test_<48-char-hex>
 ```
 
 Store the **secret key** securely — it's only shown once. The public key is safe
-to embed in client-side code (it can only read catalog data). Returning merchants can
-sign in with `POST /v1/auth/login`.
+to embed in client-side code (it can only read catalog data). Returning merchants
+sign in again with Pi via `POST /v1/auth/signin` and reach their existing keys and
+dashboard using either `Authorization: Bearer <sessionToken>` or the `pipeg_session` cookie.
+Sign out with `POST /v1/auth/logout` (alias `POST /v1/auth/signout`).
 
 ## 2. Create a quote
 

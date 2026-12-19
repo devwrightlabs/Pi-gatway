@@ -19,7 +19,7 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${BASE}${path}`, { ...options, headers, credentials: 'include' });
   const data = await res.json();
   if (!res.ok) {
     const msg = data?.error?.message ?? `HTTP ${res.status}`;
@@ -30,15 +30,31 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
+export interface IssuedKeys {
+  publicKey: string;
+  secretKey: string;
+  publicKeyId: string;
+  secretKeyId: string;
+}
+
 export interface SignInResult {
   sessionToken: string;
+  isNewMerchant?: boolean;
+  keys?: IssuedKeys;
+  warning?: string;
   session: { id: string; piUsername: string; tier: 'free' | 'pro'; expiresAt: number };
   merchant: { id: string; name: string; piPayeeUsername: string; rateLimitTier: string; status: string };
 }
 
+/**
+ * Sign in with Pi Auth. Sends ONLY the Pi SDK accessToken — any uid/username
+ * returned by the browser SDK is deliberately never sent; the server takes the
+ * identity exclusively from the Pi App Studio exchange.
+ */
 export async function signIn(accessToken: string): Promise<SignInResult> {
   const result = await apiFetch<SignInResult>('/auth/signin', {
     method: 'POST',
+    credentials: 'include',
     body: JSON.stringify({ accessToken }),
   });
   setToken(result.sessionToken);
@@ -47,7 +63,7 @@ export async function signIn(accessToken: string): Promise<SignInResult> {
 
 export async function signOut(): Promise<void> {
   try {
-    await apiFetch('/auth/signout', { method: 'POST' });
+    await apiFetch('/auth/logout', { method: 'POST', credentials: 'include' });
   } finally {
     setToken(null);
   }
@@ -171,51 +187,6 @@ export interface SeedResult {
 export async function seedDemo(): Promise<SeedResult> {
   const result = await apiFetch<SeedResult>('/dev/seed', { method: 'POST' });
   if (result.sessionToken) setToken(result.sessionToken);
-  return result;
-}
-
-// ── Self-Serve Merchant Auth ──────────────────────────────────────────────────
-
-export interface SignUpInput {
-  email: string;
-  password: string;
-  businessName: string;
-  piUsername?: string;
-}
-
-export interface SignUpResult {
-  sessionToken: string;
-  session: { id: string; email: string; piUsername: string; tier: 'free' | 'pro'; expiresAt: number };
-  merchant: { id: string; name: string; email: string; piPayeeUsername: string; rateLimitTier: string; status: string };
-  keys: {
-    publicKey: string;
-    secretKey: string;
-    publicKeyId: string;
-    secretKeyId: string;
-  };
-  warning: string;
-}
-
-export async function signUp(input: SignUpInput): Promise<SignUpResult> {
-  const result = await apiFetch<SignUpResult>('/auth/signup', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  setToken(result.sessionToken);
-  return result;
-}
-
-export interface LoginInput {
-  email: string;
-  password: string;
-}
-
-export async function login(input: LoginInput): Promise<SignInResult> {
-  const result = await apiFetch<SignInResult>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  setToken(result.sessionToken);
   return result;
 }
 

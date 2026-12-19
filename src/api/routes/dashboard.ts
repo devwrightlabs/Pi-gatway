@@ -1,8 +1,8 @@
 /**
  * Dashboard API routes for the PiPeg developer console.
  *
- * POST /v1/auth/signin       – Sign in with Pi (mock or live)
- * POST /v1/auth/signout      – Invalidate session
+ * POST /v1/auth/signin       – Sign in with Pi Auth (Pi App Studio exchange) — sole sign-in method
+ * POST /v1/auth/signout      – Invalidate session (alias: /v1/auth/logout)
  * GET  /v1/dashboard/me      – Current user profile + tier
  * GET  /v1/dashboard/price   – Live Pi/USD price (public, no auth needed)
  * GET  /v1/dashboard/keys    – List API keys for the signed-in merchant
@@ -17,12 +17,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validateRefundRequest } from '../refundValidation';
 import { asyncHandler } from '../errors';
-import { requireSession } from '../../auth/middleware';
+import { requireSession, extractSessionToken } from '../../auth/middleware';
+import { buildSessionCookie, buildClearSessionCookie } from '../../auth/cookies';
 import { verifyPiAccessToken } from '../../auth/pi-verify';
 import {
   createSession,
   deleteSession,
   getSessionByPiUid,
+  ensurePiIdentitySchema,
   ensureSessionSchema,
 } from '../../auth/session-store';
 import {
@@ -33,27 +35,13 @@ import {
 import { getCurrentUsage } from '../../metering/service';
 import { getPriceService } from '../../price/service';
 import { getDb, nowMs } from '../../db';
-import { v4 as uuidv4 } from 'uuid';
 import { audit } from '../../audit';
-import { hashPassword, verifyPassword } from '../../auth/password';
+import { v4 as uuidv4 } from 'uuid';
 import { listCharges, listRefunds, refundCharge } from '../../payment/service';
 
 const router = Router();
 
 // ── Zod schemas ───────────────────────────────────────────────────────────────
-
-const signUpSchema = z.object({
-  email: z.string().email().max(255),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
-  businessName: z.string().min(1).max(128).optional(),
-  name: z.string().min(1).max(128).optional(),
-  piUsername: z.string().min(1).max(64).optional(),
-});
-
-const loginSchema = z.object({
-  email: z.string().email().max(255),
-  password: z.string().min(1).max(128),
-});
 
 const dashboardRefundSchema = z.object({
   usdAmount: z.number().positive().optional(),
@@ -61,9 +49,9 @@ const dashboardRefundSchema = z.object({
   fullRefund: z.boolean().optional(),
 });
 
+// Only accessToken is read. Browser-supplied uid/username/user are ignored (stripped).
 const signInSchema = z.object({
   accessToken: z.string().min(1),
-  username: z.string().min(1).optional(), // supplied by Pi SDK on client
 });
 
 const upgradeSchema = z.object({
@@ -74,204 +62,94 @@ const upgradeSchema = z.object({
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
 /**
- * POST /v1/auth/signup
- * Self-serve merchant onboarding: creates a merchant account, password credentials,
- * a dashboard session, and an initial test API key pair (pk_test_... / sk_test_...).
- */
-router.post(
-  '/v1/auth/signup',
-  asyncHandler(async (req, res) => {
-    const body = signUpSchema.parse(req.body);
-    const merchantName = (body.businessName ?? body.name ?? '').trim();
-    if (!merchantName) {
-      res.status(422).json({
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'businessName (or name) is required',
-        },
-      });
-      return;
-    }
-
-    const email = body.email.trim().toLowerCase();
-    const db = getDb();
-    ensureSessionSchema();
-
-    const existingAccount = db
-      .prepare(`SELECT id FROM merchant_accounts WHERE email=? LIMIT 1`)
-      .get(email) as { id: string } | undefined;
-
-    if (existingAccount) {
-      res.status(409).json({
-        error: {
-          code: 'EMAIL_ALREADY_EXISTS',
-          message: 'An account with this email already exists. Please sign in instead.',
-        },
-      });
-      return;
-    }
-
-    const defaultPiUsername =
-      body.piUsername?.trim() ||
-      `${email.split('@')[0]!.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)}_${uuidv4().slice(0, 6)}`;
-
-    // Create merchant + initial test API key pair immediately
-    const created = createMerchant({
-      name: merchantName,
-      piPayeeUsername: defaultPiUsername,
-      rateLimitTier: 'standard',
-      keyEnv: 'test',
-    });
-
-    const accountId = uuidv4();
-    const now = nowMs();
-    const passwordHash = hashPassword(body.password);
-
-    db.prepare(
-      `INSERT INTO merchant_accounts (id, merchant_id, email, password_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(accountId, created.merchant.id, email, passwordHash, now, now);
-
-    audit(db, {
-      merchantId: created.merchant.id,
-      entityType: 'merchant',
-      entityId: created.merchant.id,
-      action: 'self_serve_signup',
-      details: { email, businessName: merchantName },
-    });
-
-    const session = createSession(`acct_${accountId}`, defaultPiUsername, created.merchant.id, 'free');
-
-    res.status(201).json({
-      sessionToken: `ppsg_${session.id}`,
-      session: {
-        id: session.id,
-        email,
-        piUsername: session.piUsername,
-        tier: session.tier,
-        expiresAt: session.expiresAt,
-      },
-      merchant: {
-        id: created.merchant.id,
-        name: created.merchant.name,
-        email,
-        piPayeeUsername: created.merchant.piPayeeUsername,
-        rateLimitTier: created.merchant.rateLimitTier,
-        status: created.merchant.status,
-      },
-      keys: {
-        publicKey: created.keys.publicKey,
-        secretKey: created.keys.secretKey,
-        publicKeyId: created.keys.publicKeyId,
-        secretKeyId: created.keys.secretKeyId,
-      },
-      warning: 'Save your secret key now — it will not be shown again.',
-    });
-  }),
-);
-
-/**
- * POST /v1/auth/login
- * Authenticate a self-serve merchant account with email and password.
- */
-router.post(
-  '/v1/auth/login',
-  asyncHandler(async (req, res) => {
-    const body = loginSchema.parse(req.body);
-    const email = body.email.trim().toLowerCase();
-    const db = getDb();
-    ensureSessionSchema();
-
-    const account = db
-      .prepare(`SELECT id, merchant_id, email, password_hash FROM merchant_accounts WHERE email=? LIMIT 1`)
-      .get(email) as { id: string; merchant_id: string; email: string; password_hash: string } | undefined;
-
-    if (!account || !verifyPassword(body.password, account.password_hash)) {
-      res.status(401).json({
-        error: {
-          code: 'INVALID_CREDENTIALS',
-          message: 'Invalid email or password',
-        },
-      });
-      return;
-    }
-
-    const merchant = getMerchant(account.merchant_id);
-    if (merchant.status === 'suspended') {
-      res.status(403).json({
-        error: {
-          code: 'MERCHANT_SUSPENDED',
-          message: 'This merchant account is suspended',
-        },
-      });
-      return;
-    }
-
-    const tier: 'free' | 'pro' = merchant.subscriptionTier === 'pro' ? 'pro' : 'free';
-    const session = createSession(`acct_${account.id}`, merchant.piPayeeUsername, merchant.id, tier);
-
-    res.status(200).json({
-      sessionToken: `ppsg_${session.id}`,
-      session: {
-        id: session.id,
-        email: account.email,
-        piUsername: session.piUsername,
-        tier: session.tier,
-        expiresAt: session.expiresAt,
-      },
-      merchant: {
-        id: merchant.id,
-        name: merchant.name,
-        email: account.email,
-        piPayeeUsername: merchant.piPayeeUsername,
-        rateLimitTier: merchant.rateLimitTier,
-        status: merchant.status,
-      },
-    });
-  }),
-);
-
-/**
  * POST /v1/auth/signin
- * Body: { accessToken: string }
+ * Body: { accessToken: string }   (Pi Auth is the ONLY sign-in method)
  *
- * 1. Verify the Pi access token with the Pi Network (or mock).
- * 2. Find or auto-create a merchant record for this Pi user.
- * 3. Return a session token (ppsg_<uuid>) and merchant details.
+ * 1. Exchange the Pi access token server-side with Pi App Studio
+ *    (POST .../pi/auth/v1/login). NEVER calls api.minepi.com/v2/me.
+ * 2. Identity (uid/username) comes ONLY from App Studio's verified response;
+ *    any uid/username/user fields in the browser request body are ignored.
+ * 3. Find the merchant linked to this Pi uid, or auto-create the merchant
+ *    account and issue its initial test API key pair (returned once).
+ * 4. Return a session token (ppsg_<uuid>) and set the pipeg_session cookie
+ *    (HttpOnly; Secure; SameSite=None; Path=/).
  */
 router.post(
   '/v1/auth/signin',
   asyncHandler(async (req, res) => {
-    const body = signInSchema.parse(req.body);
+    const body = signInSchema.parse(req.body ?? {});
     const identity = await verifyPiAccessToken(body.accessToken);
 
-    // Ensure pi_sessions table exists before any query against it
     ensureSessionSchema();
-
-    // Upsert merchant: look for existing merchant by pi_payee_username
+    ensurePiIdentitySchema();
     const db = getDb();
-    const existing = db
-      .prepare(`SELECT * FROM merchants WHERE pi_payee_username=? AND status='active' LIMIT 1`)
-      .get(identity.username) as { id: string } | undefined;
 
-    let merchantId: string;
-    if (existing) {
-      merchantId = existing.id;
-    } else {
-      // Auto-register a merchant account for this Pi developer
-      const result = createMerchant({
-        name: `${identity.username}'s PiPeg Account`,
+    // Match strictly on App Studio's verified uid (stable), falling back to a
+    // legacy merchant whose pi_payee_username equals the verified username.
+    let merchantId: string | null = null;
+    let isNewMerchant = false;
+    let issuedKeys: { publicKey: string; secretKey: string; publicKeyId: string; secretKeyId: string } | null = null;
+
+    const linked = db
+      .prepare(`SELECT merchant_id FROM pi_identities WHERE pi_uid=? LIMIT 1`)
+      .get(identity.uid) as { merchant_id: string } | undefined;
+    if (linked) {
+      const m = db.prepare(`SELECT id, status FROM merchants WHERE id=? LIMIT 1`).get(linked.merchant_id) as
+        | { id: string; status: string }
+        | undefined;
+      if (m) merchantId = m.id;
+    }
+
+    if (!merchantId) {
+      const byName = db
+        .prepare(
+          `SELECT m.id FROM merchants m
+             LEFT JOIN pi_identities i ON i.merchant_id = m.id
+            WHERE m.pi_payee_username=? AND i.pi_uid IS NULL
+            ORDER BY m.created_at ASC LIMIT 1`,
+        )
+        .get(identity.username) as { id: string } | undefined;
+      if (byName) merchantId = byName.id;
+    }
+
+    if (!merchantId) {
+      const created = createMerchant({
+        name: `${identity.username}'s Pi Gateway Account`,
         piPayeeUsername: identity.username,
-        rateLimitTier: 'standard', // Free tier initially
+        rateLimitTier: 'standard',
+        keyEnv: 'test',
       });
-      merchantId = result.merchant.id;
+      merchantId = created.merchant.id;
+      issuedKeys = created.keys;
+      isNewMerchant = true;
+      audit(db, {
+        merchantId,
+        entityType: 'merchant',
+        entityId: merchantId,
+        action: 'pi_auth_onboarding',
+        details: { piUid: identity.uid, piUsername: identity.username },
+      });
+    }
+
+    db.prepare(
+      `INSERT INTO pi_identities (pi_uid, merchant_id, pi_username, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(pi_uid) DO UPDATE SET merchant_id=excluded.merchant_id, pi_username=excluded.pi_username, updated_at=excluded.updated_at`,
+    ).run(identity.uid, merchantId, identity.username, nowMs(), nowMs());
+
+    const merchantRow = db.prepare(`SELECT status, subscription_tier FROM merchants WHERE id=?`).get(merchantId) as
+      | { status: string; subscription_tier: string | null }
+      | undefined;
+    if (merchantRow?.status === 'suspended') {
+      res.status(403).json({ error: { code: 'MERCHANT_SUSPENDED', message: 'This merchant account is suspended' } });
+      return;
     }
 
     // Check if any pro upgrade is recorded for this Pi UID
     const proRecord = db
       .prepare(`SELECT tier FROM pi_sessions WHERE pi_uid=? AND tier='pro' LIMIT 1`)
       .get(identity.uid) as { tier: string } | undefined;
-    const tier = proRecord ? 'pro' as const : 'free' as const;
+    const tier = proRecord || merchantRow?.subscription_tier === 'pro' ? 'pro' as const : 'free' as const;
 
     // Invalidate old sessions for this Pi user (one active session per user)
     const oldSession = getSessionByPiUid(identity.uid);
@@ -281,11 +159,15 @@ router.post(
 
     const session = createSession(identity.uid, identity.username, merchantId, tier);
     const merchant = getMerchant(merchantId);
+    const sessionToken = `ppsg_${session.id}`;
 
+    res.setHeader('Set-Cookie', buildSessionCookie(sessionToken));
     res.status(200).json({
-      sessionToken: `ppsg_${session.id}`,
+      sessionToken,
+      isNewMerchant,
       session: {
         id: session.id,
+        piUid: session.piUid,
         piUsername: session.piUsername,
         tier: session.tier,
         expiresAt: session.expiresAt,
@@ -297,22 +179,36 @@ router.post(
         rateLimitTier: merchant.rateLimitTier,
         status: merchant.status,
       },
+      ...(issuedKeys
+        ? {
+            keys: {
+              publicKey: issuedKeys.publicKey,
+              secretKey: issuedKeys.secretKey,
+              publicKeyId: issuedKeys.publicKeyId,
+              secretKeyId: issuedKeys.secretKeyId,
+            },
+            warning: 'Save your secret key now — it will not be shown again.',
+          }
+        : {}),
     });
   }),
 );
 
 /**
- * POST /v1/auth/signout
+ * POST /v1/auth/signout (alias: POST /v1/auth/logout)
+ * Invalidates the session (Bearer or cookie) and clears the pipeg_session cookie.
  */
-router.post(
-  '/v1/auth/signout',
-  requireSession,
-  asyncHandler(async (req, res) => {
-    const session = req.pipegSession!;
-    deleteSession(session.id);
-    res.json({ success: true });
-  }),
-);
+const signOutHandler = asyncHandler(async (req, res) => {
+  const token = extractSessionToken(req);
+  if (token) {
+    const sessionId = token.startsWith('ppsg_') ? token.slice(5) : token;
+    deleteSession(sessionId);
+  }
+  res.setHeader('Set-Cookie', buildClearSessionCookie());
+  res.json({ success: true });
+});
+router.post('/v1/auth/signout', signOutHandler);
+router.post('/v1/auth/logout', signOutHandler);
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 

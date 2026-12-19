@@ -112,3 +112,21 @@ function rowToSession(row: DbSession): Session {
     expiresAt: row.expires_at,
   };
 }
+
+/**
+ * Mapping of verified Pi App Studio uid -> merchant. Lets returning Pi users
+ * be matched on the stable uid even if their Pi username changes.
+ */
+export function ensurePiIdentitySchema(): void {
+  const db = getDb();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pi_identities (
+      pi_uid      TEXT PRIMARY KEY,
+      merchant_id TEXT NOT NULL,
+      pi_username TEXT NOT NULL,
+      created_at  INTEGER NOT NULL,
+      updated_at  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pi_identities_merchant ON pi_identities(merchant_id);
+  `);
+}

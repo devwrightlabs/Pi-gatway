@@ -26,76 +26,7 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
     teardownTestDb();
   });
 
-  // ── 1. Self-Serve Merchant Onboarding ─────────────────────────────────────
-
-  describe('Self-serve merchant signup & login', () => {
-    it('creates a merchant, session, and initial pk_test_/sk_test_ keys on signup', async () => {
-      const res = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Acme Pi Store',
-          email: 'founder@acme.example',
-          password: 'super-secure-password-123',
-        });
-
-      expect(res.status).toBe(201);
-      expect(res.body.sessionToken).toMatch(/^ppsg_/);
-      expect(res.body.merchant.name).toBe('Acme Pi Store');
-      expect(res.body.merchant.email).toBe('founder@acme.example');
-      expect(res.body.keys.publicKey).toMatch(/^pk_test_/);
-      expect(res.body.keys.secretKey).toMatch(/^sk_test_/);
-
-      // Immediately use returned sk_test_ key to call authenticated API
-      const quoteRes = await request(app)
-        .post('/v1/quotes')
-        .set('Authorization', `Bearer ${res.body.keys.secretKey}`)
-        .send({ usdAmount: 10 });
-      expect(quoteRes.status).toBe(201);
-      expect(quoteRes.body.usdAmount).toBe(10);
-
-      // Duplicate email returns 409
-      const dupRes = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Duplicate Store',
-          email: 'FOUNDER@acme.example',
-          password: 'another-password-123',
-        });
-      expect(dupRes.status).toBe(409);
-      expect(dupRes.body.error.code).toBe('EMAIL_ALREADY_EXISTS');
-    });
-
-    it('logs in an existing merchant with valid password and rejects wrong password', async () => {
-      await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          name: 'Beta Shop',
-          email: 'owner@beta.example',
-          password: 'correct-horse-battery',
-        })
-        .expect(201);
-
-      const badLogin = await request(app)
-        .post('/v1/auth/login')
-        .send({ email: 'owner@beta.example', password: 'wrong-password' });
-      expect(badLogin.status).toBe(401);
-      expect(badLogin.body.error.code).toBe('INVALID_CREDENTIALS');
-
-      const goodLogin = await request(app)
-        .post('/v1/auth/login')
-        .send({ email: 'owner@beta.example', password: 'correct-horse-battery' });
-      expect(goodLogin.status).toBe(200);
-      expect(goodLogin.body.sessionToken).toMatch(/^ppsg_/);
-      expect(goodLogin.body.merchant.name).toBe('Beta Shop');
-
-      // Session works on /v1/dashboard/me
-      const meRes = await request(app)
-        .get('/v1/dashboard/me')
-        .set('Authorization', `Bearer ${goodLogin.body.sessionToken}`);
-      expect(meRes.status).toBe(200);
-      expect(meRes.body.merchant.name).toBe('Beta Shop');
-    });
-  });
+  // ── 1. Pi Auth onboarding (see tests/phase7/pi-appstudio-auth.test.ts for full coverage)
 
   // ── 2. Production Auth Security ───────────────────────────────────────────
 
@@ -114,13 +45,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
 
     it('rejects mock_ payment IDs on POST /v1/dashboard/upgrade/confirm with 401 when NODE_ENV=production', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Prod Guard Shop',
-          email: 'guard@example.com',
-          password: 'strong-password-123',
-        })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_guard_shop' })
+        .expect(200);
 
       process.env['NODE_ENV'] = 'production';
       resetConfig();
@@ -175,13 +102,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
 
     it('supports full refund, updates status to refunded, logs audit, and enqueues charge.refunded webhook', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Refund Full Store',
-          email: 'refund-full@example.com',
-          password: 'strong-password-123',
-        })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_refund_full' })
+        .expect(200);
 
       // Configure webhook URL on merchant
       updateMerchant(signup.body.merchant.id, { webhookUrl: 'http://127.0.0.1:9/webhook' });
@@ -229,13 +152,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
 
     it('supports partial refunds, blocks over-refunds, and blocks non-completed charges', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Partial Refund Store',
-          email: 'refund-partial@example.com',
-          password: 'strong-password-123',
-        })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_refund_partial' })
+        .expect(200);
 
       const sk = signup.body.keys.secretKey as string;
       const sessionToken = signup.body.sessionToken as string;
@@ -305,13 +224,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
 
     it('rejects unknown refund fields (e.g. amountUsd) with 400 UNKNOWN_FIELD on API and dashboard routes', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Refund Strict Store',
-          email: 'refund-strict-unknown@example.com',
-          password: 'strong-password-123',
-        })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_refund_strict' })
+        .expect(200);
       const sk = signup.body.keys.secretKey as string;
       const sessionToken = signup.body.sessionToken as string;
       const charge = await createCompletedCharge(sk, 20);
@@ -352,13 +267,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
 
     it('rejects refund requests with neither usdAmount nor fullRefund: true with 400 MISSING_REFUND_AMOUNT', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({
-          businessName: 'Refund Missing Store',
-          email: 'refund-strict-missing@example.com',
-          password: 'strong-password-123',
-        })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_refund_missing' })
+        .expect(200);
       const sk = signup.body.keys.secretKey as string;
       const sessionToken = signup.body.sessionToken as string;
       const charge = await createCompletedCharge(sk, 20);
@@ -431,9 +342,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
   describe('P0 Money-Safety: pk_* restrictions, fake payment rejection, underpayment block & fail-closed pricing', () => {
     it('blocks publishable keys (pk_test_*) with 403 SECRET_KEY_REQUIRED on private/mutating routes while allowing client-safe routes', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({ businessName: 'PK Guard Store', email: 'pk-guard@example.com', password: 'strong-password-123' })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_pk_guard' })
+        .expect(200);
 
       const pk = signup.body.keys.publicKey as string;
       const sk = signup.body.keys.secretKey as string;
@@ -475,9 +386,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
 
     it('rejects fake payment IDs on approve (422/503) and blocks underpayments on complete (422 UNDERPAYMENT)', async () => {
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({ businessName: 'Verify Store', email: 'verify@example.com', password: 'strong-password-123' })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_verify_store' })
+        .expect(200);
       const sk = signup.body.keys.secretKey as string;
 
       const q = await request(app)
@@ -544,9 +455,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(priceRes.body.priceUsd).toBeNull();
 
       const signup = await request(app)
-        .post('/v1/auth/signup')
-        .send({ businessName: 'FailClosed Store', email: 'fc@example.com', password: 'strong-password-123' })
-        .expect(201);
+        .post('/v1/auth/signin')
+        .send({ accessToken: 'mock_failclosed_store' })
+        .expect(200);
       const quoteRes = await request(app)
         .post('/v1/quotes')
         .set('Authorization', `Bearer ${signup.body.keys.secretKey}`)

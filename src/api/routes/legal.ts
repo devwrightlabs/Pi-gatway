@@ -86,7 +86,7 @@ const PRIVACY_HTML = `
 <section>
   <h2>1. Information We Collect</h2>
   <ul>
-    <li><strong>Merchant Account Data:</strong> Business name, email address, salted scrypt password hash, and Pi payee username supplied during self-serve signup or Pi sign-in.</li>
+    <li><strong>Merchant Account Data:</strong> Business name and Pi uid / Pi username returned by the Pi App Studio Pi Auth exchange when you sign in with Pi. Merchant sign-in is Pi Auth only; no email address or password is collected.</li>
     <li><strong>API &amp; Transaction Metadata:</strong> Hashed API keys (SHA-256; raw secret keys are never stored in plaintext), quote rates, charge amounts (USD and Pi), Pi payment identifiers, refund records, webhook delivery logs, and audit logs.</li>
     <li><strong>Operational &amp; Security Data:</strong> Request IDs, rate-limit counters, and basic HTTP access logs used to prevent abuse and diagnose errors.</li>
   </ul>
