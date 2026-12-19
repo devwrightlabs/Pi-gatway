@@ -854,6 +854,16 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
   const updatedCharge = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
   const refundRow = await env.DB.prepare("SELECT * FROM refunds WHERE id = ?").bind(refundId).first();
 
+  await dispatchWorkerMerchantAlert(env, merchantId, {
+    eventType: "refund.recorded",
+    title: "Refund recorded",
+    message: "Refund recorded for charge " + chargeId.slice(0, 8) + " (manual Pi payout required).",
+    usdAmount: Number(refundUsd),
+    piAmount: Number(refundPi),
+    chargeId,
+    mode: updatedCharge?.mode === "live" ? "live" : "test",
+  });
+
   return {
     refund: serializeRefund(refundRow),
     charge: serializeCharge(updatedCharge, newTotalRefunded),
@@ -861,6 +871,333 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
 }
 
 // ── Main Fetch Handler ───────────────────────────────────────────────────────
+
+
+// ── v3: Instant merchant alerts (in-app feed + best-effort Telegram/Discord) ──
+function formatWorkerTelegramAlert(event, chatId = "") {
+  const badge = event.mode === "live" ? "LIVE" : "TEST";
+  const lines = ["*PiPeg [" + badge + "] — " + event.title + "*", event.message];
+  if (typeof event.usdAmount === "number") {
+    lines.push("Amount: *$" + event.usdAmount.toFixed(2) + " USD*" + (typeof event.piAmount === "number" ? " (" + event.piAmount.toFixed(4) + " π)" : ""));
+  }
+  if (event.customerHandle) lines.push("Customer: \`" + event.customerHandle + "\`");
+  if (event.chargeId) lines.push("Charge: \`" + event.chargeId + "\`");
+  return { chat_id: chatId, text: lines.join("\n"), parse_mode: "Markdown" };
+}
+
+function formatWorkerDiscordAlert(event) {
+  const color = event.eventType === "refund.recorded" ? 0xd97706 : event.eventType === "subscription.renewed" ? 0x0f6b70 : 0x047857;
+  const fields = [];
+  if (typeof event.usdAmount === "number") fields.push({ name: "USD Amount", value: "$" + event.usdAmount.toFixed(2), inline: true });
+  if (typeof event.piAmount === "number") fields.push({ name: "Pi Amount", value: event.piAmount.toFixed(4) + " π", inline: true });
+  fields.push({ name: "Mode", value: (event.mode ?? "test").toUpperCase(), inline: true });
+  if (event.customerHandle) fields.push({ name: "Customer", value: event.customerHandle, inline: true });
+  if (event.chargeId) fields.push({ name: "Charge ID", value: event.chargeId, inline: false });
+  return {
+    username: "PiPeg Payment Alerts",
+    embeds: [{ title: event.title, description: event.message, color, fields, timestamp: new Date().toISOString() }],
+  };
+}
+
+async function postWorkerAlertJson(url, payload) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    return res.ok ? { status: "delivered", error: null } : { status: "failed", error: "HTTP " + res.status };
+  } catch (err) {
+    return { status: "failed", error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Record an in-app alert_events row immediately, then best-effort deliver to every
+ * enabled Telegram / Discord channel (SSRF-checked). Never throws.
+ */
+async function dispatchWorkerMerchantAlert(env, merchantId, event) {
+  const channelResults = [];
+  let inAppEventId = null;
+  try {
+    await ensureV3WorkerTables(env);
+    const now = Date.now();
+    const telegramPreview = formatWorkerTelegramAlert(event);
+    const discordPreview = formatWorkerDiscordAlert(event);
+    inAppEventId = crypto.randomUUID();
+    const insertSql = "INSERT INTO alert_events (id, merchant_id, channel_id, channel_type, event_type, title, message, payload, delivery_status, last_error, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)";
+    await env.DB.prepare(insertSql)
+      .bind(inAppEventId, merchantId, null, "in_app", event.eventType, event.title, event.message, JSON.stringify({ ...event, telegramPreview, discordPreview }), "in_app", null, now)
+      .run();
+
+    const channels = ((await env.DB.prepare("SELECT id, type, label, target FROM alert_channels WHERE merchant_id = ? AND enabled = 1").bind(merchantId).all()).results) || [];
+    for (const ch of channels) {
+      let deliveryStatus = "queued";
+      let lastError = null;
+      let payload = event;
+      let url = "";
+      if (ch.type === "push") {
+        deliveryStatus = "queued";
+      } else if (ch.type === "discord") {
+        const ssrf = validateWorkerWebhookUrl(ch.target);
+        if (!ssrf.ok) {
+          deliveryStatus = "failed";
+          lastError = "SSRF blocked: " + ssrf.reason;
+        } else {
+          url = ch.target;
+          payload = discordPreview;
+        }
+      } else if (ch.type === "telegram") {
+        const target = String(ch.target || "");
+        const lastColon = target.lastIndexOf(":");
+        const botToken = lastColon > 0 ? target.slice(0, lastColon) : "";
+        const chatId = lastColon > 0 ? target.slice(lastColon + 1) : "";
+        if (!botToken || !chatId || !/^[A-Za-z0-9:_-]+$/.test(botToken)) {
+          deliveryStatus = "failed";
+          lastError = "invalid_target";
+        } else {
+          url = "https://api.telegram.org/bot" + botToken + "/sendMessage";
+          payload = formatWorkerTelegramAlert(event, chatId);
+        }
+      } else {
+        continue;
+      }
+      if (url) {
+        const r = await postWorkerAlertJson(url, payload);
+        deliveryStatus = r.status;
+        lastError = r.error;
+      }
+      await env.DB.prepare(insertSql)
+        .bind(crypto.randomUUID(), merchantId, ch.id, ch.type, event.eventType, event.title, event.message, JSON.stringify(payload), deliveryStatus, lastError, Date.now())
+        .run();
+      channelResults.push({ channelId: ch.id, type: ch.type, status: deliveryStatus });
+    }
+    return { inAppEventId, telegramPreview, discordPreview, channelResults };
+  } catch (err) {
+    return { inAppEventId, channelResults, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function dispatchWorkerChargeCompletedAlert(env, merchantId, charge, title, message) {
+  if (!charge || !merchantId) return null;
+  return dispatchWorkerMerchantAlert(env, merchantId, {
+    eventType: "charge.completed",
+    title: title || "Payment received",
+    message: message || "PiPeg payment settled via Pi Wallet.",
+    usdAmount: Number(charge.usd_amount),
+    piAmount: Number(charge.pi_amount_paid ?? charge.pi_amount_quoted),
+    chargeId: charge.id,
+    customerHandle: extractCustomerHandle(charge.metadata) || undefined,
+    mode: charge.mode === "live" ? "live" : "test",
+  });
+}
+
+// ── Public quote-bound settlement (checkout links, invoices, SDK, POS) ────────
+async function verifyWorkerChargeClientToken(env, chargeId, clientToken, expectedMerchantId) {
+  if (typeof clientToken !== "string" || !clientToken.trim()) return { ok: false, reason: "clientToken is required for public charge settlement" };
+  await ensureV2Tables(env);
+  const row = await env.DB.prepare("SELECT id, merchant_id, client_token FROM charges WHERE id = ?").bind(chargeId).first();
+  if (!row) return { ok: false, reason: "Charge not found" };
+  if (expectedMerchantId && row.merchant_id !== expectedMerchantId) return { ok: false, reason: "Charge does not belong to this merchant" };
+  if (!row.client_token || row.client_token !== clientToken.trim()) return { ok: false, reason: "Invalid clientToken for this charge" };
+  return { ok: true, merchantId: row.merchant_id };
+}
+
+async function createWorkerPublicCharge(env, { merchantId, usdAmount, productId = null, metadata = {}, mode = null, productRef = null }) {
+  await ensureV2Tables(env);
+  await ensureV3WorkerTables(env);
+  const price = await getPiUsdPrice(env);
+  if (!price) return { error: errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503) };
+  const now = Date.now();
+  const quoteId = crypto.randomUUID();
+  const chargeId = crypto.randomUUID();
+  const clientToken = "ctok_" + randomHex(16);
+  const piAmount = Math.ceil((usdAmount / price.piUsdRate) * (1 + DEFAULT_BUFFER) * 1_000_000) / 1_000_000;
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)")
+      .bind(quoteId, merchantId, productId, usdAmount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now),
+    env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_id, product_ref, usd_amount, pi_amount_quoted, pi_usd_rate, status, metadata, mode, created_at, client_token) VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)")
+      .bind(chargeId, merchantId, quoteId, crypto.randomUUID(), productId, productRef, usdAmount, piAmount, price.piUsdRate, JSON.stringify(metadata), mode || "live", now, clientToken),
+  ]);
+  const quote = {
+    id: quoteId, merchantId, productId, usdAmount, piAmount, piUsdRate: price.piUsdRate, buffer: DEFAULT_BUFFER,
+    source: price.source, status: "pending", expiresAt: now + QUOTE_TTL_MS, createdAt: now,
+  };
+  return { quote, chargeId, clientToken, piAmount, usdAmount };
+}
+
+/** Approve a pending charge after real Pi Network verification (fail closed). */
+async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
+  if (!body?.piPaymentId) return { error: errJson("VALIDATION_ERROR", "piPaymentId is required", 422) };
+  const charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ? AND merchant_id = ?").bind(chargeId, merchantId).first();
+  if (!charge) return { error: errJson("CHARGE_NOT_FOUND", "Charge not found", 404) };
+  if (charge.status !== "pending") return { error: errJson("INVALID_STATE", "Cannot approve charge in status '" + charge.status + "'", 409) };
+  const suppliedPaidPi = body.paidPiAmount ?? body.paidPi ?? body.amount;
+  if (suppliedPaidPi !== undefined) {
+    const parsedPaid = Number(suppliedPaidPi);
+    if (!Number.isFinite(parsedPaid) || parsedPaid < charge.pi_amount_quoted * 0.9999) {
+      return { error: json({ error: { code: "UNDERPAYMENT", message: "Paid amount (" + parsedPaid + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: parsedPaid } }, 422) };
+    }
+  }
+  const piPaymentId = String(body.piPaymentId);
+  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET");
+  if (getCheck.error) return { error: getCheck.error };
+  const verifiedAmount = Number(getCheck.payment?.amount);
+  if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+    return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + verifiedAmount + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422) };
+  }
+  const approveCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST");
+  if (approveCheck.error) return { error: approveCheck.error };
+  const now = Date.now();
+  await env.DB.prepare("UPDATE charges SET status = 'approved', pi_payment_id = ?, approved_at = ? WHERE id = ? AND status = 'pending'").bind(piPaymentId, now, charge.id).run();
+  const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+  return { charge: updated };
+}
+
+/** Complete an approved charge after real Pi Network verification (fail closed). */
+async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requirePaidField = false } = {}) {
+  const rawPaid = body?.paidPiAmount ?? body?.paidPi;
+  const charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ? AND merchant_id = ?").bind(chargeId, merchantId).first();
+  if (!charge) return { error: errJson("CHARGE_NOT_FOUND", "Charge not found", 404) };
+  let paidPi = Number(rawPaid);
+  if (requirePaidField) {
+    if (!body?.piPaymentId || !body?.txid || !Number.isFinite(paidPi) || paidPi <= 0) {
+      return { error: errJson("VALIDATION_ERROR", "piPaymentId, txid, and positive paidPiAmount (or paidPi) are required", 422) };
+    }
+  } else {
+    if (!body?.piPaymentId || !body?.txid) return { error: errJson("INVALID_REQUEST", "piPaymentId and txid are required", 400) };
+    if (!Number.isFinite(paidPi) || paidPi <= 0) paidPi = Number(charge.pi_amount_quoted);
+  }
+  if (paidPi < charge.pi_amount_quoted * 0.9999) {
+    return { error: json({ error: { code: "UNDERPAYMENT", message: "Paid amount (" + paidPi + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi } }, 422) };
+  }
+  if (charge.status !== "approved") {
+    return { error: errJson("INVALID_STATE", "Cannot complete charge in status '" + charge.status + "' (must be approved via Pi Network first)", 409) };
+  }
+  const piPaymentId = String(body.piPaymentId);
+  const txid = String(body.txid);
+  if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
+    return { error: errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422) };
+  }
+  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET");
+  if (getCheck.error) return { error: getCheck.error };
+  const verifiedAmount = Number(getCheck.payment?.amount);
+  if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+    return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + verifiedAmount + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422) };
+  }
+  const remoteTxid = getCheck.payment?.transaction?.txid;
+  if (remoteTxid && remoteTxid !== txid) {
+    return { error: errJson("PAYMENT_VERIFICATION_FAILED", "txid does not match Pi Network transaction", 422) };
+  }
+  const completeCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid });
+  if (completeCheck.error) return { error: completeCheck.error };
+  const effectivePaidPi = Math.min(paidPi, verifiedAmount);
+  const now = Date.now();
+  await env.DB.prepare("UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, completed_at = ? WHERE id = ? AND status = 'approved'")
+    .bind(piPaymentId, effectivePaidPi, now, charge.id).run();
+  const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+  return { charge: updated };
+}
+
+async function settleWorkerPublicCharge(env, request, merchantId, chargeId, action) {
+  const body = (await parseBody(request)) || {};
+  const tokenCheck = await verifyWorkerChargeClientToken(env, chargeId, body.clientToken, merchantId);
+  if (!tokenCheck.ok) return { error: errJson("INVALID_CLIENT_TOKEN", tokenCheck.reason, 403) };
+  if (action === "approve") return approveWorkerChargeCore(env, merchantId, chargeId, body);
+  return completeWorkerChargeCore(env, merchantId, chargeId, body, { requirePaidField: false });
+}
+
+// ── v3: Subscription renewals (simulated PiRC2 today; Mainnet hook parked) ───
+function workerIntervalToMs(interval) {
+  if (interval === "weekly") return 7 * 86400000;
+  if (interval === "yearly") return 365 * 86400000;
+  return 30 * 86400000;
+}
+
+function isWorkerMainnetPiRC2Enabled(env) {
+  return String(env?.PI_MAINNET_PIRC2_ENABLED ?? "") === "true";
+}
+
+/**
+ * PARKED MAINNET HOOK — DO NOT DELETE. Mirrors LivePiRC2RenewalAdapter in
+ * src/billing/renewal-adapter.ts. Gated behind PI_MAINNET_PIRC2_ENABLED=true.
+ */
+const LivePiRC2WorkerRenewalHook = {
+  name: "live_pirc2",
+  featureFlag: "PI_MAINNET_PIRC2_ENABLED",
+  isEnabled(env) { return isWorkerMainnetPiRC2Enabled(env); },
+  async executeRenewal(env, sub) {
+    if (!isWorkerMainnetPiRC2Enabled(env)) {
+      throw new Error("PIRC2_MAINNET_NOT_ACTIVE: LivePiRC2RenewalAdapter is parked until PiRC2 Mainnet launches (PI_MAINNET_PIRC2_ENABLED=true).");
+    }
+    // Future Mainnet hook: verify PiRC2 recurring allowance, execute on-chain pull, settle.
+    throw new Error("PiRC2 Mainnet settlement handler pending Mainnet launch");
+  },
+};
+
+async function executeWorkerSimulatedRenewal(env, sub) {
+  if (sub.status !== "active") throw new Error("Subscription " + sub.id + " is " + sub.status + " and cannot renew");
+  await ensureV2Tables(env);
+  await ensureV3WorkerTables(env);
+  const price = await getPiUsdPrice(env);
+  if (!price) throw new Error("PRICE_FEED_UNAVAILABLE: Live Pi/USD price feeds unavailable; renewal paused.");
+  const now = Date.now();
+  const piAmount = Math.ceil((sub.usd_amount / price.piUsdRate) * (1 + DEFAULT_BUFFER) * 1_000_000) / 1_000_000;
+  const quoteId = crypto.randomUUID();
+  const chargeId = crypto.randomUUID();
+  const invoiceId = crypto.randomUUID();
+  const renewalId = crypto.randomUUID();
+  const txRef = "sim_pirc2_" + renewalId.slice(0, 12);
+  const nextBillingAt = Math.max(now, Number(sub.next_billing_at) || now) + workerIntervalToMs(sub.interval);
+  const renewalNo = Number(sub.renewal_count || 0) + 1;
+
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at, consumed_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'consumed', ?, ?, ?)")
+      .bind(quoteId, sub.merchant_id, sub.usd_amount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now, now),
+    // Strictly mode='test' because this adapter is simulated_pirc2 (never fakes live Mainnet funds)
+    env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_id, product_ref, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, pi_payment_id, status, entitlement_granted, metadata, mode, created_at, approved_at, completed_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 'completed', 1, ?, 'test', ?, ?, ?)")
+      .bind(chargeId, sub.merchant_id, quoteId, "sub-renew-" + renewalId, "sub:" + sub.plan_name, sub.usd_amount, piAmount, piAmount, price.piUsdRate, "sim_pirc2_pay_" + renewalId.slice(0, 8),
+        JSON.stringify({ subscriptionId: sub.id, customerHandle: sub.customer_handle, adapter: "simulated_pirc2", simulated: true, txRef }), now, now, now),
+    env.DB.prepare("INSERT INTO invoices (id, merchant_id, customer_handle, title, description, usd_amount, interval, due_date, status, charge_id, reminder_sent_at, reminder_count, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, NULL, 0, 'test', ?, ?)")
+      .bind(invoiceId, sub.merchant_id, sub.customer_handle, sub.plan_name + " (Renewal #" + renewalNo + ")", "Automated recurring renewal via Simulated PiRC2 adapter", sub.usd_amount, sub.interval, now, chargeId, now, now),
+    env.DB.prepare("INSERT INTO subscription_renewals (id, subscription_id, merchant_id, charge_id, invoice_id, usd_amount, pi_amount, adapter, status, tx_ref, error_message, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'simulated_pirc2', 'succeeded', ?, NULL, ?)")
+      .bind(renewalId, sub.id, sub.merchant_id, chargeId, invoiceId, sub.usd_amount, piAmount, txRef, now),
+    env.DB.prepare("UPDATE subscriptions SET last_billed_at = ?, next_billing_at = ?, renewal_count = renewal_count + 1, updated_at = ? WHERE id = ? AND status = 'active'")
+      .bind(now, nextBillingAt, now, sub.id),
+    env.DB.prepare("INSERT INTO audit_log (id, merchant_id, entity_type, entity_id, action, details, created_at) VALUES (?, ?, 'charge', ?, 'subscription_renewed', ?, ?)")
+      .bind(crypto.randomUUID(), sub.merchant_id, chargeId, JSON.stringify({ subscriptionId: sub.id, renewalId, adapter: "simulated_pirc2", usdAmount: sub.usd_amount, piAmount }), now),
+  ]);
+
+  const chargeRow = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+  try { if (chargeRow) await enqueueWorkerWebhook(env, sub.merchant_id, chargeRow, "charge.completed"); } catch {}
+  await dispatchWorkerMerchantAlert(env, sub.merchant_id, {
+    eventType: "subscription.renewed",
+    title: "Subscription renewed: " + sub.plan_name,
+    message: sub.customer_handle + " renewed via Simulated PiRC2 adapter.",
+    usdAmount: Number(sub.usd_amount),
+    piAmount,
+    chargeId,
+    customerHandle: sub.customer_handle,
+    mode: "test",
+  });
+
+  return {
+    renewalId, subscriptionId: sub.id, chargeId, invoiceId,
+    usdAmount: sub.usd_amount, piAmount, piUsdRate: price.piUsdRate,
+    adapter: "simulated_pirc2", isSimulated: true, txRef, nextBillingAt,
+    receiptUrl: "/receipt/" + chargeId,
+  };
+}
+
+async function executeWorkerRenewal(env, sub) {
+  if (sub.adapter === "live_pirc2") return LivePiRC2WorkerRenewalHook.executeRenewal(env, sub);
+  return executeWorkerSimulatedRenewal(env, sub);
+}
 
 export default {
   async fetch(request, env) {
@@ -1304,6 +1641,9 @@ export default {
       ]);
 
       const row = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+      if (row && row.status === "completed") {
+        await dispatchWorkerChargeCompletedAlert(env, auth.session.merchant_id, row, "Payment completed", "Dashboard demo charge settled.");
+      }
       return json({ charge: serializeCharge(row, 0), is_demo: true, payment_source: "dashboard_demo" }, 201);
     }
 
@@ -1645,6 +1985,7 @@ export default {
       ).bind(piPaymentId, effectivePaidPi, now, charge.id).run();
       const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
       await enqueueWorkerWebhook(env, auth.merchant.id, updated, "charge.completed");
+      await dispatchWorkerChargeCompletedAlert(env, auth.merchant.id, updated, "Payment completed", "Charge " + String(updated?.id ?? "").slice(0, 8) + " settled via Pi Network.");
       return json(serializeCharge(updated, 0));
     }
 
@@ -1784,17 +2125,39 @@ export default {
     const pubCheckoutQuoteMatch = path.match(/^\/v1\/public\/checkout\/([^/]+)\/quote$/);
     if (pubCheckoutQuoteMatch && method === "POST") {
       await ensureV2Tables(env);
-      const link = await env.DB.prepare("SELECT * FROM checkout_links WHERE slug = ? AND active = 1").bind(decodeURIComponent(pubCheckoutQuoteMatch[1])).first();
+      const slug = decodeURIComponent(pubCheckoutQuoteMatch[1]);
+      const link = await env.DB.prepare("SELECT * FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
       if (!link) return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
-      const price = await getPiUsdPrice(env);
-      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
-      const id = crypto.randomUUID();
-      const now = Date.now();
-      const piAmount = Math.ceil((link.usd_amount / price.piUsdRate) * (1 + DEFAULT_BUFFER) * 1_000_000) / 1_000_000;
-      await env.DB.prepare(
-        "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)"
-      ).bind(id, link.merchant_id, link.product_id || null, link.usd_amount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now).run();
-      return json({ quote: { id, piAmount, expiresAt: now + QUOTE_TTL_MS } }, 201);
+      const created = await createWorkerPublicCharge(env, {
+        merchantId: link.merchant_id,
+        usdAmount: Number(link.usd_amount),
+        productId: link.product_id || null,
+        productRef: "checkout:" + slug,
+        metadata: { checkoutLinkId: link.id, checkoutSlug: slug },
+        mode: link.mode === "live" ? "live" : "test",
+      });
+      if (created.error) return created.error;
+      return json({
+        quote: created.quote,
+        charge: { id: created.chargeId, quoteId: created.quote.id, status: "pending", usdAmount: created.usdAmount, piAmountQuoted: created.piAmount, clientToken: created.clientToken },
+        clientToken: created.clientToken,
+      }, 201);
+    }
+
+    // Public checkout approve/complete (clientToken-bound, real Pi verification)
+    const pubCheckoutSettleMatch = path.match(/^\/v1\/public\/checkout\/([^/]+)\/charges\/([^/]+)\/(approve|complete)$/);
+    if (pubCheckoutSettleMatch && method === "POST") {
+      await ensureV2Tables(env);
+      const slug = decodeURIComponent(pubCheckoutSettleMatch[1]);
+      const link = await env.DB.prepare("SELECT id, merchant_id, title, mode FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
+      if (!link) return errJson("NOT_FOUND", "Checkout link not found", 404);
+      const action = pubCheckoutSettleMatch[3];
+      const res = await settleWorkerPublicCharge(env, request, link.merchant_id, decodeURIComponent(pubCheckoutSettleMatch[2]), action);
+      if (res.error) return res.error;
+      if (action === "approve") return json({ charge: serializeCharge(res.charge, 0) });
+      await enqueueWorkerWebhook(env, link.merchant_id, res.charge, "charge.completed");
+      await dispatchWorkerChargeCompletedAlert(env, link.merchant_id, res.charge, "Payment received: " + link.title, "Hosted checkout payment settled via Pi Wallet.");
+      return json({ charge: serializeCharge(res.charge, 0), receiptUrl: "/receipt/" + res.charge.id });
     }
 
     if (path === "/v1/dashboard/invoices" && method === "GET") {
@@ -1871,6 +2234,133 @@ export default {
         invoice: { id: inv.id, title: inv.title, description: inv.description, customerHandle: inv.customer_handle, usdAmount: inv.usd_amount, interval: inv.interval, dueDate: inv.due_date, status: inv.status, chargeId: inv.charge_id, mode: inv.mode, merchantName: inv.merchant_name, payeeUsername: inv.pi_payee_username },
         quotePreview: { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi, piUsdRate: price.piUsdRate, source: price.source, fetchedAt: price.fetchedAt },
       });
+    }
+
+    const pubInvQuoteMatch = path.match(/^\/v1\/public\/invoices\/([^/]+)\/quote$/);
+    if (pubInvQuoteMatch && method === "POST") {
+      await ensureV2Tables(env);
+      const inv = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(decodeURIComponent(pubInvQuoteMatch[1])).first();
+      if (!inv) return errJson("NOT_FOUND", "Invoice not found", 404);
+      if (inv.status === "paid") return errJson("INVOICE_ALREADY_PAID", "Invoice has already been paid", 409);
+      if (inv.status === "cancelled") return errJson("INVOICE_CANCELLED", "Invoice has been cancelled", 409);
+      const created = await createWorkerPublicCharge(env, {
+        merchantId: inv.merchant_id,
+        usdAmount: Number(inv.usd_amount),
+        productRef: "invoice:" + inv.id,
+        metadata: { invoiceId: inv.id, invoiceTitle: inv.title, customerHandle: inv.customer_handle },
+        mode: inv.mode === "live" ? "live" : "test",
+      });
+      if (created.error) return created.error;
+      return json({
+        quote: created.quote,
+        charge: { id: created.chargeId, quoteId: created.quote.id, status: "pending", usdAmount: created.usdAmount, piAmountQuoted: created.piAmount, clientToken: created.clientToken },
+        clientToken: created.clientToken,
+      }, 201);
+    }
+
+    const pubInvSettleMatch = path.match(/^\/v1\/public\/invoices\/([^/]+)\/charges\/([^/]+)\/(approve|complete)$/);
+    if (pubInvSettleMatch && method === "POST") {
+      await ensureV2Tables(env);
+      const inv = await env.DB.prepare("SELECT id, merchant_id, title, customer_handle FROM invoices WHERE id = ?").bind(decodeURIComponent(pubInvSettleMatch[1])).first();
+      if (!inv) return errJson("NOT_FOUND", "Invoice not found", 404);
+      const action = pubInvSettleMatch[3];
+      const res = await settleWorkerPublicCharge(env, request, inv.merchant_id, decodeURIComponent(pubInvSettleMatch[2]), action);
+      if (res.error) return res.error;
+      if (action === "approve") return json({ charge: serializeCharge(res.charge, 0) });
+      await env.DB.prepare("UPDATE invoices SET status = 'paid', charge_id = ?, updated_at = ? WHERE id = ?").bind(res.charge.id, Date.now(), inv.id).run();
+      await enqueueWorkerWebhook(env, inv.merchant_id, res.charge, "charge.completed");
+      await dispatchWorkerMerchantAlert(env, inv.merchant_id, {
+        eventType: "charge.completed",
+        title: "Invoice paid: " + inv.title,
+        message: inv.customer_handle + " settled invoice via Pi Wallet.",
+        usdAmount: Number(res.charge.usd_amount),
+        piAmount: Number(res.charge.pi_amount_paid ?? res.charge.pi_amount_quoted),
+        chargeId: res.charge.id,
+        customerHandle: inv.customer_handle,
+        mode: res.charge.mode === "live" ? "live" : "test",
+      });
+      return json({ charge: serializeCharge(res.charge, 0), invoiceStatus: "paid", receiptUrl: "/receipt/" + res.charge.id });
+    }
+
+    // Public SDK checkout (pk_* or sk_*) creates quote + pending charge + clientToken
+    if (path === "/v1/public/sdk/checkout" && method === "POST") {
+      const auth = await requireMerchantApiKey(request, env);
+      if (auth.error) return auth.error;
+      await ensureV2Tables(env);
+      const body = (await parseBody(request)) || {};
+      let usdAmount = Number(body.usdAmount);
+      let productId = null;
+      if (body.productSlug) {
+        const link = await env.DB.prepare("SELECT usd_amount, product_id FROM checkout_links WHERE merchant_id = ? AND slug = ? AND active = 1").bind(auth.merchant.id, String(body.productSlug)).first();
+        if (link) {
+          usdAmount = Number(link.usd_amount);
+          productId = link.product_id || null;
+        } else {
+          const prod = await env.DB.prepare("SELECT id, usd_amount FROM products WHERE merchant_id = ? AND ref = ? AND active = 1").bind(auth.merchant.id, String(body.productSlug)).first();
+          if (!prod) return errJson("NOT_FOUND", "Product or checkout link not found", 404);
+          usdAmount = Number(prod.usd_amount);
+          productId = prod.id;
+        }
+      }
+      if (!Number.isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 100000) {
+        return errJson("INVALID_AMOUNT", "Valid usdAmount (0 < amount <= 100000) or productSlug required", 400);
+      }
+      const keyPrefix = String(auth.apiKey?.key_prefix || "");
+      const keyEnv = auth.apiKey?.env === "live" || keyPrefix.startsWith("pk_live_") || keyPrefix.startsWith("sk_live_") ? "live" : "test";
+      const created = await createWorkerPublicCharge(env, {
+        merchantId: auth.merchant.id,
+        usdAmount,
+        productId,
+        productRef: body.productSlug ? "sdk:" + String(body.productSlug) : "sdk",
+        metadata: { sdk: true, productSlug: body.productSlug ?? null, customerHandle: body.customerHandle ?? null, memo: body.memo ?? null },
+        mode: keyEnv,
+      });
+      if (created.error) return created.error;
+      return json({
+        quote: created.quote,
+        charge: { id: created.chargeId, quoteId: created.quote.id, status: "pending", usdAmount: created.usdAmount, piAmountQuoted: created.piAmount },
+        clientToken: created.clientToken,
+        payUrl: body.productSlug ? "/pay/" + encodeURIComponent(String(body.productSlug)) : "/pay/pos/" + created.chargeId,
+      }, 201);
+    }
+
+    const pubSdkSettleMatch = path.match(/^\/v1\/public\/sdk\/charges\/([^/]+)\/(approve|complete)$/);
+    if (pubSdkSettleMatch && method === "POST") {
+      await ensureV2Tables(env);
+      await ensureV3WorkerTables(env);
+      const chargeId = decodeURIComponent(pubSdkSettleMatch[1]);
+      const body = (await parseBody(request)) || {};
+      const tokenCheck = await verifyWorkerChargeClientToken(env, chargeId, body.clientToken);
+      if (!tokenCheck.ok) return errJson("INVALID_CLIENT_TOKEN", tokenCheck.reason, 403);
+      const action = pubSdkSettleMatch[2];
+      const res = action === "approve"
+        ? await approveWorkerChargeCore(env, tokenCheck.merchantId, chargeId, body)
+        : await completeWorkerChargeCore(env, tokenCheck.merchantId, chargeId, body, { requirePaidField: false });
+      if (res.error) return res.error;
+      if (action === "approve") return json({ charge: serializeCharge(res.charge, 0) });
+      await env.DB.prepare("UPDATE pos_charges SET status = 'completed', paid_at = ? WHERE charge_id = ? AND status = 'pending'").bind(Date.now(), chargeId).run();
+      await enqueueWorkerWebhook(env, tokenCheck.merchantId, res.charge, "charge.completed");
+      await dispatchWorkerChargeCompletedAlert(env, tokenCheck.merchantId, res.charge, "SDK payment received", "Embedded PiPeg SDK / POS payment settled via Pi Wallet.");
+      return json({ charge: serializeCharge(res.charge, 0), receiptUrl: "/receipt/" + chargeId });
+    }
+
+    // Public POS customer payment page data
+    const pubPosMatch = path.match(/^\/v1\/public\/pos\/([^/]+)$/);
+    if (pubPosMatch && method === "GET") {
+      await ensureV2Tables(env);
+      await ensureV3WorkerTables(env);
+      const id = decodeURIComponent(pubPosMatch[1]);
+      const pos = await env.DB.prepare(
+        "SELECT p.*, m.name AS merchant_name, c.client_token, q.expires_at FROM pos_charges p JOIN merchants m ON m.id = p.merchant_id JOIN charges c ON c.id = p.charge_id JOIN quotes q ON q.id = p.quote_id WHERE p.id = ? OR p.charge_id = ?"
+      ).bind(id, id).first();
+      if (pos) {
+        return json({ pos: { id: pos.id, chargeId: pos.charge_id, merchantName: pos.merchant_name, usdAmount: pos.usd_amount, piAmount: pos.pi_amount, piUsdRate: pos.pi_usd_rate, note: pos.note, mode: pos.mode, status: pos.status, paidAt: pos.paid_at, expiresAt: pos.expires_at, clientToken: pos.client_token } });
+      }
+      const ch = await env.DB.prepare(
+        "SELECT c.id, c.usd_amount, c.pi_amount_quoted, c.pi_usd_rate, c.status, c.mode, c.completed_at, c.client_token, m.name AS merchant_name, q.expires_at FROM charges c JOIN merchants m ON m.id = c.merchant_id JOIN quotes q ON q.id = c.quote_id WHERE c.id = ?"
+      ).bind(id).first();
+      if (!ch) return errJson("NOT_FOUND", "POS charge not found", 404);
+      return json({ pos: { id: ch.id, chargeId: ch.id, merchantName: ch.merchant_name, usdAmount: ch.usd_amount, piAmount: ch.pi_amount_quoted, piUsdRate: ch.pi_usd_rate, note: null, mode: ch.mode || "test", status: ch.status === "completed" ? "completed" : "pending", paidAt: ch.completed_at, expiresAt: ch.expires_at, clientToken: ch.client_token } });
     }
 
     if (path === "/v1/dashboard/webhooks" && method === "GET") {
@@ -2006,6 +2496,30 @@ export default {
         await env.DB.prepare("UPDATE charges SET status = ?, entitlement_granted = ? WHERE id = ?").bind(isFull ? "refunded" : "partially_refunded", isFull ? 0 : 1, chargeId).run();
       }
       const charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(chargeId).first();
+      if (!isFailed) {
+        await dispatchWorkerMerchantAlert(env, s.session.merchant_id, {
+          eventType: "charge.completed",
+          title: "Payment received (sandbox)",
+          message: "Sandbox checkout payment simulated in Test Mode.",
+          usdAmount: Number(usdAmount),
+          piAmount: Number(piAmount),
+          chargeId,
+          customerHandle: body?.customerHandle || "@sandbox_pioneer",
+          mode: "test",
+        });
+      }
+      if (body?.outcome === "partial_refund" || body?.outcome === "full_refund") {
+        const rfUsdAlert = body.outcome === "full_refund" ? usdAmount : round2(usdAmount / 2);
+        await dispatchWorkerMerchantAlert(env, s.session.merchant_id, {
+          eventType: "refund.recorded",
+          title: "Refund recorded (sandbox)",
+          message: "Sandbox simulated refund for charge " + chargeId.slice(0, 8) + ".",
+          usdAmount: Number(rfUsdAlert),
+          piAmount: Number(round6((rfUsdAlert / usdAmount) * piAmount)),
+          chargeId,
+          mode: "test",
+        });
+      }
       return json({ simulated: true, mode: "test", charge, webhookDeliveryId: deliveryId, receiptPath: `/receipt/${chargeId}` }, 201);
     }
 
@@ -2052,7 +2566,7 @@ export default {
       if (!Number.isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 100000) {
         return errJson("INVALID_AMOUNT", "Valid usdAmount is required", 400);
       }
-      const price = await fetchLivePiPrice(env);
+      const price = await getPiUsdPrice(env);
       if (!price || !price.piUsdRate) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable", 503);
       const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
       const now = Date.now();
@@ -2096,6 +2610,15 @@ export default {
       ]);
       const updatedCharge = await env.DB.prepare("SELECT * FROM charges WHERE id=?").bind(pos.charge_id).first();
       if (updatedCharge) await enqueueWorkerWebhook(env, s.session.merchant_id, updatedCharge, "charge.completed");
+      await dispatchWorkerMerchantAlert(env, s.session.merchant_id, {
+        eventType: "charge.completed",
+        title: "POS Sale Completed (Test)",
+        message: pos.note ? "POS Counter: " + pos.note : "In-person POS QR payment settled.",
+        usdAmount: Number(pos.usd_amount),
+        piAmount: Number(pos.pi_amount),
+        chargeId: pos.charge_id,
+        mode: "test",
+      });
       return json({ posCharge: { ...pos, status: "completed", paidAt: now }, receiptUrl: `/receipt/${pos.charge_id}` });
     }
 
@@ -2110,7 +2633,7 @@ export default {
           return json({ ok: true, protocol: "PiPeg-x402", message: "Payment verified! Resource unlocked.", chargeId: ch.id }, 200, { "X-Payment-Settled": "true" });
         }
       }
-      const price = await fetchLivePiPrice(env);
+      const price = await getPiUsdPrice(env);
       if (!price || !price.piUsdRate) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable", 503);
       const piAmount = computePiAmountStroops(0.25, price.piUsdRate, DEFAULT_BUFFER);
       const now = Date.now();
@@ -2155,6 +2678,16 @@ export default {
         .bind(id, s.session.merchant_id, body.type, String(body.label).slice(0, 80), String(body.target).slice(0, 500), now, now).run();
       return json({ channel: { id, type: body.type, label: body.label, target: body.target, enabled: 1, created_at: now } }, 201);
     }
+    if (path === "/v1/dashboard/alerts/test" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const ev = { eventType: "alert.test", title: "Test Payment Alert", message: "Your PiPeg instant payment alerts are connected and ready.", usdAmount: 19.99, piAmount: 375.12, chargeId: "chg_test_preview", customerHandle: "@pioneer_demo", mode: "test" };
+      const result = await dispatchWorkerMerchantAlert(env, s.session.merchant_id, ev);
+      const preview = { eventType: "charge.completed", title: "Payment Received", message: "Customer paid via PiPeg Checkout", usdAmount: 19.99, piAmount: 375.12, mode: "test" };
+      return json({ sent: true, ...result, templates: { telegram: formatWorkerTelegramAlert(preview, "<CHAT_ID>"), discord: formatWorkerDiscordAlert(preview) } });
+    }
+
     if (path === "/v1/dashboard/alerts/feed" && method === "GET") {
       const s = await requireSession(request, env);
       if (s.error) return s.error;
@@ -2169,7 +2702,17 @@ export default {
       if (s.error) return s.error;
       await ensureV3WorkerTables(env);
       const rows = await env.DB.prepare("SELECT * FROM subscriptions WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 50").bind(s.session.merchant_id).all();
-      return json({ subscriptions: rows.results ?? [], mainnetHook: { adapter: "live_pirc2", featureFlag: "PI_MAINNET_PIRC2_ENABLED", enabled: false } });
+      const renewalRows = ((await env.DB.prepare("SELECT * FROM subscription_renewals WHERE merchant_id = ? ORDER BY created_at DESC LIMIT 100").bind(s.session.merchant_id).all()).results) || [];
+      const bySub = new Map();
+      for (const r of renewalRows) {
+        const sid = String(r.subscription_id);
+        if (!bySub.has(sid)) bySub.set(sid, []);
+        bySub.get(sid).push(r);
+      }
+      return json({
+        subscriptions: (rows.results ?? []).map((sub) => ({ ...sub, renewals: (bySub.get(sub.id) ?? []).slice(0, 10) })),
+        mainnetHook: { adapter: "live_pirc2", featureFlag: "PI_MAINNET_PIRC2_ENABLED", enabled: isWorkerMainnetPiRC2Enabled(env) },
+      });
     }
     if (path === "/v1/dashboard/subscriptions" && method === "POST") {
       const s = await requireSession(request, env);
@@ -2190,6 +2733,62 @@ export default {
       return json({ subscription: sub }, 201);
     }
 
+
+
+    if (path === "/v1/dashboard/subscriptions/run-due" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      await ensureV3WorkerTables(env);
+      const due = ((await env.DB.prepare("SELECT * FROM subscriptions WHERE merchant_id = ? AND status = 'active' AND next_billing_at <= ? ORDER BY next_billing_at ASC").bind(s.session.merchant_id, Date.now()).all()).results) || [];
+      const results = [];
+      for (const sub of due) {
+        try {
+          const renewal = await executeWorkerRenewal(env, sub);
+          results.push({ subscriptionId: sub.id, status: "succeeded", renewal });
+        } catch (err) {
+          results.push({ subscriptionId: sub.id, status: "failed", error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      return json({ processed: results.length, results });
+    }
+
+    const subRenewMatch = path.match(/^\/v1\/dashboard\/subscriptions\/([^/]+)\/renew$/);
+    if (subRenewMatch && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      await ensureV3WorkerTables(env);
+      const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ? AND merchant_id = ?").bind(decodeURIComponent(subRenewMatch[1]), s.session.merchant_id).first();
+      if (!sub) return errJson("NOT_FOUND", "Subscription not found", 404);
+      if (sub.status !== "active") return errJson("SUBSCRIPTION_NOT_ACTIVE", "Cannot renew subscription with status '" + sub.status + "'", 409);
+      let renewal;
+      try {
+        renewal = await executeWorkerRenewal(env, sub);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.startsWith("PIRC2_MAINNET_NOT_ACTIVE")) return errJson("PIRC2_MAINNET_NOT_ACTIVE", msg, 409);
+        if (msg.startsWith("PRICE_FEED_UNAVAILABLE")) return errJson("PRICE_FEED_UNAVAILABLE", msg, 503);
+        return errJson("RENEWAL_FAILED", msg, 500);
+      }
+      const updated = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ?").bind(sub.id).first();
+      return json({ renewal, subscription: updated }, 201);
+    }
+
+    const subStatusMatch = path.match(/^\/v1\/dashboard\/subscriptions\/([^/]+)\/(pause|resume|cancel)$/);
+    if (subStatusMatch && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV3WorkerTables(env);
+      const action = subStatusMatch[2];
+      const target = action === "pause" ? "paused" : action === "resume" ? "active" : "cancelled";
+      const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ? AND merchant_id = ?").bind(decodeURIComponent(subStatusMatch[1]), s.session.merchant_id).first();
+      if (!sub) return errJson("NOT_FOUND", "Subscription not found", 404);
+      if (sub.status === "cancelled" && target !== "cancelled") return errJson("SUBSCRIPTION_CANCELLED", "Cancelled subscriptions cannot be resumed", 409);
+      await env.DB.prepare("UPDATE subscriptions SET status = ?, updated_at = ? WHERE id = ?").bind(target, Date.now(), sub.id).run();
+      const updated = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ?").bind(sub.id).first();
+      return json({ subscription: updated });
+    }
 
     if (path.startsWith("/v1/")) {
       return errJson("NOT_FOUND", "Endpoint not found", 404);

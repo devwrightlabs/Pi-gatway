@@ -446,4 +446,89 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       }
     });
   });
+
+  // ── 8. Cloudflare Worker: subscription lifecycle + alert_events (runtime, D1-backed) ──
+  describe('Cloudflare Worker runtime: subscription renewals, lifecycle, and alert_events feed', () => {
+    let w: any;
+    beforeAll(() => {
+      const harness = path.resolve(__dirname, '../helpers/worker-d1-harness.mjs');
+      const out = execFileSync(process.execPath, [harness], {
+        encoding: 'utf8',
+        cwd: path.resolve(__dirname, '../..'),
+        env: { ...process.env, NODE_ENV: 'test' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      w = JSON.parse(out.trim().split('\n').pop() as string);
+    });
+
+    it('POST /v1/dashboard/subscriptions/:id/renew runs simulated_pirc2 and creates charge, invoice, renewal row, and alert', () => {
+      expect(w.create).toBe(201);
+      expect(w.renew.status).toBe(201);
+      expect(w.renew.renewal.adapter).toBe('simulated_pirc2');
+      expect(w.renew.renewal.isSimulated).toBe(true);
+      expect(w.renew.sub.renewal_count).toBe(1);
+      expect(w.renew.sub.next_billing_at).toBeGreaterThan(w.renew.before);
+      expect(w.renew.sub.last_billed_at).toBeTruthy();
+      expect(w.renewRows).toBe(1);
+      expect(w.renewCharge).toEqual({ status: 'completed', mode: 'test', entitlement_granted: 1 });
+      expect(w.renewInvoice.status).toBe('paid');
+      expect(w.renewInvoice.charge_id).toBe(w.renew.renewal.chargeId);
+      expect(w.renewAlerts).toBe(1);
+    });
+
+    it('GET /v1/dashboard/subscriptions includes renewals history and keeps the Mainnet PiRC2 hook parked', () => {
+      expect(w.list.status).toBe(200);
+      expect(w.list.renewalsLen).toBe(1);
+      expect(w.list.mainnetHook).toEqual({ adapter: 'live_pirc2', featureFlag: 'PI_MAINNET_PIRC2_ENABLED', enabled: false });
+    });
+
+    it('pause / resume / cancel lifecycle behaves like the Express API', () => {
+      expect(w.pause).toBe('paused');
+      expect(w.pausedRenew).toEqual({ status: 409, code: 'SUBSCRIPTION_NOT_ACTIVE' });
+      expect(w.resume).toBe('active');
+      expect(w.cancel).toBe('cancelled');
+      expect(w.resumeCancelled).toEqual({ status: 409, code: 'SUBSCRIPTION_CANCELLED' });
+      expect(w.missing).toBe(404);
+    });
+
+    it('POST /v1/dashboard/subscriptions/run-due renews only active due subscriptions', () => {
+      expect(w.runDue.status).toBe(200);
+      expect(w.runDue.processed).toBe(1);
+      expect(w.runDue.results).toEqual([{ id: w.runDue.expected, status: 'succeeded' }]);
+    });
+
+    it('writes alert_events for sandbox payment, refund, POS sale, renewal, and alert test, visible in GET /v1/dashboard/alerts/feed', () => {
+      expect(w.sandbox).toBe(201);
+      expect(w.refund).toBe(201);
+      expect(w.posCreate.status).toBe(201);
+      expect(w.posSim).toBe(200);
+      expect(w.alertTest.status).toBe(200);
+      expect(w.alertTest.sent).toBe(true);
+      expect(w.feed.status).toBe(200);
+      const types = w.feed.events.map((e: string) => e.split(':')[0]);
+      expect(types).toEqual(expect.arrayContaining(['alert.test', 'charge.completed', 'refund.recorded', 'subscription.renewed']));
+      expect(w.feed.events).toEqual(expect.arrayContaining([
+        'charge.completed:Payment received (sandbox)',
+        'charge.completed:POS Sale Completed (Test)',
+        'refund.recorded:Refund recorded',
+      ]));
+    });
+
+    it('blocks private Discord alert targets (SSRF) while still recording the channel event', () => {
+      expect(w.ssrfChannelEvents.length).toBeGreaterThan(0);
+      for (const e of w.ssrfChannelEvents) {
+        expect(e.delivery_status).toBe('failed');
+        expect(e.last_error).toMatch(/SSRF blocked/);
+      }
+    });
+
+    it('serves public checkout quote with charge + clientToken, POS page data, and fails closed without PI_API_KEY', () => {
+      expect(w.checkoutQuote).toEqual({ status: 201, hasCharge: true, hasToken: true });
+      expect(w.checkoutApprove).toEqual({ badToken: 403, goodTokenNoPiKey: 503, goodCode: 'PI_API_UNCONFIGURED' });
+      expect(w.publicPos.status).toBe(200);
+      expect(w.publicPos.body.pos.clientToken).toMatch(new RegExp('^ctok_'));
+      expect(w.invoiceQuoteMissing).toBe(404);
+      expect(w.sdkNoKey).toBe(401);
+    });
+  });
 });
