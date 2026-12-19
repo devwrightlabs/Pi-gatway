@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../errors';
-import { requireMerchantAuth } from '../middleware/auth';
+import { requireMerchantAuth, requirePublicOrSecretAuth } from '../middleware/auth';
 import { merchantRateLimit } from '../middleware/rate-limit';
 import {
   createCharge,
@@ -9,6 +9,7 @@ import {
   completeCharge,
   failCharge,
   getCharge,
+  listCharges,
   refundCharge,
   listRefunds,
 } from '../../payment/service';
@@ -28,12 +29,15 @@ const approveSchema = z.object({
 const completeSchema = z.object({
   piPaymentId: z.string().min(1).max(256),
   txid: z.string().min(1).max(256),
-  paidPiAmount: z.number().positive(),
+  paidPiAmount: z.number().positive().optional(),
+  paidPi: z.number().positive().optional(),
+}).refine((d) => d.paidPiAmount !== undefined || d.paidPi !== undefined, {
+  message: 'paidPiAmount (or paidPi) is required',
 });
 
 router.post(
   '/v1/charges',
-  requireMerchantAuth,
+  requirePublicOrSecretAuth,
   merchantRateLimit,
   asyncHandler(async (req, res) => {
     const body = createChargeSchema.parse(req.body);
@@ -95,7 +99,7 @@ router.post(
       merchantId: req.merchantId!,
       piPaymentId: body.piPaymentId,
       txid: body.txid,
-      paidPiAmount: body.paidPiAmount,
+      paidPiAmount: (body.paidPiAmount ?? body.paidPi)!,
     });
     res.json(serializeCharge(charge));
   }),
@@ -113,6 +117,15 @@ router.post(
       body.reason ?? 'Cancelled by merchant',
     );
     res.json(serializeCharge(charge));
+  }),
+);
+
+router.get(
+  '/v1/charges',
+  requireMerchantAuth,
+  asyncHandler(async (req, res) => {
+    const charges = listCharges(req.merchantId!);
+    res.json({ charges });
   }),
 );
 

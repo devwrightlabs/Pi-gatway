@@ -1,8 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, nowMs } from '../db';
-import { getConfig } from '../config';
 import { consumeQuote } from '../pegging/quotes';
-import { isWithinTolerance } from '../pegging/compute';
 import { getPiClient } from './pi-client';
 import {
   Charge,
@@ -13,6 +11,8 @@ import {
   Refund,
   RefundStatus,
   RefundAmountError,
+  UnderpaymentError,
+  PaymentVerificationError,
 } from './types';
 import { audit } from '../audit';
 import { logger } from '../logger';
@@ -117,20 +117,36 @@ export interface ApproveChargeInput {
 
 export async function approveCharge(input: ApproveChargeInput): Promise<Charge> {
   const db = getDb();
+  const existing = requireCharge(db, input.chargeId, input.merchantId);
 
-  const approveTxn = db.transaction(async () => {
+  // Idempotent: if already approved with the same payment ID, succeed
+  if (existing.status === 'approved' && existing.pi_payment_id === input.piPaymentId) {
+    return rowToCharge(existing);
+  }
+  if (existing.status !== 'pending') {
+    throw new ChargeStateError(input.chargeId, existing.status, 'pending');
+  }
+
+  // Verify payment with Pi Network API and enforce strict amount check (fail closed)
+  const piClient = getPiClient();
+  const piRecord = await piClient.getPayment(input.piPaymentId);
+  if (!piRecord || typeof piRecord.amount !== 'number' || !Number.isFinite(piRecord.amount)) {
+    throw new PaymentVerificationError(`Pi payment ${input.piPaymentId} could not be verified`);
+  }
+  if (piRecord.amount < existing.pi_amount_quoted * 0.9999) {
+    throw new UnderpaymentError(existing.pi_amount_quoted, piRecord.amount);
+  }
+
+  await piClient.approvePayment(input.piPaymentId);
+
+  const approveTxn = db.transaction((): DbCharge => {
     const row = requireCharge(db, input.chargeId, input.merchantId);
-
-    // Idempotent: if already approved with the same payment ID, succeed
     if (row.status === 'approved' && row.pi_payment_id === input.piPaymentId) {
       return row;
     }
     if (row.status !== 'pending') {
       throw new ChargeStateError(input.chargeId, row.status, 'pending');
     }
-
-    // Validate quote is still fresh — already consumed, but check it wasn't somehow expired
-    // (The quote TTL is independent; quote was consumed at createCharge time)
 
     db.prepare(
       `UPDATE charges SET status='approved', pi_payment_id=?, approved_at=?
@@ -142,7 +158,7 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
       entityType: 'charge',
       entityId: input.chargeId,
       action: 'approved',
-      details: { piPaymentId: input.piPaymentId },
+      details: { piPaymentId: input.piPaymentId, verifiedPiAmount: piRecord.amount },
     });
 
     return db
@@ -150,11 +166,7 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
       .get(input.chargeId) as DbCharge;
   });
 
-  // Approve with Pi Network API
-  const piClient = getPiClient();
-  await piClient.approvePayment(input.piPaymentId);
-
-  const updatedRow = await approveTxn();
+  const updatedRow = approveTxn();
   const charge = rowToCharge(updatedRow);
   logger.info({ chargeId: charge.id, piPaymentId: input.piPaymentId }, 'charge approved');
   return charge;
@@ -172,61 +184,60 @@ export interface CompleteChargeInput {
 
 export async function completeCharge(input: CompleteChargeInput): Promise<Charge> {
   const db = getDb();
-  const cfg = getConfig();
+  const preRow = requireCharge(db, input.chargeId, input.merchantId);
+
+  // Idempotent: already completed → return as-is
+  if (preRow.status === 'completed') {
+    return rowToCharge(preRow);
+  }
+
+  // Strict underpayment check FIRST (at most 0.01% floating-point tolerance)
+  if (input.paidPiAmount < preRow.pi_amount_quoted * 0.9999) {
+    throw new UnderpaymentError(preRow.pi_amount_quoted, input.paidPiAmount);
+  }
+
+  if (preRow.status !== 'approved') {
+    throw new ChargeStateError(input.chargeId, preRow.status, 'approved');
+  }
+
+  if (preRow.pi_payment_id !== input.piPaymentId) {
+    throw new ChargeStateError(
+      input.chargeId,
+      'pi_payment_id_mismatch',
+      `Expected ${preRow.pi_payment_id}, got ${input.piPaymentId}`,
+    );
+  }
+
+  // Verify with Pi Network API (fail closed) and cross-check verified on-chain amount
+  const piClient = getPiClient();
+  const piRecord = await piClient.completePayment(input.piPaymentId, input.txid);
+  const verifiedAmount = typeof piRecord?.amount === 'number' && Number.isFinite(piRecord.amount)
+    ? piRecord.amount
+    : input.paidPiAmount;
+
+  if (verifiedAmount < preRow.pi_amount_quoted * 0.9999) {
+    throw new UnderpaymentError(preRow.pi_amount_quoted, verifiedAmount);
+  }
+
+  const effectivePaidPi = Math.min(input.paidPiAmount, verifiedAmount);
 
   const completeTxn = db.transaction((): DbCharge => {
     const row = requireCharge(db, input.chargeId, input.merchantId);
-
-    // Idempotent: already completed → return as-is
-    if (row.status === 'completed') {
-      return row;
-    }
-
+    if (row.status === 'completed') return row;
     if (row.status !== 'approved') {
       throw new ChargeStateError(input.chargeId, row.status, 'approved');
     }
 
-    // Verify piPaymentId matches
-    if (row.pi_payment_id !== input.piPaymentId) {
-      throw new ChargeStateError(
-        input.chargeId,
-        'pi_payment_id_mismatch',
-        `Expected ${row.pi_payment_id}, got ${input.piPaymentId}`,
-      );
-    }
-
     const now = nowMs();
-
-    // Amount tolerance check
-    if (!isWithinTolerance(row.pi_amount_quoted, input.paidPiAmount, cfg.PAYMENT_AMOUNT_TOLERANCE)) {
-      db.prepare(
-        `UPDATE charges SET status='rejected', failure_reason=?, pi_amount_paid=?, failed_at=?
-         WHERE id=?`,
-      ).run(
-        `Paid amount ${input.paidPiAmount} Pi is outside tolerance of quoted ${row.pi_amount_quoted} Pi`,
-        input.paidPiAmount,
-        now,
-        input.chargeId,
-      );
-      audit(db, {
-        merchantId: input.merchantId,
-        entityType: 'charge',
-        entityId: input.chargeId,
-        action: 'rejected',
-        details: { quotedPi: row.pi_amount_quoted, paidPi: input.paidPiAmount, tolerance: cfg.PAYMENT_AMOUNT_TOLERANCE },
-      });
-      return db.prepare(`SELECT * FROM charges WHERE id=?`).get(input.chargeId) as DbCharge;
-    }
 
     // Atomic complete
     const info = db.prepare(
       `UPDATE charges
          SET status='completed', pi_amount_paid=?, completed_at=?, entitlement_granted=1
        WHERE id=? AND merchant_id=? AND status='approved'`,
-    ).run(input.paidPiAmount, now, input.chargeId, input.merchantId);
+    ).run(effectivePaidPi, now, input.chargeId, input.merchantId);
 
     if (info.changes !== 1) {
-      // Race condition — re-read and return current state
       return db.prepare(`SELECT * FROM charges WHERE id=?`).get(input.chargeId) as DbCharge;
     }
 
@@ -235,15 +246,11 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
       entityType: 'charge',
       entityId: input.chargeId,
       action: 'completed',
-      details: { txid: input.txid, paidPi: input.paidPiAmount },
+      details: { txid: input.txid, paidPi: effectivePaidPi },
     });
 
     return db.prepare(`SELECT * FROM charges WHERE id=?`).get(input.chargeId) as DbCharge;
   });
-
-  // Call Pi Network API to complete
-  const piClient = getPiClient();
-  await piClient.completePayment(input.piPaymentId, input.txid);
 
   const finalRow = completeTxn();
   const charge = rowToCharge(finalRow);
@@ -381,7 +388,7 @@ export function getRefundedUsdAmount(chargeId: string): number {
   const row = db
     .prepare(
       `SELECT COALESCE(SUM(usd_amount), 0) AS total
-       FROM refunds WHERE charge_id=? AND status='completed'`,
+       FROM refunds WHERE charge_id=? AND status IN ('recorded', 'completed')`,
     )
     .get(chargeId) as { total: number } | undefined;
   return +(row?.total ?? 0).toFixed(2);
@@ -414,7 +421,7 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
     const sumRow = db
       .prepare(
         `SELECT COALESCE(SUM(usd_amount), 0) AS total
-         FROM refunds WHERE charge_id=? AND status='completed'`,
+         FROM refunds WHERE charge_id=? AND status IN ('recorded', 'completed')`,
       )
       .get(input.chargeId) as { total: number } | undefined;
 
@@ -447,18 +454,26 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
 
     db.prepare(
       `INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, reason, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, 'recorded', ?)`,
     ).run(refundId, input.chargeId, input.merchantId, refundUsd, refundPi, reason, now);
 
     const newTotalRefunded = +(alreadyRefundedUsd + refundUsd).toFixed(2);
     const newStatus: ChargeStatus =
       newTotalRefunded >= row.usd_amount - 0.001 ? 'refunded' : 'partially_refunded';
 
-    db.prepare(`UPDATE charges SET status=? WHERE id=? AND merchant_id=?`).run(
-      newStatus,
-      input.chargeId,
-      input.merchantId,
-    );
+    if (newStatus === 'refunded') {
+      db.prepare(`UPDATE charges SET status=?, entitlement_granted=0 WHERE id=? AND merchant_id=?`).run(
+        newStatus,
+        input.chargeId,
+        input.merchantId,
+      );
+    } else {
+      db.prepare(`UPDATE charges SET status=? WHERE id=? AND merchant_id=?`).run(
+        newStatus,
+        input.chargeId,
+        input.merchantId,
+      );
+    }
 
     audit(db, {
       merchantId: input.merchantId,
@@ -485,7 +500,7 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
       usdAmount: refundUsd,
       piAmount: refundPi,
       reason,
-      status: 'completed',
+      status: 'recorded',
       createdAt: now,
     };
 

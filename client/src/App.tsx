@@ -351,10 +351,10 @@ function PriceWidget() {
   }, []);
 
   const calcQuote = () => {
-    if (!price) return;
+    if (!price || !price.piUsdRate) return;
     const usd = parseFloat(quoteUsd);
     if (isNaN(usd) || usd <= 0) return;
-    const pi = (usd / price.piUsdRate).toFixed(6);
+    const pi = ((usd / price.piUsdRate) * 1.02).toFixed(6);
     setQuotePi(pi);
   };
 
@@ -369,12 +369,20 @@ function PriceWidget() {
       <div className="flex items-start justify-between mb-4">
         <div>
           <h3 className="font-semibold text-gray-900">Live Pi/USD Price</h3>
-          <p className="text-xs text-gray-400">Source: {price?.source} · Updated {price ? fmtDate(price.fetchedAt) : '-'}</p>
+          <p className="text-xs text-gray-400">
+            Source: {price?.source ?? 'unavailable'} · Updated {price?.fetchedAt ? fmtDate(price.fetchedAt) : '-'}
+          </p>
         </div>
-        <Tag color="green">Live</Tag>
+        {price?.isLive ? (
+          <Tag color="green">Live</Tag>
+        ) : price?.piUsdRate ? (
+          <Tag color="gold">Cached</Tag>
+        ) : (
+          <Tag color="red">Unavailable</Tag>
+        )}
       </div>
 
-      {price && (
+      {price && price.piUsdRate && price.examples ? (
         <div className="grid grid-cols-2 gap-4 mb-5">
           <div className="bg-violet-50 rounded-xl p-3 text-center">
             <div className="text-2xl font-bold text-violet-700">${price.piUsdRate.toFixed(4)}</div>
@@ -382,9 +390,11 @@ function PriceWidget() {
           </div>
           <div className="bg-violet-50 rounded-xl p-3 text-center">
             <div className="text-2xl font-bold text-violet-700">{price.examples['10 USD in Pi'].toFixed(4)} π</div>
-            <div className="text-xs text-violet-500 mt-0.5">per $10 USD</div>
+            <div className="text-xs text-violet-500 mt-0.5">per $10 USD (+2% buffer)</div>
           </div>
         </div>
+      ) : (
+        <p className="text-xs text-red-600 mb-4">Live Pi/USD price feeds are currently unavailable. Quotes are paused to prevent mispricing.</p>
       )}
 
       {/* Quote calculator */}
@@ -413,7 +423,7 @@ function PriceWidget() {
         {quotePi && (
           <div className="mt-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center">
             <span className="text-emerald-700 font-bold">{quotePi} π Pi</span>
-            <span className="text-emerald-500 text-xs ml-2">(+4% buffer applied)</span>
+            <span className="text-emerald-500 text-xs ml-2">(+2% buffer applied)</span>
           </div>
         )}
       </div>
@@ -737,7 +747,7 @@ function ChargesRefundsPanel() {
         ...(parsedAmount !== undefined ? { usdAmount: parsedAmount } : {}),
         ...(refundReason.trim() ? { reason: refundReason.trim() } : {}),
       });
-      setMessage(`Refund ${res.refund.id} completed ($${res.refund.usdAmount.toFixed(2)} / ${res.refund.piAmount} Pi).`);
+      setMessage(`Refund ${res.refund.id} recorded (${res.refund.usdAmount.toFixed(2)} / ${res.refund.piAmount} Pi). Manual Pi payout is required to return Pi on-chain.`);
       setActiveChargeId(null);
       setRefundAmount('');
       setRefundReason('');
@@ -840,7 +850,7 @@ function ChargesRefundsPanel() {
           {refunds.map((r) => (
             <li key={r.id}>
               <code>{r.id.slice(0, 8)}...</code> — Charge <code>{r.chargeId.slice(0, 8)}...</code> —{' '}
-              <strong>${r.usdAmount.toFixed(2)}</strong> ({r.piAmount} Pi) [{r.status}]
+              <strong>${r.usdAmount.toFixed(2)}</strong> ({r.piAmount} Pi) [{r.status === 'recorded' ? 'Recorded — manual Pi payout required' : r.status}]
               {r.reason ? ` — ${r.reason}` : ''} ({fmtDate(r.createdAt)})
             </li>
           ))}

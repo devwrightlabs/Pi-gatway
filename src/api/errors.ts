@@ -7,6 +7,9 @@ import {
   ChargeStateError,
   DuplicateChargeError,
   RefundAmountError,
+  UnderpaymentError,
+  PiApiUnconfiguredError,
+  PaymentVerificationError,
 } from '../payment/types';
 import { AuthError } from '../auth/types';
 import {
@@ -60,6 +63,25 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   }
   if (err instanceof InvalidApiKeyError || err instanceof AuthError) {
     res.status(401).json(errorEnvelope('UNAUTHORIZED', err.message));
+    return;
+  }
+  if (err instanceof UnderpaymentError) {
+    res.status(422).json({
+      error: {
+        code: 'UNDERPAYMENT',
+        message: err.message,
+        quotedPi: err.quotedPi,
+        paidPi: err.paidPi,
+      },
+    });
+    return;
+  }
+  if (err instanceof PiApiUnconfiguredError) {
+    res.status(503).json(errorEnvelope('PI_API_UNCONFIGURED', err.message));
+    return;
+  }
+  if (err instanceof PaymentVerificationError) {
+    res.status(422).json(errorEnvelope('PAYMENT_VERIFICATION_FAILED', err.message));
     return;
   }
   if (err instanceof RefundAmountError) {

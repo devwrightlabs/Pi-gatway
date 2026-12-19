@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../errors';
-import { requireMerchantAuth } from '../middleware/auth';
+import { requirePublicOrSecretAuth } from '../middleware/auth';
 import { listProducts } from '../../merchants/service';
 import { getPriceService } from '../../price/service';
 import { computePiAmount } from '../../pegging/compute';
@@ -11,7 +11,7 @@ const router = Router();
 
 router.get(
   '/v1/catalog',
-  requireMerchantAuth,
+  requirePublicOrSecretAuth,
   asyncHandler(async (req, res) => {
     const merchantId = req.merchantId!;
     const merchant = getMerchant(merchantId);

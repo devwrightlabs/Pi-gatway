@@ -80,10 +80,12 @@ export async function getMe(): Promise<MeResult> {
 // ── Dashboard: Price ──────────────────────────────────────────────────────────
 
 export interface PriceResult {
-  piUsdRate: number;
+  priceUsd?: number | null;
+  piUsdRate: number | null;
+  isLive?: boolean;
   source: string;
-  fetchedAt: number;
-  examples: { '10 USD in Pi': number; '1 Pi in USD': number };
+  fetchedAt: number | null;
+  examples: { '10 USD in Pi': number; '1 Pi in USD': number } | null;
 }
 
 export async function getPrice(): Promise<PriceResult> {

@@ -47,8 +47,14 @@ const TERMS_HTML = `
 </section>
 
 <section>
-  <h2>3. Pi Payment Processing &amp; Price Quotes</h2>
-  <p>Price quotes convert USD amounts into Pi using external market feeds plus a configured volatility buffer and expire after the stated TTL (default 90 seconds). Charges are settled directly on the Pi Network according to Pi Network verification rules. DevWright Labs does not take custody of customer Pi funds and is not a bank, money transmitter, or escrow agent. If the price feed is unavailable, Pi Gateway returns HTTP 503 rather than guessing a rate.</p>
+  <h2>3. Pi Payment Processing, Pricing, Fees &amp; Volatility Buffer</h2>
+  <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, Pi Gateway fails closed and returns HTTP 503 rather than guessing a rate.</p>
+  <ul>
+    <li><strong>Platform Usage Fee:</strong> 1% per completed charge.</li>
+    <li><strong>Pro Plan Subscription:</strong> $9.99/month (payable in Pi at the live quote rate).</li>
+    <li><strong>Quote Volatility Buffer:</strong> 2% buffer applied to live Pi/USD exchange quotes.</li>
+  </ul>
+  <p>Charges are settled directly on the Pi Network according to Pi Network verification rules. DevWright Labs does not take custody of customer Pi funds and is not a bank, money transmitter, or escrow agent.</p>
 </section>
 
 <section>

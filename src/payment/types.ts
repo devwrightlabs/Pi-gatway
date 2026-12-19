@@ -30,7 +30,6 @@ export interface Charge {
 }
 
 // Pi Network payment SDK interface — wraps the Pi Network server-side API.
-// Swap PiTestnetClient for a real implementation in production.
 export interface PiPaymentClient {
   approvePayment(paymentId: string): Promise<PiPaymentRecord>;
   completePayment(paymentId: string, txid: string): Promise<PiPaymentRecord>;
@@ -78,7 +77,31 @@ export class DuplicateChargeError extends Error {
   }
 }
 
-export type RefundStatus = 'pending' | 'completed' | 'failed';
+export class UnderpaymentError extends Error {
+  constructor(
+    public readonly quotedPi: number,
+    public readonly paidPi: number,
+  ) {
+    super(`Underpayment rejected: paid ${paidPi} Pi is less than quoted ${quotedPi} Pi`);
+    this.name = 'UnderpaymentError';
+  }
+}
+
+export class PiApiUnconfiguredError extends Error {
+  constructor(message = 'Pi Network API key (PI_API_KEY) is not configured; cannot verify Pi payment') {
+    super(message);
+    this.name = 'PiApiUnconfiguredError';
+  }
+}
+
+export class PaymentVerificationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PaymentVerificationError';
+  }
+}
+
+export type RefundStatus = 'recorded' | 'pending' | 'completed' | 'failed';
 
 export interface Refund {
   id: string;

@@ -340,19 +340,29 @@ router.get(
   '/v1/dashboard/price',
   asyncHandler(async (_req, res) => {
     const svc = getPriceService();
-    const price = await svc.getPrice();
-    res.json({
-      piUsdRate: price.piUsdRate,
-      source: price.source,
-      fetchedAt: price.fetchedAt,
-      // How much Pi per USD
-      usdToPi: (usd: number) => usd / price.piUsdRate,
-      // Sample quotes
-      examples: {
-        '10 USD in Pi': +(10 / price.piUsdRate).toFixed(6),
-        '1 Pi in USD': +price.piUsdRate.toFixed(4),
-      },
-    });
+    try {
+      const price = await svc.getPrice();
+      res.json({
+        priceUsd: price.piUsdRate,
+        piUsdRate: price.piUsdRate,
+        isLive: true,
+        source: price.source,
+        fetchedAt: price.fetchedAt,
+        examples: {
+          '10 USD in Pi': +((10 / price.piUsdRate) * 1.02).toFixed(6),
+          '1 Pi in USD': +price.piUsdRate.toFixed(4),
+        },
+      });
+    } catch {
+      res.json({
+        priceUsd: null,
+        piUsdRate: null,
+        isLive: false,
+        source: 'unavailable',
+        fetchedAt: null,
+        examples: null,
+      });
+    }
   }),
 );
 

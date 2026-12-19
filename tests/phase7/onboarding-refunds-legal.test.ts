@@ -2,7 +2,9 @@ import request from 'supertest';
 import { createApp } from '../../src/api/app';
 import { setupTestDb, teardownTestDb } from '../helpers/setup';
 import { createMockPiClient, createMockPriceProvider, makePiPayment } from '../helpers/factories';
-import type { MockPiClient } from '../../src/payment/pi-client';
+import { PiNetworkClient, setPiClient, type MockPiClient } from '../../src/payment/pi-client';
+import { PriceService, setPriceService } from '../../src/price/service';
+import { PriceUnavailableError } from '../../src/price/types';
 import { resetConfig } from '../../src/config';
 import { updateMerchant } from '../../src/merchants/service';
 import type { Db } from '../../src/db';
@@ -195,8 +197,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(refundRes.status).toBe(201);
       expect(refundRes.body.refund.usdAmount).toBe(25);
       expect(refundRes.body.refund.reason).toBe('Customer changed mind');
-      expect(refundRes.body.refund.status).toBe('completed');
+      expect(refundRes.body.refund.status).toBe('recorded');
       expect(refundRes.body.charge.status).toBe('refunded');
+      expect(refundRes.body.charge.entitlementGranted).toBe(false);
 
       // List refunds
       const listAll = await request(app)
@@ -297,6 +300,7 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       const found = dashCharges.body.charges.find((c: { id: string }) => c.id === charge.id);
       expect(found.refundedUsdAmount).toBe(20);
       expect(found.status).toBe('refunded');
+      expect(found.entitlementGranted).toBe(false);
     });
   });
 
@@ -310,6 +314,9 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(res.text).toContain('Terms of Service');
       expect(res.text).toContain('DevWright Labs');
       expect(res.text).toContain('Refunds');
+      expect(res.text).toContain('1%');
+      expect(res.text).toContain('$9.99');
+      expect(res.text).toContain('2%');
     });
 
     it('serves /privacy with HTTP 200 and substantive content without auth', async () => {
@@ -319,6 +326,135 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(res.text).toContain('Privacy Policy');
       expect(res.text).toContain('DevWright Labs');
       expect(res.text).toContain('scrypt');
+    });
+  });
+
+  // ── 5. P0 Money-Safety & Money-Loss Guards ───────────────────────────────
+
+  describe('P0 Money-Safety: pk_* restrictions, fake payment rejection, underpayment block & fail-closed pricing', () => {
+    it('blocks publishable keys (pk_test_*) with 403 SECRET_KEY_REQUIRED on private/mutating routes while allowing client-safe routes', async () => {
+      const signup = await request(app)
+        .post('/v1/auth/signup')
+        .send({ businessName: 'PK Guard Store', email: 'pk-guard@example.com', password: 'strong-password-123' })
+        .expect(201);
+
+      const pk = signup.body.keys.publicKey as string;
+      const sk = signup.body.keys.secretKey as string;
+
+      // Client-safe routes allow pk_*
+      await request(app).get('/v1/catalog').set('Authorization', `Bearer ${pk}`).expect(200);
+      const q = await request(app)
+        .post('/v1/quotes')
+        .set('Authorization', `Bearer ${pk}`)
+        .send({ usdAmount: 10 })
+        .expect(201);
+      const c = await request(app)
+        .post('/v1/charges')
+        .set('Authorization', `Bearer ${pk}`)
+        .set('Idempotency-Key', 'pk-checkout-1')
+        .send({ quoteId: q.body.quoteId })
+        .expect(201);
+      const chargeId = c.body.id as string;
+
+      // Private / mutating routes MUST return 403 SECRET_KEY_REQUIRED for pk_*
+      for (const reqPromise of [
+        request(app).get('/v1/charges').set('Authorization', `Bearer ${pk}`),
+        request(app).get(`/v1/charges/${chargeId}`).set('Authorization', `Bearer ${pk}`),
+        request(app).get('/v1/refunds').set('Authorization', `Bearer ${pk}`),
+        request(app).get(`/v1/charges/${chargeId}/refunds`).set('Authorization', `Bearer ${pk}`),
+        request(app).post(`/v1/charges/${chargeId}/approve`).set('Authorization', `Bearer ${pk}`).send({ piPaymentId: 'fake-1' }),
+        request(app).post(`/v1/charges/${chargeId}/complete`).set('Authorization', `Bearer ${pk}`).send({ piPaymentId: 'fake-1', txid: 'tx-1', paidPiAmount: 100 }),
+        request(app).post(`/v1/charges/${chargeId}/fail`).set('Authorization', `Bearer ${pk}`).send({ reason: 'test' }),
+        request(app).post(`/v1/charges/${chargeId}/refund`).set('Authorization', `Bearer ${pk}`).send({ usdAmount: 5 }),
+      ]) {
+        const res = await reqPromise;
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('SECRET_KEY_REQUIRED');
+      }
+
+      // Secret key can read charge
+      await request(app).get(`/v1/charges/${chargeId}`).set('Authorization', `Bearer ${sk}`).expect(200);
+    });
+
+    it('rejects fake payment IDs on approve (422/503) and blocks underpayments on complete (422 UNDERPAYMENT)', async () => {
+      const signup = await request(app)
+        .post('/v1/auth/signup')
+        .send({ businessName: 'Verify Store', email: 'verify@example.com', password: 'strong-password-123' })
+        .expect(201);
+      const sk = signup.body.keys.secretKey as string;
+
+      const q = await request(app)
+        .post('/v1/quotes')
+        .set('Authorization', `Bearer ${sk}`)
+        .send({ usdAmount: 20 })
+        .expect(201);
+      const c = await request(app)
+        .post('/v1/charges')
+        .set('Authorization', `Bearer ${sk}`)
+        .set('Idempotency-Key', 'verify-idem-1')
+        .send({ quoteId: q.body.quoteId })
+        .expect(201);
+      const chargeId = c.body.id as string;
+
+      // 1. Fake payment ID with MockPiClient -> 422 PAYMENT_VERIFICATION_FAILED
+      const fakeApprove = await request(app)
+        .post(`/v1/charges/${chargeId}/approve`)
+        .set('Authorization', `Bearer ${sk}`)
+        .send({ piPaymentId: 'qa-dqt4-fake-payment-1' });
+      expect(fakeApprove.status).toBe(422);
+      expect(fakeApprove.body.error.code).toBe('PAYMENT_VERIFICATION_FAILED');
+
+      // 2. Real PiNetworkClient with missing PI_API_KEY -> 503 PI_API_UNCONFIGURED
+      process.env['PI_API_KEY'] = '';
+      resetConfig();
+      setPiClient(new PiNetworkClient());
+      const unconfApprove = await request(app)
+        .post(`/v1/charges/${chargeId}/approve`)
+        .set('Authorization', `Bearer ${sk}`)
+        .send({ piPaymentId: 'qa-dqt4-fake-payment-1' });
+      expect(unconfApprove.status).toBe(503);
+      expect(unconfApprove.body.error.code).toBe('PI_API_UNCONFIGURED');
+
+      // 3. Underpayment on complete -> 422 UNDERPAYMENT, charge stays pending, entitlementGranted: false
+      const underpay = await request(app)
+        .post(`/v1/charges/${chargeId}/complete`)
+        .set('Authorization', `Bearer ${sk}`)
+        .send({ piPaymentId: 'qa-dqt4-fake-payment-1', txid: 'qa-dqt4-fake-txid-1', paidPi: 0.001 });
+      expect(underpay.status).toBe(422);
+      expect(underpay.body.error.code).toBe('UNDERPAYMENT');
+      expect(underpay.body.error.paidPi).toBe(0.001);
+
+      const checkCharge = await request(app)
+        .get(`/v1/charges/${chargeId}`)
+        .set('Authorization', `Bearer ${sk}`)
+        .expect(200);
+      expect(checkCharge.body.status).toBe('pending');
+      expect(checkCharge.body.entitlementGranted).toBe(false);
+    });
+
+    it('fails closed on /v1/dashboard/price and /v1/quotes when live price feeds fail', async () => {
+      const failingProvider = {
+        name: 'failing',
+        async fetchPrice() {
+          throw new PriceUnavailableError('All feeds down');
+        },
+      };
+      setPriceService(new PriceService(failingProvider));
+
+      const priceRes = await request(app).get('/v1/dashboard/price').expect(200);
+      expect(priceRes.body.isLive).toBe(false);
+      expect(priceRes.body.source).toBe('unavailable');
+      expect(priceRes.body.priceUsd).toBeNull();
+
+      const signup = await request(app)
+        .post('/v1/auth/signup')
+        .send({ businessName: 'FailClosed Store', email: 'fc@example.com', password: 'strong-password-123' })
+        .expect(201);
+      const quoteRes = await request(app)
+        .post('/v1/quotes')
+        .set('Authorization', `Bearer ${signup.body.keys.secretKey}`)
+        .send({ usdAmount: 10 });
+      expect(quoteRes.status).toBe(503);
     });
   });
 });

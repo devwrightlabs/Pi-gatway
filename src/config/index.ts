@@ -17,10 +17,10 @@ const schema = z.object({
   PI_PRICE_CIRCUIT_BREAKER_THRESHOLD: z.string().default('5').transform(Number),
   PI_PRICE_CIRCUIT_BREAKER_RESET_MS: z.string().default('60000').transform(Number),
 
-  DEFAULT_BUFFER: z.string().default('0.04').transform(Number),
+  DEFAULT_BUFFER: z.string().default('0.02').transform(Number),
   QUOTE_TTL_SECONDS: z.string().default('90').transform(Number),
 
-  PAYMENT_AMOUNT_TOLERANCE: z.string().default('0.01').transform(Number),
+  PAYMENT_AMOUNT_TOLERANCE: z.string().default('0.0001').transform(Number),
 
   PI_API_KEY: z.string().default(''),
   PI_API_BASE_URL: z.string().default('https://api.minepi.com'),

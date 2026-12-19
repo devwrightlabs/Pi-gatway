@@ -1,11 +1,16 @@
-import { PiPaymentClient, PiPaymentRecord, ChargeNotFoundError } from './types';
+import {
+  PiPaymentClient,
+  PiPaymentRecord,
+  ChargeNotFoundError,
+  PiApiUnconfiguredError,
+  PaymentVerificationError,
+} from './types';
 import { getConfig } from '../config';
 
 /**
  * Real Pi Network server-side API client.
  * Calls https://api.minepi.com/v2/payments/{id}/approve|complete
- *
- * Pi SDK docs: https://github.com/pi-apps/pi-platform-docs
+ * Fails closed whenever PI_API_KEY is not configured or Pi Network API rejects the payment.
  */
 export class PiNetworkClient implements PiPaymentClient {
   private get baseUrl(): string {
@@ -17,43 +22,51 @@ export class PiNetworkClient implements PiPaymentClient {
   }
 
   private async request(path: string, method: 'GET' | 'POST', body?: unknown): Promise<PiPaymentRecord> {
-    const cfg = getConfig();
+    const apiKey = this.apiKey?.trim();
+    if (!apiKey) {
+      throw new PiApiUnconfiguredError();
+    }
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
 
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers: {
-        Authorization: `Key ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timeout));
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Key ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw new PaymentVerificationError(
+        `Pi API ${method} ${path} network error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Pi API ${method} ${path} → HTTP ${res.status}: ${text}`);
-    }
-
-    // Testnet header validation
-    if (cfg.PI_TESTNET) {
-      // Pi Testnet returns the same API contract — just a flag awareness note
+      throw new PaymentVerificationError(`Pi API ${method} ${path} → HTTP ${res.status}: ${text}`);
     }
 
     return res.json() as Promise<PiPaymentRecord>;
   }
 
   async approvePayment(paymentId: string): Promise<PiPaymentRecord> {
-    return this.request(`/v2/payments/${paymentId}/approve`, 'POST');
+    return this.request(`/v2/payments/${encodeURIComponent(paymentId)}/approve`, 'POST');
   }
 
   async completePayment(paymentId: string, txid: string): Promise<PiPaymentRecord> {
-    return this.request(`/v2/payments/${paymentId}/complete`, 'POST', { txid });
+    return this.request(`/v2/payments/${encodeURIComponent(paymentId)}/complete`, 'POST', { txid });
   }
 
   async getPayment(paymentId: string): Promise<PiPaymentRecord> {
-    const record = await this.request(`/v2/payments/${paymentId}`, 'GET');
+    const record = await this.request(`/v2/payments/${encodeURIComponent(paymentId)}`, 'GET');
     if (!record) throw new ChargeNotFoundError(paymentId);
     return record;
   }
@@ -72,7 +85,7 @@ export class MockPiClient implements PiPaymentClient {
 
   async approvePayment(paymentId: string): Promise<PiPaymentRecord> {
     const p = this.payments.get(paymentId);
-    if (!p) throw new Error(`MockPiClient: payment ${paymentId} not found`);
+    if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     const updated = {
       ...p,
       status: { ...p.status, developer_approved: true },
@@ -83,7 +96,7 @@ export class MockPiClient implements PiPaymentClient {
 
   async completePayment(paymentId: string, txid: string): Promise<PiPaymentRecord> {
     const p = this.payments.get(paymentId);
-    if (!p) throw new Error(`MockPiClient: payment ${paymentId} not found`);
+    if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     const updated = {
       ...p,
       status: { ...p.status, developer_approved: true, developer_completed: true, transaction_verified: true },
@@ -95,7 +108,7 @@ export class MockPiClient implements PiPaymentClient {
 
   async getPayment(paymentId: string): Promise<PiPaymentRecord> {
     const p = this.payments.get(paymentId);
-    if (!p) throw new Error(`MockPiClient: payment ${paymentId} not found`);
+    if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     return p;
   }
 

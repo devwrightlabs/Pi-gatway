@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS refunds (
   usd_amount  REAL NOT NULL,
   pi_amount   REAL NOT NULL,
   reason      TEXT,
-  status      TEXT NOT NULL DEFAULT 'completed', -- pending | completed | failed
+  status      TEXT NOT NULL DEFAULT 'recorded', -- recorded | pending | completed | failed
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_refunds_charge ON refunds(charge_id);
