@@ -43,3 +43,78 @@ export function verifySignatureHeader(
   const sig = header.slice('sha256='.length);
   return verifySignature(payload, sig, secretKey);
 }
+
+/** Default replay protection window: ±5 minutes (300,000 ms). */
+export const DEFAULT_REPLAY_WINDOW_MS = 300_000;
+
+export interface ReplayVerifyResult {
+  valid: boolean;
+  signatureValid: boolean;
+  timestampValid: boolean;
+  skewMs: number | null;
+  reason?: string;
+}
+
+/**
+ * Verify both HMAC-SHA256 signature and timestamp freshness for replay protection.
+ */
+export function verifySignatureWithReplayProtection(
+  payload: string,
+  header: string,
+  secretKey: string,
+  timestampMs?: number | null,
+  maxSkewMs: number = DEFAULT_REPLAY_WINDOW_MS,
+  nowMsOverride?: number,
+): ReplayVerifyResult {
+  const signatureValid = verifySignatureHeader(payload, header, secretKey);
+  const now = nowMsOverride ?? Date.now();
+
+  let ts: number | null = typeof timestampMs === 'number' && isFinite(timestampMs) ? timestampMs : null;
+  if (ts === null) {
+    try {
+      const parsed = JSON.parse(payload) as { timestamp?: unknown };
+      if (typeof parsed?.timestamp === 'number' && isFinite(parsed.timestamp)) {
+        ts = parsed.timestamp;
+      }
+    } catch {
+      // Non-JSON payload without explicit timestamp
+    }
+  }
+
+  if (ts === null) {
+    return {
+      valid: false,
+      signatureValid,
+      timestampValid: false,
+      skewMs: null,
+      reason: 'Missing webhook timestamp for replay protection',
+    };
+  }
+
+  // Support seconds or milliseconds timestamps
+  const normalizedTs = ts < 1e12 ? ts * 1000 : ts;
+  const skewMs = Math.abs(now - normalizedTs);
+  const timestampValid = skewMs <= maxSkewMs;
+
+  if (!signatureValid) {
+    return {
+      valid: false,
+      signatureValid: false,
+      timestampValid,
+      skewMs,
+      reason: 'HMAC-SHA256 signature mismatch',
+    };
+  }
+
+  if (!timestampValid) {
+    return {
+      valid: false,
+      signatureValid: true,
+      timestampValid: false,
+      skewMs,
+      reason: `Timestamp outside replay window (±${Math.round(maxSkewMs / 1000)}s)`,
+    };
+  }
+
+  return { valid: true, signatureValid: true, timestampValid: true, skewMs };
+}

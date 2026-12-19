@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS charges (
   failure_reason      TEXT,
   metadata            TEXT,          -- JSON blob
   entitlement_granted INTEGER NOT NULL DEFAULT 0,
+  mode                TEXT NOT NULL DEFAULT 'live',
   created_at          INTEGER NOT NULL,
   approved_at         INTEGER,
   completed_at        INTEGER,
@@ -203,3 +204,43 @@ CREATE TABLE IF NOT EXISTS refunds (
 );
 CREATE INDEX IF NOT EXISTS idx_refunds_charge ON refunds(charge_id);
 CREATE INDEX IF NOT EXISTS idx_refunds_merchant ON refunds(merchant_id);
+
+-- ── Hosted Checkout Links (Feature 1 & 2) ────────────────────────────────────
+CREATE TABLE IF NOT EXISTS checkout_links (
+  id           TEXT PRIMARY KEY,
+  merchant_id  TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  slug         TEXT NOT NULL UNIQUE,
+  title        TEXT NOT NULL,
+  description  TEXT,
+  display_name TEXT NOT NULL,
+  brand_color  TEXT NOT NULL DEFAULT '#0F6B70',
+  product_id   TEXT REFERENCES products(id) ON DELETE SET NULL,
+  usd_amount   REAL NOT NULL,
+  mode         TEXT NOT NULL DEFAULT 'test',
+  active       INTEGER NOT NULL DEFAULT 1,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkout_links_merchant ON checkout_links(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_checkout_links_slug ON checkout_links(slug);
+
+-- ── Recurring Subscriptions & Invoices (Feature 3) ───────────────────────────
+CREATE TABLE IF NOT EXISTS invoices (
+  id               TEXT PRIMARY KEY,
+  merchant_id      TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  customer_handle  TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  description      TEXT,
+  usd_amount       REAL NOT NULL,
+  interval         TEXT NOT NULL DEFAULT 'monthly', -- one_time | weekly | monthly | yearly
+  due_date         INTEGER NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'open',    -- open | paid | overdue | cancelled
+  charge_id        TEXT REFERENCES charges(id) ON DELETE SET NULL,
+  reminder_sent_at INTEGER,
+  reminder_count   INTEGER NOT NULL DEFAULT 0,
+  mode             TEXT NOT NULL DEFAULT 'test',
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status);

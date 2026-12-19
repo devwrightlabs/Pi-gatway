@@ -1,5 +1,53 @@
 import { ComputeResult } from './types';
 
+/** Pi Network (Stellar-based) base unit: 1 Pi = 10,000,000 stroops (1e7). */
+export const STROOPS_PER_PI = 10_000_000;
+
+/** Convert Pi amount to exact integer stroops (BigInt). */
+export function piToStroops(pi: number): bigint {
+  if (!isFinite(pi)) throw new RangeError(`Invalid Pi amount: ${pi}`);
+  return BigInt(Math.round(pi * STROOPS_PER_PI));
+}
+
+/** Convert integer stroops (BigInt) back to Pi number with up to 7dp precision. */
+export function stroopsToPi(stroops: bigint): number {
+  const negative = stroops < 0n;
+  const abs = negative ? -stroops : stroops;
+  const whole = abs / BigInt(STROOPS_PER_PI);
+  const frac = abs % BigInt(STROOPS_PER_PI);
+  const num = Number(whole) + Number(frac) / STROOPS_PER_PI;
+  return negative ? -num : num;
+}
+
+/** Convert USD amount to exact integer cents. */
+export function usdToCents(usd: number): number {
+  if (!isFinite(usd)) throw new RangeError(`Invalid USD amount: ${usd}`);
+  return Math.round(usd * 100);
+}
+
+/** Convert integer cents back to USD number. */
+export function centsToUsd(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+/** Sum an array of Pi numbers using exact integer stroops. */
+export function sumPiExact(values: number[]): number {
+  let total = 0n;
+  for (const v of values) {
+    if (isFinite(v)) total += piToStroops(v);
+  }
+  return stroopsToPi(total);
+}
+
+/** Sum an array of USD numbers using exact integer cents. */
+export function sumUsdExact(values: number[]): number {
+  let total = 0;
+  for (const v of values) {
+    if (isFinite(v)) total += usdToCents(v);
+  }
+  return centsToUsd(total);
+}
+
 /**
  * Compute how many Pi coins cover usdAmount at the given rate plus buffer.
  *
@@ -45,16 +93,14 @@ function ceilTo6(n: number): number {
 
 /**
  * Check whether a paid amount is within the allowed tolerance of the quoted amount.
- * tolerance = 0.01 means ±1% drift is acceptable.
+ * Uses integer stroops comparison to avoid floating-point drift.
  */
 export function isWithinTolerance(
   quotedPi: number,
   paidPi: number,
   tolerance: number,
 ): boolean {
-  if (quotedPi <= 0) return false;
-  // Accept if paid >= quoted × (1 - tolerance) — we always require at least
-  // the tolerance-discounted amount, but permit slightly over.
+  if (quotedPi <= 0 || paidPi < 0) return false;
   const minAcceptable = quotedPi * (1 - tolerance);
-  return paidPi >= minAcceptable;
+  return piToStroops(paidPi) >= piToStroops(minAcceptable);
 }

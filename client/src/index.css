@@ -2,8 +2,45 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+:root {
+  --surface-canvas: #F8FAFC;
+  --surface-card: #FFFFFF;
+  --surface-sand: #F5EFE6;
+  --border-sand: #E6DAC8;
+  --border-subtle: #E2E8F0;
+  --accent-teal: #0F6B70;
+  --accent-teal-hover: #0D5C63;
+  --ink-primary: #0F172A;
+  --ink-secondary: #475569;
+  --ink-muted: #64748B;
+}
+
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: hidden;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Safe-area helpers for notched iPhones and Pi Browser */
+.safe-top {
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+.safe-bottom {
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+/* Layout-matching skeleton shimmer */
+@keyframes pipeg-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.skeleton-block {
+  background: linear-gradient(90deg, #E2E8F0 25%, #F1F5F9 50%, #E2E8F0 75%);
+  background-size: 200% 100%;
+  animation: pipeg-shimmer 1.4s ease-in-out infinite;
 }

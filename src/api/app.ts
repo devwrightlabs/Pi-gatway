@@ -10,6 +10,7 @@ import { adminRouter } from './routes/admin';
 import { dashboardRouter } from './routes/dashboard';
 import { seedRouter } from './routes/seed';
 import { legalRouter } from './routes/legal';
+import { featuresRouter } from './routes/features';
 import { errorHandler } from './errors';
 
 export const CONTENT_SECURITY_POLICY = [
@@ -51,6 +52,7 @@ export function createApp() {
   app.use(webhooksRouter);
   app.use(adminRouter);
   app.use(legalRouter);
+  app.use(featuresRouter);
 
   // Serve the React dashboard (client/dist) — skip in test env
   if (process.env['NODE_ENV'] !== 'test') {

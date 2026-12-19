@@ -39,6 +39,11 @@ function applySchema(db: Db): void {
     .filter((line) => !line.trim().toUpperCase().startsWith('PRAGMA'))
     .join('\n');
   db.exec(ddlOnly);
+  // Safe additive migration for existing DBs created before charges.mode existed
+  const cols = db.prepare("PRAGMA table_info(charges)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'mode')) {
+    db.exec("ALTER TABLE charges ADD COLUMN mode TEXT NOT NULL DEFAULT 'live'");
+  }
 }
 
 export function resetDb(): void {

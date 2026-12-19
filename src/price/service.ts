@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { PriceProvider, PriceResult, PriceUnavailableError, PriceStaleError } from './types';
 import { CircuitBreaker } from './circuit-breaker';
-import { CoinGeckoProvider } from './coingecko';
+import { MedianPriceProvider } from './median';
 import { getConfig } from '../config';
 import { getDb, nowMs } from '../db';
 import { logger } from '../logger';
@@ -114,7 +114,7 @@ export function getPriceService(): PriceService {
     const { MockPriceProvider } = require('./mock') as typeof import('./mock');
     provider = new MockPriceProvider();
   } else {
-    provider = new CoinGeckoProvider();
+    provider = new MedianPriceProvider();
   }
   _svc = new PriceService(provider);
   return _svc;
