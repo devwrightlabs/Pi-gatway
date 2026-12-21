@@ -9,6 +9,7 @@ import { LedgerTab } from './components/LedgerTab';
 import { DevTab } from './components/DevTab';
 import { ErrorState, LoadingSkeleton, SuccessToast } from './components/States';
 import { HomeIcon, LinkIcon, PiMarkIcon, ReceiptIcon, RepeatIcon, TerminalIcon } from './components/Icons';
+import { DocsPage, NotFoundPage, PricingCard, PricingPage, RefundPolicyPage, SandboxCheckoutPreviewPage, SiteFooter } from './components/SitePages';
 
 type TabKey = 'home' | 'pos' | 'checkout' | 'billing' | 'ledger' | 'dev';
 
@@ -24,28 +25,45 @@ declare global {
   }
 }
 
-function resolvePublicRoute(): { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string } | null {
-  const path = window.location.pathname;
-  if (path === '/pos' || path === '/pos/') return { type: 'pos_terminal', param: '' };
-  const posPayMatch = path.match(/^\/pay\/pos\/([^/]+)\/?$/);
+type PublicRoute =
+  | { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
+  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'home' | 'not_found'; param: string };
+
+// Known SPA routes only. Anything else renders the styled "Page not found" view
+// (the server also answers unknown paths with HTTP 404).
+function resolvePublicRoute(): PublicRoute {
+  const raw = window.location.pathname;
+  const path = raw.length > 1 ? raw.replace(/\/+$/, '') || '/' : raw;
+  // /login and /signup: Pi-only auth lives on the home sign-in screen.
+  if (path === '/' || path === '/login' || path === '/signup') return { type: 'home', param: '' };
+  if (path === '/pricing') return { type: 'pricing', param: '' };
+  if (path === '/docs') return { type: 'docs', param: '' };
+  if (path === '/checkout') return { type: 'checkout_preview', param: '' };
+  if (path === '/refund') return { type: 'refund', param: '' };
+  if (path === '/pos') return { type: 'pos_terminal', param: '' };
+  const posPayMatch = path.match(/^\/pay\/pos\/([^/]+)$/);
   if (posPayMatch) return { type: 'pos_pay', param: decodeURIComponent(posPayMatch[1]) };
-  const payMatch = path.match(/^\/pay\/([^/]+)\/?$/);
+  const payMatch = path.match(/^\/pay\/([^/]+)$/);
   if (payMatch) return { type: 'checkout', param: decodeURIComponent(payMatch[1]) };
-  const invMatch = path.match(/^\/invoice\/([^/]+)\/?$/);
+  const invMatch = path.match(/^\/invoice\/([^/]+)$/);
   if (invMatch) return { type: 'invoice', param: decodeURIComponent(invMatch[1]) };
-  const rcptMatch = path.match(/^\/receipt\/([^/]+)\/?$/);
+  const rcptMatch = path.match(/^\/receipt\/([^/]+)$/);
   if (rcptMatch) return { type: 'receipt', param: decodeURIComponent(rcptMatch[1]) };
-  return null;
+  return { type: 'not_found', param: path };
 }
 
 export default function App() {
   const publicRoute = resolvePublicRoute();
-  if (publicRoute?.type === 'pos_pay') return <PublicPosPage id={publicRoute.param} />;
-  if (publicRoute?.type === 'pos_terminal') return <PosTab mode="test" onToast={() => {}} standalone />;
-  if (publicRoute?.type === 'checkout') return <PublicCheckoutPage slug={publicRoute.param} />;
-  if (publicRoute?.type === 'invoice') return <PublicInvoicePage id={publicRoute.param} />;
-  if (publicRoute?.type === 'receipt') return <PublicReceiptPage id={publicRoute.param} />;
-
+  if (publicRoute.type === 'pos_pay') return <PublicPosPage id={publicRoute.param} />;
+  if (publicRoute.type === 'pos_terminal') return <PosTab mode="test" onToast={() => {}} standalone />;
+  if (publicRoute.type === 'checkout') return <PublicCheckoutPage slug={publicRoute.param} />;
+  if (publicRoute.type === 'invoice') return <PublicInvoicePage id={publicRoute.param} />;
+  if (publicRoute.type === 'receipt') return <PublicReceiptPage id={publicRoute.param} />;
+  if (publicRoute.type === 'pricing') return <PricingPage />;
+  if (publicRoute.type === 'docs') return <DocsPage />;
+  if (publicRoute.type === 'checkout_preview') return <SandboxCheckoutPreviewPage />;
+  if (publicRoute.type === 'refund') return <RefundPolicyPage />;
+  if (publicRoute.type === 'not_found') return <NotFoundPage />;
   return <MerchantShell />;
 }
 
@@ -160,6 +178,15 @@ const MerchantShell: React.FC = () => {
               </div>
             </section>
 
+            {/* Upfront pricing & fee disclosure (never buried only in /terms) */}
+            <section aria-labelledby="pricing-heading">
+              <div className="flex items-center justify-between">
+                <h2 id="pricing-heading" className="text-[16px] font-semibold text-[#0F172A]">Pricing &amp; fees, upfront</h2>
+                <a href="/pricing" className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">Details</a>
+              </div>
+              <PricingCard />
+            </section>
+
             {authError && <ErrorState title="Pi sign-in required" message={authError} onRetry={handlePiSignIn} />}
           </main>
 
@@ -175,6 +202,7 @@ const MerchantShell: React.FC = () => {
             <p className="text-center text-[12px] text-[#64748B]">
               Uses official Pi Network authentication. PiPeg never asks for your passphrase.
             </p>
+            <SiteFooter />
           </footer>
         </div>
         <SuccessToast message={toast} />

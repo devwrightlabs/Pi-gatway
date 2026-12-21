@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { getAnalytics, getPrice, simulateSandboxPayment, type AnalyticsResult, type PriceResult } from '../api';
-import { EmptyState, ErrorState, LoadingSkeleton } from './States';
+import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { HomeIcon } from './Icons';
 
 function fmtPi(n: number): string {
@@ -23,6 +23,7 @@ export const HomeTab: React.FC<{
   const [simCustomer, setSimCustomer] = useState('@keisha_pi');
   const [simOutcome, setSimOutcome] = useState<'completed' | 'failed' | 'partial_refund' | 'full_refund'>('completed');
   const [simRunning, setSimRunning] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -47,9 +48,10 @@ export const HomeTab: React.FC<{
     if (mode !== 'test') return;
     const usd = parseFloat(simAmount);
     if (!isFinite(usd) || usd <= 0) {
-      onToast('Enter a valid USD amount');
+      setSimError('Enter a USD amount greater than $0 to simulate.');
       return;
     }
+    setSimError(null);
     setSimRunning(true);
     try {
       const res = await simulateSandboxPayment({
@@ -227,6 +229,7 @@ export const HomeTab: React.FC<{
             </label>
           </div>
 
+          <FieldError message={simError} />
           <button
             type="button"
             disabled={simRunning}

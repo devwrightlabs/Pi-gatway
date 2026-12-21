@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { listCheckoutLinks, createCheckoutLink, deleteCheckoutLink, getPrice, type CheckoutLink } from '../api';
-import { EmptyState, ErrorState, LoadingSkeleton } from './States';
+import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { BagIcon, CopyIcon, LinkIcon } from './Icons';
 import { QrCodeSvg } from './QrCode';
 
@@ -22,6 +22,7 @@ export const CheckoutTab: React.FC<{
   const [displayName, setDisplayName] = useState(merchantName);
   const [brandColor, setBrandColor] = useState('#0F6B70');
   const [saving, setSaving] = useState(false);
+  const [formErrors, setFormErrors] = useState<{ title?: string; usd?: string; form?: string }>({});
   const [expandedQrId, setExpandedQrId] = useState<string | null>(null);
 
   // Embed snippet state (Feature 2)
@@ -52,10 +53,11 @@ export const CheckoutTab: React.FC<{
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const usd = parseFloat(usdAmount);
-    if (!title.trim() || !isFinite(usd) || usd <= 0) {
-      onToast('Enter a title and valid USD amount');
-      return;
-    }
+    const errs: { title?: string; usd?: string } = {};
+    if (!title.trim()) errs.title = 'Enter an item or service name.';
+    if (!usdAmount.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD price greater than $0.';
+    setFormErrors(errs);
+    if (errs.title || errs.usd) return;
     setSaving(true);
     try {
       const created = await createCheckoutLink({
@@ -71,7 +73,7 @@ export const CheckoutTab: React.FC<{
       onToast('Checkout link created');
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not create link');
+      setFormErrors({ form: err instanceof Error ? err.message : 'Could not create link' });
     } finally {
       setSaving(false);
     }
@@ -150,7 +152,7 @@ export const CheckoutTab: React.FC<{
           </div>
 
           {showForm && (
-            <form onSubmit={handleCreate} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
+            <form onSubmit={handleCreate} noValidate className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
               <label className="block">
                 <span className="text-[12px] font-medium text-[#475569]">Item or service name</span>
                 <input
@@ -158,9 +160,11 @@ export const CheckoutTab: React.FC<{
                   required
                   placeholder="Handwoven straw bag"
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+                  aria-invalid={!!formErrors.title}
+                  onChange={(e) => { setTitle(e.target.value); if (formErrors.title) setFormErrors((f) => ({ ...f, title: undefined })); }}
+                  className={`mt-1 w-full min-h-[44px] px-3 rounded-xl border text-[14px] ${formErrors.title ? 'border-[#DC2626]' : 'border-[#CBD5E1]'}`}
                 />
+                <FieldError message={formErrors.title} />
               </label>
 
               <div className="grid grid-cols-2 gap-3">
@@ -172,9 +176,11 @@ export const CheckoutTab: React.FC<{
                     min="0.50"
                     required
                     value={usdAmount}
-                    onChange={(e) => setUsdAmount(e.target.value)}
-                    className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+                    aria-invalid={!!formErrors.usd}
+                    onChange={(e) => { setUsdAmount(e.target.value); if (formErrors.usd) setFormErrors((f) => ({ ...f, usd: undefined })); }}
+                    className={`mt-1 w-full min-h-[44px] px-3 rounded-xl border text-[14px] ${formErrors.usd ? 'border-[#DC2626]' : 'border-[#CBD5E1]'}`}
                   />
+                  <FieldError message={formErrors.usd} />
                 </label>
                 <label className="block">
                   <span className="text-[12px] font-medium text-[#475569]">Accent color</span>
@@ -221,6 +227,7 @@ export const CheckoutTab: React.FC<{
                 </p>
               </div>
 
+              <FieldError message={formErrors.form} />
               <button
                 type="submit"
                 disabled={saving}

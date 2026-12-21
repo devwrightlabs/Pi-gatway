@@ -1,0 +1,285 @@
+/**
+ * Public, unauthenticated phone-native pages for Pi Gateway (PiPeg):
+ *   /pricing, /docs, /checkout (Sandbox Preview), /refund, and the styled 404 view.
+ * Also exports the shared page shell + route classifier used by app.ts so that
+ * unknown paths return a real HTTP 404 instead of silently serving the homepage.
+ *
+ * The Cloudflare Worker (cloudflare/worker.js) carries an identical copy of this
+ * markup; tests/phase7 compare the two.
+ */
+import { Router } from 'express';
+
+export const EFFECTIVE_DATE = 'December 18, 2026';
+
+export const PUBLIC_FOOTER_LINKS: Array<[string, string]> = [
+  ['/pricing', 'Pricing'],
+  ['/docs', 'Docs'],
+  ['/checkout', 'Sandbox Preview'],
+  ['/terms', 'Terms'],
+  ['/privacy', 'Privacy'],
+  ['/refund', 'Refunds'],
+];
+
+const PAGE_CSS = [
+  "*,*::before,*::after{box-sizing:border-box}",
+  "html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden}",
+  "body{background:#F8FAFC;color:#0F172A;font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;line-height:1.55}",
+  ".wrap{width:100%;max-width:430px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));min-height:100vh;display:flex;flex-direction:column}",
+  "header.top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px}",
+  "a.brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:17px;color:#0F172A;text-decoration:none;min-height:44px}",
+  ".mark{width:30px;height:30px;border-radius:50%;background:#0F6B70;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
+  "a.back{display:inline-flex;align-items:center;min-height:44px;font-size:16px;font-weight:600;color:#0F172A;text-decoration:none}",
+  "main{flex:1;padding:16px 0 24px}",
+  "h1{font-size:26px;line-height:1.2;letter-spacing:-0.01em;margin:0 0 8px}",
+  "h2{font-size:17px;margin:24px 0 8px}",
+  "p,li{font-size:15px;color:#475569}",
+  "p{margin:0 0 12px}",
+  ".lead{font-size:15px;color:#475569}",
+  ".card{background:#fff;border:1px solid #E2E8F0;border-radius:16px;padding:16px;margin:12px 0}",
+  ".sand{background:#F5EFE6;border:1px solid #E6DAC8;border-radius:16px;padding:20px;margin:12px 0}",
+  ".row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;font-size:14px;padding:8px 0}",
+  ".row + .row{border-top:1px solid #E6DAC8}",
+  ".row .k{color:#475569}",
+  ".row .v{font-weight:600;color:#0F172A;text-align:right;white-space:nowrap}",
+  ".row.total .k,.row.total .v{font-size:17px;font-weight:700;color:#0F172A}",
+  ".muted{color:#64748B;font-size:13px}",
+  ".pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#FEF3C7;color:#92400E;font-size:12px;font-weight:700;white-space:nowrap}",
+  "pre{background:#0F172A;color:#E2E8F0;border-radius:12px;padding:12px;font-size:12.5px;line-height:1.5;overflow-x:auto;white-space:pre;margin:8px 0 12px}",
+  "code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.9em;overflow-wrap:anywhere}",
+  "p code,li code{background:#F1F5F9;padding:1px 5px;border-radius:4px;color:#0F172A}",
+  "a{color:#0F6B70}",
+  ".cta{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;border:0;border-radius:16px;background:#0F6B70;color:#fff;font-size:16px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px;font-family:inherit}",
+  ".cta:hover{background:#0D5C63}",
+  ".quiet{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;color:#475569;font-size:15px;font-weight:500;text-decoration:none;background:none;border:0}",
+  ".feedback{margin-top:12px;padding:12px;border-radius:12px;background:#fff;border:1px solid #E6DAC8;font-size:14px;color:#0F172A}",
+  "footer.site{border-top:1px solid #E2E8F0;padding-top:12px;text-align:center}",
+  "footer.site nav{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}",
+  "footer.site nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:500;color:#475569;text-decoration:none}",
+  "footer.site p{font-size:12px;color:#64748B;margin:4px 0 0}",
+].join('\n');
+
+export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string): string {
+  const header = headerBack
+    ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
+    : '<a class="brand" href="/"><span class="mark" aria-hidden="true">π</span>PiPeg</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
+  const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
+  return [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head>',
+    '  <meta charset="utf-8" />',
+    '  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />',
+    '  <meta name="theme-color" content="#F8FAFC" />',
+  '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />',
+    '  <title>' + title + ' — PiPeg (DevWright Labs)</title>',
+    '  <style>' + PAGE_CSS + '</style>',
+    '</head>',
+    '<body>',
+    '  <div class="wrap">',
+    '    <header class="top">' + header + '</header>',
+    '    <main>',
+    bodyHtml,
+    '    </main>',
+    '    <footer class="site">',
+    '      <nav aria-label="Footer">',
+    '        <a href="/">Home</a>',
+    '        ' + links,
+    '      </nav>',
+    '      <p>Pi Gateway (PiPeg) by DevWright Labs. Effective ' + EFFECTIVE_DATE + '.</p>',
+    '    </footer>',
+    '  </div>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+}
+
+export const PRICING_BODY = [
+  '<h1>Simple, upfront pricing</h1>',
+  '<p class="lead">Every fee is shown here before you sign up. No hidden charges.</p>',
+  '<section class="sand" aria-label="Pricing and fees">',
+  '  <div class="row"><span class="k"><strong>Free / Starter</strong><br /><span class="muted">Platform fee per completed payment</span></span><span class="v">1%</span></div>',
+  '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v">$9.99/mo</span></div>',
+  '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate during checkout</span></span><span class="v">+2%</span></div>',
+  '</section>',
+  '<section class="card">',
+  '  <h2>Free / Starter — 1% per completed payment</h2>',
+  '  <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes. No setup fee.</p>',
+  '  <h2>Pro Plan — $9.99/mo</h2>',
+  '  <p>An optional monthly plan, payable in Pi at the live quote rate. Manage it from the dashboard Billing tab after signing in.</p>',
+  '  <h2>Quote Protection — +2% volatility buffer</h2>',
+  '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
+  '  <h2>Refunds</h2>',
+  '  <p>Refunds are recorded by the merchant and paid out manually in Pi. Read the <a href="/refund">Refund Policy</a> or the full <a href="/terms">Terms of Service</a>.</p>',
+  '</section>',
+  '<a class="cta" href="/">Sign in with Pi</a>',
+  '<a class="quiet" href="/checkout">See a sandbox checkout preview</a>',
+].join('\n');
+
+export const DOCS_BODY = [
+  '<h1>Quickstart &amp; SDK docs</h1>',
+  '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  '<section class="card">',
+  '  <h2>1. Get your API keys</h2>',
+  '  <p>Sign in with Pi on the <a href="/">PiPeg dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
+  '  <h2>2. Browser SDK — <code>/sdk/v1/pipeg.js</code></h2>',
+  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
+  '&lt;script&gt;',
+  "  PiPeg.init({ publishableKey: 'pk_test_...' });",
+  '  PiPeg.pay({',
+  '    usdAmount: 10,',
+  "    memo: 'Order #1234',",
+  "    onSuccess: function (res) { console.log('paid', res); },",
+  "    onCancel: function () { console.log('cancelled'); }",
+  '  });',
+  '&lt;/script&gt;</pre>',
+  "  <p class=\"muted\"><code>PiPeg.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/pipeg-embed.js</code> is an alias of the same SDK.</p>",
+  '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
+  '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
+  '  -H "Authorization: Bearer sk_test_..." \\',
+  '  -H "Content-Type: application/json" \\',
+  "  -d '{ \"usdAmount\": 10.00 }'</pre>",
+  '  <p>Returns the Pi amount at the live median rate with the +2% volatility buffer applied, plus an expiry time.</p>',
+  '  <h2>4. Create a charge — <code>POST /v1/charges</code></h2>',
+  '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/charges \\',
+  '  -H "Authorization: Bearer sk_test_..." \\',
+  '  -H "Content-Type: application/json" \\',
+  "  -d '{ \"quoteId\": \"QUOTE_ID\" }'</pre>",
+  '  <p>Approve and complete the Pi payment server-side with <code>POST /v1/charges/:id/approve</code> and <code>POST /v1/charges/:id/complete</code>. Pi Gateway verifies every payment with Pi Network before marking it complete.</p>',
+  '  <h2>5. Verify webhooks</h2>',
+  '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries an <code>X-PiPeg-Signature</code> header. Recompute the HMAC-SHA256 of the raw request body with your <code>whsec_</code> secret and compare it in constant time.</p>',
+  "  <pre>const expected = 'sha256=' + crypto",
+  "  .createHmac('sha256', whsecSecret)",
+  "  .update(rawBody).digest('hex');",
+  'const ok = crypto.timingSafeEqual(',
+  '  Buffer.from(signatureHeader),',
+  '  Buffer.from(expected));</pre>',
+  '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, $9.99/mo Pro plan, and +2% quote buffer.</p>',
+  '</section>',
+].join('\n');
+
+// Sandbox preview demo figures (illustrative only — no live funds move).
+const SANDBOX_ITEM_USD = 10.0;
+const SANDBOX_DEMO_RATE_USD = 0.5;
+
+export function sandboxAmounts(): { base: string; buffer: string; total: string } {
+  const base = SANDBOX_ITEM_USD / SANDBOX_DEMO_RATE_USD;
+  const buffer = Math.round(base * 0.02 * 100) / 100;
+  const total = Math.round((base + buffer) * 100) / 100;
+  return { base: base.toFixed(2), buffer: buffer.toFixed(2), total: total.toFixed(2) };
+}
+
+export function checkoutPreviewBody(): string {
+  const a = sandboxAmounts();
+  return [
+    '<h1 style="font-size:22px">Checkout preview</h1>',
+    '<p class="lead"><span class="pill">Sandbox Preview</span> &nbsp;Demo only — no Pi is sent and no live funds move.</p>',
+    '<section class="sand" aria-label="Payment summary">',
+    '  <p style="margin:0 0 4px;font-size:13px;font-weight:600;color:#64748B">Demo Merchant · Handwoven straw bag</p>',
+    '  <div class="row"><span class="k">Item subtotal</span><span class="v">$' + SANDBOX_ITEM_USD.toFixed(2) + ' · ' + a.base + ' Pi</span></div>',
+    '  <div class="row"><span class="k">+2% volatility buffer<br /><span class="muted">Locks the Pi rate during checkout</span></span><span class="v">+' + a.buffer + ' Pi</span></div>',
+    '  <div class="row"><span class="k">1% merchant platform fee<br /><span class="muted">Paid by the merchant, not added to your total</span></span><span class="v">1%</span></div>',
+    '  <div class="row total"><span class="k">Total</span><span class="v">' + a.total + ' Pi</span></div>',
+    '</section>',
+    "<p>You're sending " + a.total + " Pi to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
+    '<div style="position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:#F8FAFC">',
+    '  <button type="button" class="cta" id="sandbox-send" data-total="' + a.total + '">Send ' + a.total + ' Pi</button>',
+    '  <a class="quiet" href="/">Cancel</a>',
+    '</div>',
+    '<p class="feedback" id="sandbox-feedback" role="status" aria-live="polite" hidden></p>',
+    '<p class="muted">Demo rate: 1 Pi = $' + SANDBOX_DEMO_RATE_USD.toFixed(2) + ' (illustrative). Real checkouts use the live median rate.</p>',
+    '<script src="/sandbox-preview.js" defer><\/script>',
+  ].join('\n');
+}
+
+export const SANDBOX_PREVIEW_JS = [
+  "(function () {",
+  "  'use strict';",
+  "  var btn = document.getElementById('sandbox-send');",
+  "  var out = document.getElementById('sandbox-feedback');",
+  "  if (!btn || !out) return;",
+  "  btn.addEventListener('click', function () {",
+  "    out.hidden = false;",
+  "    out.textContent = 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + btn.getAttribute('data-total') + ' Pi to Demo Merchant. No payment was created and no Pi was sent.';",
+  "  });",
+  "}());",
+  "",
+].join('\n');
+
+export const REFUND_BODY = [
+  '<h1>Refund Policy</h1>',
+  '<p class="lead"><strong>Effective Date:</strong> ' + EFFECTIVE_DATE + '</p>',
+  '<section class="card">',
+  '  <h2>Who handles refunds</h2>',
+  '  <p>Merchants set and honor their own refund policies with their customers. Pi Gateway (PiPeg), operated by DevWright Labs, records refunds against the original charge and keeps an audit trail, but does not take custody of Pi. Buyers should contact the merchant they paid first.</p>',
+  '  <h2>Partial refunds</h2>',
+  '  <p>A merchant can refund part of a completed charge by specifying a USD amount (<code>usdAmount</code>) up to the remaining refundable balance. The charge becomes <code>partially_refunded</code>, the equivalent Pi amount is calculated from the original charge, and a <code>charge.refunded</code> webhook plus merchant alert are sent. Access granted by the purchase stays active unless the merchant decides otherwise.</p>',
+  '  <h2>Full refunds &amp; entitlement revocation</h2>',
+  '  <p>A full refund (<code>fullRefund: true</code>, or partial refunds that add up to the full amount) marks the charge <code>refunded</code> and automatically revokes the entitlement granted by that payment (<code>entitlementGranted: false</code>). A charge that is already fully refunded cannot be refunded again.</p>',
+  '  <h2>Manual Pi payout recording</h2>',
+  '  <p>Pi Network payments settle directly between wallets, so PiPeg records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
+  '  <h2>Platform fees</h2>',
+  '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the $9.99/mo Pro plan, and the +2% quote volatility buffer.</p>',
+  '  <h2>Questions</h2>',
+  '  <p>Contact DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>. See also the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</p>',
+  '</section>',
+].join('\n');
+
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+}
+
+export function notFoundBody(pathname: string): string {
+  const safe = escapeHtml(pathname.slice(0, 120));
+  return [
+    '<div style="text-align:center;padding:32px 0 8px">',
+    '  <p class="muted" style="font-weight:700;letter-spacing:0.08em">ERROR 404</p>',
+    '  <h1>Page not found</h1>',
+    '  <p class="lead">We couldn\'t find <code>' + safe + '</code>. The link may be wrong or the page may have moved.</p>',
+    '</div>',
+    '<a class="cta" href="/">Back to home</a>',
+    '<a class="quiet" href="/pricing">View pricing</a>',
+  ].join('\n');
+}
+
+export function renderNotFoundHtml(pathname: string): string {
+  return renderPublicShell('Page not found', notFoundBody(pathname));
+}
+
+function normalizePath(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') || '/' : pathname;
+}
+
+/** Paths that the React SPA renders (served index.html with HTTP 200). */
+export function isSpaRoute(pathname: string): boolean {
+  const p = normalizePath(pathname);
+  if (p === '/' || p === '/index.html' || p === '/pos') return true;
+  return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
+}
+
+export function isAssetPath(pathname: string): boolean {
+  return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/icons.svg' || pathname === '/favicon.ico';
+}
+
+const router = Router();
+
+router.get(['/pricing', '/pricing/'], (_req, res) => {
+  res.status(200).type('html').send(renderPublicShell('Pricing', PRICING_BODY));
+});
+router.get(['/docs', '/docs/'], (_req, res) => {
+  res.status(200).type('html').send(renderPublicShell('Docs & Quickstart', DOCS_BODY));
+});
+router.get(['/checkout', '/checkout/'], (_req, res) => {
+  res.status(200).type('html').send(renderPublicShell('Sandbox Checkout Preview', checkoutPreviewBody(), '‹ Pay Demo Merchant'));
+});
+router.get(['/refund', '/refund/'], (_req, res) => {
+  res.status(200).type('html').send(renderPublicShell('Refund Policy', REFUND_BODY));
+});
+router.get('/sandbox-preview.js', (_req, res) => {
+  res.status(200).type('application/javascript').send(SANDBOX_PREVIEW_JS);
+});
+// Pi-only auth: there is no separate login page — send /login and /signup to the Pi sign-in home.
+router.get(['/login', '/login/', '/signup', '/signup/'], (_req, res) => {
+  res.redirect(302, '/');
+});
+
+export { router as publicPagesRouter };

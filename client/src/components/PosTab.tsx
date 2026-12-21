@@ -6,7 +6,7 @@ import {
   simulatePosCharge,
   type PosCharge,
 } from '../api';
-import { EmptyState, ErrorState, LoadingSkeleton } from './States';
+import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { QrCodeSvg } from './QrCode';
 import { CheckIcon, CopyIcon } from './Icons';
 
@@ -29,6 +29,7 @@ export const PosTab: React.FC<{
   const [recent, setRecent] = useState<PosCharge[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [amountError, setAmountError] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
 
   const loadRecent = useCallback(async () => {
@@ -73,6 +74,7 @@ export const PosTab: React.FC<{
   }, [activePos?.pos.id, activePos?.pos.status, loadRecent, onToast]);
 
   const handleKey = (k: string) => {
+    if (amountError) setAmountError(null);
     if (k === '⌫') {
       setAmountStr((prev) => (prev.length <= 1 ? '0' : prev.slice(0, -1)));
       return;
@@ -93,9 +95,10 @@ export const PosTab: React.FC<{
   const handleCreatePos = async () => {
     const usd = parseFloat(amountStr);
     if (!Number.isFinite(usd) || usd <= 0) {
-      onToast('Enter a valid USD amount');
+      setAmountError('Enter an amount greater than $0.00 using the keypad.');
       return;
     }
+    setAmountError(null);
     setCreating(true);
     setError(null);
     try {
@@ -264,6 +267,7 @@ export const PosTab: React.FC<{
             ))}
           </div>
 
+          <FieldError message={amountError} />
           <button
             type="button"
             disabled={creating}

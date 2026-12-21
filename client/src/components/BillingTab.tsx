@@ -14,7 +14,7 @@ import {
   type Invoice,
   type SubscriptionItem,
 } from '../api';
-import { EmptyState, ErrorState, LoadingSkeleton } from './States';
+import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
 
 export const BillingTab: React.FC<{
@@ -43,6 +43,8 @@ export const BillingTab: React.FC<{
   const [subUsd, setSubUsd] = useState('9.99');
   const [subInterval, setSubInterval] = useState<'weekly' | 'monthly' | 'yearly'>('monthly');
   const [saving, setSaving] = useState(false);
+  const [subErrors, setSubErrors] = useState<{ customer?: string; plan?: string; usd?: string; form?: string }>({});
+  const [invErrors, setInvErrors] = useState<{ customer?: string; title?: string; usd?: string; form?: string }>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -66,10 +68,12 @@ export const BillingTab: React.FC<{
   const handleCreateSub = async (e: React.FormEvent) => {
     e.preventDefault();
     const usd = parseFloat(subUsd);
-    if (!subCustomer.trim() || !subPlan.trim() || !isFinite(usd) || usd <= 0) {
-      onToast('Fill in customer, plan name, and valid amount');
-      return;
-    }
+    const errs: { customer?: string; plan?: string; usd?: string } = {};
+    if (!subCustomer.trim() || subCustomer.trim() === '@') errs.customer = 'Enter the customer Pi handle (e.g. @pioneer).';
+    if (!subPlan.trim()) errs.plan = 'Enter a plan name.';
+    if (!subUsd.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD amount greater than $0.';
+    setSubErrors(errs);
+    if (errs.customer || errs.plan || errs.usd) return;
     setSaving(true);
     try {
       await createSubscription({
@@ -83,7 +87,7 @@ export const BillingTab: React.FC<{
       onToast('Recurring subscription created');
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not create subscription');
+      setSubErrors({ form: err instanceof Error ? err.message : 'Could not create subscription' });
     } finally {
       setSaving(false);
     }
@@ -113,10 +117,12 @@ export const BillingTab: React.FC<{
     e.preventDefault();
     const usd = parseFloat(usdAmount);
     const days = parseInt(dueDays, 10) || 7;
-    if (!title.trim() || !customerHandle.trim() || !isFinite(usd) || usd <= 0) {
-      onToast('Fill in customer, title, and valid amount');
-      return;
-    }
+    const errs: { customer?: string; title?: string; usd?: string } = {};
+    if (!customerHandle.trim() || customerHandle.trim() === '@') errs.customer = 'Enter the customer Pi handle (e.g. @pioneer).';
+    if (!title.trim()) errs.title = 'Enter an invoice title.';
+    if (!usdAmount.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD amount greater than $0.';
+    setInvErrors(errs);
+    if (errs.customer || errs.title || errs.usd) return;
     setSaving(true);
     try {
       await createInvoice({
@@ -132,7 +138,7 @@ export const BillingTab: React.FC<{
       onToast('Invoice link created');
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not create invoice');
+      setInvErrors({ form: err instanceof Error ? err.message : 'Could not create invoice' });
     } finally {
       setSaving(false);
     }
@@ -195,22 +201,26 @@ export const BillingTab: React.FC<{
           </div>
 
           {showSubForm && (
-            <form onSubmit={handleCreateSub} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+            <form onSubmit={handleCreateSub} noValidate className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
               <p className="text-[14px] font-semibold text-[#0F172A]">New recurring subscription</p>
               <input
                 type="text"
                 value={subCustomer}
                 onChange={(e) => setSubCustomer(e.target.value)}
                 placeholder="Customer handle (@pioneer)"
-                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                aria-invalid={!!subErrors.customer}
+                className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${subErrors.customer ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
               />
+              <FieldError message={subErrors.customer} />
               <input
                 type="text"
                 value={subPlan}
                 onChange={(e) => setSubPlan(e.target.value)}
                 placeholder="Plan name (e.g. Pro Monthly)"
-                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                aria-invalid={!!subErrors.plan}
+                className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${subErrors.plan ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
               />
+              <FieldError message={subErrors.plan} />
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="number"
@@ -218,7 +228,8 @@ export const BillingTab: React.FC<{
                   value={subUsd}
                   onChange={(e) => setSubUsd(e.target.value)}
                   placeholder="USD"
-                  className="min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                  aria-invalid={!!subErrors.usd}
+                  className={`min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${subErrors.usd ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
                 />
                 <select
                   value={subInterval}
@@ -230,6 +241,8 @@ export const BillingTab: React.FC<{
                   <option value="yearly">Yearly</option>
                 </select>
               </div>
+              <FieldError message={subErrors.usd} />
+              <FieldError message={subErrors.form} />
               <button
                 type="submit"
                 disabled={saving}
@@ -345,22 +358,26 @@ export const BillingTab: React.FC<{
       ) : (
         <div className="space-y-3">
           {showInvForm && (
-            <form onSubmit={handleCreateInv} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+            <form onSubmit={handleCreateInv} noValidate className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
               <p className="text-[14px] font-semibold text-[#0F172A]">New invoice link</p>
               <input
                 type="text"
                 value={customerHandle}
                 onChange={(e) => setCustomerHandle(e.target.value)}
                 placeholder="Customer handle (@pioneer)"
-                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                aria-invalid={!!invErrors.customer}
+                className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${invErrors.customer ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
               />
+              <FieldError message={invErrors.customer} />
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Invoice title"
-                className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+                aria-invalid={!!invErrors.title}
+                className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${invErrors.title ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
               />
+              <FieldError message={invErrors.title} />
               <div className="grid grid-cols-3 gap-2">
                 <input
                   type="number"
@@ -387,6 +404,8 @@ export const BillingTab: React.FC<{
                   className="min-h-[44px] px-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
                 />
               </div>
+              <FieldError message={invErrors.usd} />
+              <FieldError message={invErrors.form} />
               <button
                 type="submit"
                 disabled={saving}

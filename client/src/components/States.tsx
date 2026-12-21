@@ -128,3 +128,13 @@ export const SuccessToast: React.FC<{ message: string | null }> = ({ message }) 
     </div>
   );
 };
+
+/** Inline field/form validation error — red #DC2626 text placed right next to the form. */
+export const FieldError: React.FC<{ id?: string; message: string | null | undefined }> = ({ id, message }) => {
+  if (!message) return null;
+  return (
+    <p id={id} role="alert" className="text-[13px] font-medium text-[#DC2626] leading-snug">
+      {message}
+    </p>
+  );
+};

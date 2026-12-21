@@ -1,34 +1,12 @@
 import { Router } from 'express';
+import { renderPublicShell } from './public-pages';
 
 const router = Router();
 
 const EFFECTIVE_DATE = 'December 18, 2026';
 
 function renderLegalHtml(title: string, bodyHtml: string): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${title} — Pi Gateway (DevWright Labs)</title>
-</head>
-<body>
-  <header>
-    <nav>
-      <a href="/">Pi Gateway Home</a> |
-      <a href="/terms">Terms of Service</a> |
-      <a href="/privacy">Privacy Policy</a>
-    </nav>
-  </header>
-  <main>
-    ${bodyHtml}
-  </main>
-  <footer>
-    <p>Pi Gateway by DevWright Labs. Effective ${EFFECTIVE_DATE}.</p>
-    <p><a href="/terms">Terms of Service</a> | <a href="/privacy">Privacy Policy</a> | <a href="/">Back to Portal</a></p>
-  </footer>
-</body>
-</html>`;
+  return renderPublicShell(title, bodyHtml);
 }
 
 const TERMS_HTML = `

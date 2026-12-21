@@ -531,4 +531,176 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       expect(w.sdkNoKey).toBe(401);
     });
   });
+
+  // ── 9. Monday QA Pass (2026-12-21): upfront pricing, real public routes, true 404s ──
+  describe('Monday QA Pass: public pricing/docs/checkout/refund pages, upfront fees, and HTTP 404 for unknown paths', () => {
+    const PUBLIC_PAGES = ['/refund', '/pricing', '/docs', '/checkout', '/terms', '/privacy'];
+    const clientDist = path.resolve(__dirname, '../../client/dist');
+
+    const runExpressProd = (paths: string[], method = 'GET') => {
+      const script = `
+        process.env.NODE_ENV = 'production';
+        process.env.DATABASE_PATH = ':memory:';
+        const { createApp } = require(${JSON.stringify(path.resolve(__dirname, '../../src/api/app'))});
+        const app = createApp();
+        const srv = app.listen(0, '127.0.0.1', async () => {
+          const port = srv.address().port;
+          const out = {};
+          for (const p of ${JSON.stringify(paths)}) {
+            const r = await fetch('http://127.0.0.1:' + port + p, { method: ${JSON.stringify(method)}, redirect: 'manual' });
+            out[p] = { status: r.status, ct: r.headers.get('content-type') || '', location: r.headers.get('location') || '', body: await r.text() };
+          }
+          console.log('RESULT' + JSON.stringify(out));
+          srv.close();
+          process.exit(0);
+        });
+      `;
+      const out = execFileSync(process.execPath, ['-r', require.resolve('ts-node/register/transpile-only'), '-e', script], {
+        encoding: 'utf8',
+        cwd: path.resolve(__dirname, '../..'),
+        env: { ...process.env, NODE_ENV: 'production', TS_NODE_COMPILER_OPTIONS: JSON.stringify({ module: 'CommonJS', moduleResolution: 'node' }) },
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const line = out.split('\n').find((l) => l.startsWith('RESULT')) as string;
+      return JSON.parse(line.slice('RESULT'.length)) as Record<string, { status: number; ct: string; location: string; body: string }>;
+    };
+
+    const runWorker = (paths: string[]) => {
+      const workerPath = path.resolve(__dirname, '../../cloudflare/worker.js');
+      const script = `
+        const worker = (await import(${JSON.stringify(workerPath)})).default;
+        const out = {};
+        for (const p of ${JSON.stringify(paths)}) {
+          const r = await worker.fetch(new Request('https://pi-gateway-app.pages.dev' + p), { DB: {} });
+          out[p] = { status: r.status, ct: r.headers.get('content-type') || '', location: r.headers.get('location') || '', body: await r.text() };
+        }
+        console.log('RESULT' + JSON.stringify(out));
+      `;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const line = out.split('\n').find((l) => l.startsWith('RESULT')) as string;
+      return JSON.parse(line.slice('RESULT'.length)) as Record<string, { status: number; ct: string; location: string; body: string }>;
+    };
+
+    const ALL = [...PUBLIC_PAGES, '/', '/login', '/pos', '/pay/demo-slug', '/invoice/inv1', '/receipt/r1', '/does-not-exist-404', '/foo-bar-404'];
+    let expressProd: ReturnType<typeof runExpressProd>;
+    let workerRes: ReturnType<typeof runWorker>;
+    beforeAll(() => {
+      expressProd = runExpressProd(ALL);
+      workerRes = runWorker(ALL);
+    }, 30000);
+
+    it.each(PUBLIC_PAGES)('Express serves %s with HTTP 200 text/html without auth', async (p) => {
+      const res = await request(app).get(p);
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/html');
+      expect(expressProd[p].status).toBe(200);
+    });
+
+    it.each(PUBLIC_PAGES)('Cloudflare Worker serves %s with HTTP 200 text/html without auth', (p) => {
+      expect(workerRes[p].status).toBe(200);
+      expect(workerRes[p].ct).toContain('text/html');
+    });
+
+    it('unknown paths return HTTP 404 (not the homepage with 200) on BOTH Express and the Worker', async () => {
+      for (const p of ['/does-not-exist-404', '/foo-bar-404']) {
+        const t = await request(app).get(p);
+        expect(t.status).toBe(404);
+        expect(expressProd[p].status).toBe(404);
+        expect(expressProd[p].body).toContain('Page not found');
+        expect(expressProd[p].body).toContain('href="/"');
+        expect(expressProd[p].body).not.toContain('Dollar-pegged Pi payments for merchants');
+        expect(workerRes[p].status).toBe(404);
+        expect(workerRes[p].body).toContain('Page not found');
+        expect(workerRes[p].body).not.toContain('<div id="root">');
+      }
+    });
+
+    it('known SPA routes still return 200 and /login redirects to the Pi-only sign-in home on BOTH', () => {
+      for (const p of ['/', '/pos', '/pay/demo-slug', '/invoice/inv1', '/receipt/r1']) {
+        expect(expressProd[p].status).toBe(200);
+        expect(workerRes[p].status).toBe(200);
+      }
+      expect(expressProd['/login'].status).toBe(302);
+      expect(expressProd['/login'].location).toBe('/');
+      expect(workerRes['/login'].status).toBe(302);
+      expect(workerRes['/login'].location).toBe('/');
+    });
+
+    it('/pricing and /refund disclose 1%, $9.99/mo and the 2% buffer, and explain refund handling', async () => {
+      for (const get of [async (p: string) => (await request(app).get(p)).text, (p: string) => workerRes[p].body]) {
+        const pricing = await get('/pricing');
+        expect(pricing).toContain('1%');
+        expect(pricing).toContain('$9.99/mo');
+        expect(pricing).toContain('+2%');
+        const refund = await get('/refund');
+        expect(refund).toContain('Refund Policy');
+        expect(refund).toContain('Partial refunds');
+        expect(refund).toContain('entitlementGranted: false');
+        expect(refund).toContain('recorded');
+        expect(refund).toContain('manually');
+      }
+    });
+
+    it('/checkout sandbox preview meets the payment QA gate (itemized fees, Pi Wallet copy, quiet Cancel, one Send X Pi CTA)', async () => {
+      for (const body of [(await request(app).get('/checkout')).text, workerRes['/checkout'].body]) {
+        expect(body).toContain('Pay Demo Merchant');
+        expect(body).toContain('Sandbox Preview');
+        expect(body).toContain('#F5EFE6');
+        expect(body).toContain('Item subtotal');
+        expect(body).toContain('$10.00 · 20.00 Pi');
+        expect(body).toContain('+2% volatility buffer');
+        expect(body).toContain('1% merchant platform fee');
+        expect(body).toContain('20.40 Pi');
+        expect(body).toContain("You're sending 20.40 Pi to Demo Merchant. You'll confirm it in your Pi Wallet.");
+        expect(body).toContain('>Cancel</a>');
+        expect(body).toContain('Send 20.40 Pi');
+        expect(body).toContain('#0F6B70');
+        expect((body.match(/class="cta"/g) || []).length).toBe(1);
+      }
+    });
+
+    it('/docs documents /sdk/v1/pipeg.js, POST /v1/quotes, POST /v1/charges and whsec_ webhook verification', async () => {
+      for (const body of [(await request(app).get('/docs')).text, workerRes['/docs'].body]) {
+        for (const s of ['/sdk/v1/pipeg.js', 'PiPeg.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PiPeg-Signature']) {
+          expect(body).toContain(s);
+        }
+      }
+    });
+
+    it('public pages share the same styled shell with footer links on Express and the Worker', async () => {
+      for (const p of ['/refund', '/pricing', '/docs', '/checkout']) {
+        const e = (await request(app).get(p)).text;
+        expect(e).toBe(workerRes[p].body);
+      }
+      for (const p of PUBLIC_PAGES) {
+        const e = (await request(app).get(p)).text;
+        for (const href of ['/pricing', '/docs', '/checkout', '/terms', '/privacy', '/refund']) {
+          expect(e).toContain(`href="${href}"`);
+        }
+        expect(e).toContain('<style>');
+      }
+    });
+
+    it('homepage React bundle includes upfront 1%, $9.99/mo and 2% fee disclosures and the /refund footer link', () => {
+      const src = fs.readFileSync(path.resolve(__dirname, '../../client/src/App.tsx'), 'utf8')
+        + fs.readFileSync(path.resolve(__dirname, '../../client/src/components/SitePages.tsx'), 'utf8');
+      for (const s of ['Pricing &amp; fees, upfront', '1%', '$9.99/mo', '+2%', "'/refund'"]) expect(src).toContain(s);
+      if (fs.existsSync(clientDist)) {
+        const assetsDir = path.join(clientDist, 'assets');
+        const js = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n');
+        for (const s of ['Pricing & fees, upfront', 'Free / Starter', '$9.99/mo', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
+        const workerAssets = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/assets.js'), 'utf8');
+        expect(workerAssets).toContain('Pricing & fees, upfront');
+        expect(workerAssets).toContain('$9.99/mo');
+      }
+    });
+
+    it('React client forms show inline red (#DC2626) validation errors', () => {
+      const dir = path.resolve(__dirname, '../../client/src/components');
+      expect(fs.readFileSync(path.join(dir, 'States.tsx'), 'utf8')).toContain('text-[#DC2626]');
+      for (const f of ['CheckoutTab.tsx', 'BillingTab.tsx', 'DevTab.tsx', 'PosTab.tsx', 'HomeTab.tsx']) {
+        expect(fs.readFileSync(path.join(dir, f), 'utf8')).toContain('<FieldError');
+      }
+    });
+  });
 });

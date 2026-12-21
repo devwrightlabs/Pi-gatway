@@ -21,7 +21,7 @@ import {
   type AlertChannel,
   type AlertEventRow,
 } from '../api';
-import { EmptyState, ErrorState, LoadingSkeleton } from './States';
+import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon } from './Icons';
 
 export const DevTab: React.FC<{
@@ -44,6 +44,9 @@ export const DevTab: React.FC<{
   const [keyEnv, setKeyEnv] = useState<'test' | 'live'>(mode);
   const [keyType, setKeyType] = useState<'publishable' | 'secret' | 'pair'>('publishable');
   const [creatingKey, setCreatingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [webhookError, setWebhookError] = useState<string | null>(null);
+  const [alertErrors, setAlertErrors] = useState<{ label?: string; target?: string; form?: string }>({});
 
   // Signature verifier state
   const [sigPayload, setSigPayload] = useState(
@@ -110,6 +113,11 @@ export const DevTab: React.FC<{
 
   const handleCreateScopedKey = async (e: React.FormEvent) => {
     e.preventDefault();
+    setKeyError(null);
+    if (keyLabel.length > 64) {
+      setKeyError('Key label must be 64 characters or fewer.');
+      return;
+    }
     setCreatingKey(true);
     try {
       const res = await createScopedKey({
@@ -128,7 +136,7 @@ export const DevTab: React.FC<{
       onToast('API key created (copy once above)');
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not create key');
+      setKeyError(err instanceof Error ? err.message : 'Could not create key');
     } finally {
       setCreatingKey(false);
     }
@@ -158,12 +166,18 @@ export const DevTab: React.FC<{
 
   const saveWebhookUrl = async (e: React.FormEvent) => {
     e.preventDefault();
+    setWebhookError(null);
+    const url = webhookUrl.trim();
+    if (url && !/^https:\/\/[^\s/]+/i.test(url)) {
+      setWebhookError('Enter a valid HTTPS webhook URL (https://...), or leave it empty to disable.');
+      return;
+    }
     try {
-      await updateWebhookConfig(webhookUrl.trim() || null);
+      await updateWebhookConfig(url || null);
       onToast('Webhook URL saved');
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Invalid or blocked webhook URL');
+      setWebhookError(err instanceof Error ? err.message : 'Invalid or blocked webhook URL');
     }
   };
 
@@ -224,10 +238,12 @@ export const DevTab: React.FC<{
 
   const handleAddAlertChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!alertLabel.trim() || !alertTarget.trim()) {
-      onToast('Enter channel label and target');
-      return;
-    }
+    const errs: { label?: string; target?: string } = {};
+    if (!alertLabel.trim()) errs.label = 'Enter a channel label.';
+    if (!alertTarget.trim()) errs.target = alertType === 'discord' ? 'Enter your Discord webhook URL.' : alertType === 'telegram' ? 'Enter the Telegram bot token and chat ID.' : 'Enter the push channel target.';
+    else if (alertType === 'discord' && !/^https:\/\//i.test(alertTarget.trim())) errs.target = 'Discord webhook URL must start with https://.';
+    setAlertErrors(errs);
+    if (errs.label || errs.target) return;
     try {
       await createAlertChannel({ type: alertType, label: alertLabel.trim(), target: alertTarget.trim() });
       setAlertLabel('');
@@ -235,7 +251,7 @@ export const DevTab: React.FC<{
       onToast('Alert channel added');
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not add channel');
+      setAlertErrors({ form: err instanceof Error ? err.message : 'Could not add channel' });
     }
   };
 
@@ -384,6 +400,7 @@ app.get('/api/agent-feed', pipegX402({
               maxLength={64}
               className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
             />
+            <p className="text-[12px] text-[#64748B]">Label is optional — we'll name the key for you if left blank.</p>
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={keyEnv}
@@ -403,6 +420,7 @@ app.get('/api/agent-feed', pipegX402({
                 <option value="pair">Key Pair (pk + sk)</option>
               </select>
             </div>
+            <FieldError message={keyError} />
             <button
               type="submit"
               disabled={creatingKey}
@@ -508,15 +526,17 @@ app.get('/api/agent-feed', pipegX402({
             </p>
           </section>
 
-          <form onSubmit={saveWebhookUrl} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+          <form onSubmit={saveWebhookUrl} noValidate className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
             <label className="block text-[13px] font-semibold text-[#0F172A]">Webhook Endpoint URL (SSRF-protected)</label>
             <input
               type="url"
               value={webhookUrl}
               onChange={(e) => setWebhookUrl(e.target.value)}
               placeholder="https://yourapp.com/webhooks/pipeg"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              aria-invalid={!!webhookError}
+              className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${webhookError ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
             />
+            <FieldError message={webhookError} />
             <button type="submit" className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold">
               Save webhook URL
             </button>
@@ -687,7 +707,7 @@ app.get('/api/agent-feed', pipegX402({
         </div>
       ) : (
         <div className="space-y-4">
-          <form onSubmit={handleAddAlertChannel} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+          <form onSubmit={handleAddAlertChannel} noValidate className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
             <div className="flex items-center justify-between">
               <p className="text-[14px] font-semibold text-[#0F172A]">Instant Payment Alerts</p>
               <button
@@ -720,15 +740,20 @@ app.get('/api/agent-feed', pipegX402({
               value={alertLabel}
               onChange={(e) => setAlertLabel(e.target.value)}
               placeholder="Channel label (e.g. #sales-alerts)"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              aria-invalid={!!alertErrors.label}
+              className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${alertErrors.label ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
             />
+            <FieldError message={alertErrors.label} />
             <input
               type="text"
               value={alertTarget}
               onChange={(e) => setAlertTarget(e.target.value)}
               placeholder={alertType === 'discord' ? 'https://discord.com/api/webhooks/...' : alertType === 'telegram' ? '123456:ABC-botToken:chatId' : 'push-endpoint'}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
+              aria-invalid={!!alertErrors.target}
+              className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${alertErrors.target ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
             />
+            <FieldError message={alertErrors.target} />
+            <FieldError message={alertErrors.form} />
             <div className="grid grid-cols-2 gap-2">
               <button type="submit" className="min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold">
                 Add channel
