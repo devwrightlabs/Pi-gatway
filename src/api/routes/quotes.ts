@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../errors';
-import { requireMerchantAuth } from '../middleware/auth';
+import { requirePublicOrSecretAuth } from '../middleware/auth';
 import { merchantRateLimit } from '../middleware/rate-limit';
 import { idempotency } from '../middleware/idempotency';
 import { createQuote } from '../../pegging/quotes';
@@ -19,7 +19,7 @@ const createQuoteSchema = z.object({
 
 router.post(
   '/v1/quotes',
-  requireMerchantAuth,
+  requirePublicOrSecretAuth,
   merchantRateLimit,
   idempotency,
   asyncHandler(async (req, res) => {

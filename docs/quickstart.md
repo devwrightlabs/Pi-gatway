@@ -1,12 +1,33 @@
-# PiPeg Quickstart
+# PegPay Quickstart
 
-PiPeg is a USD-pegged Pi Network payment service. You get a REST API to create
+PegPay is a USD-pegged Pi Network payment service. You get a REST API to create
 price quotes, run the Pi SDK payment flow, and receive webhook callbacks when
 payments complete.
 
-## 1. Get your API keys
+## 1. Get your API keys (Pi Auth Onboarding)
 
-Ask your operator to create a merchant account. You'll receive:
+Merchant sign-in is **Pi Auth only**. Open the web portal (`/`) in the Pi Browser and
+click **Sign in with Pi**. The portal loads the Pi SDK, calls `Pi.init({ version: "2.0" })`
+(no `sandbox` flag) and `Pi.authenticate(["username"], ...)`, then sends **only** the
+resulting `accessToken` to the server:
+
+```http
+POST /v1/auth/signin
+Content-Type: application/json
+
+{
+  "accessToken": "<Pi SDK accessToken>"
+}
+```
+
+The server exchanges the `accessToken` with Pi App Studio
+(`POST https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login`)
+and uses only the `uid` / `username` returned by App Studio. Any `uid`, `username`, or
+`user` fields sent by the browser are ignored.
+
+The response returns your dashboard session token, sets a
+`pipeg_session` cookie (`HttpOnly; Secure; SameSite=None; Path=/`), and — for a
+first-time Pi user — auto-creates the merchant account and returns the initial test API key pair:
 
 ```
 publicKey:  pk_test_<48-char-hex>
@@ -14,7 +35,10 @@ secretKey:  sk_test_<48-char-hex>
 ```
 
 Store the **secret key** securely — it's only shown once. The public key is safe
-to embed in client-side code (it can only read catalog data).
+to embed in client-side code (it can only read catalog data). Returning merchants
+sign in again with Pi via `POST /v1/auth/signin` and reach their existing keys and
+dashboard using either `Authorization: Bearer <sessionToken>` or the `pipeg_session` cookie.
+Sign out with `POST /v1/auth/logout` (alias `POST /v1/auth/signout`).
 
 ## 2. Create a quote
 
@@ -134,10 +158,10 @@ Content-Type: application/json
 }
 ```
 
-Each delivery includes an `X-PiPeg-Signature` header:
+Each delivery includes a timestamped `X-PiPeg-Signature` header:
 
 ```
-X-PiPeg-Signature: sha256=<64-char-hex>
+X-PiPeg-Signature: t=<unix seconds>,v1=<64-char-hex>
 ```
 
 Verify it using HMAC-SHA256 with your signing secret (the SHA-256 of your secret
@@ -148,11 +172,14 @@ import crypto from 'crypto';
 
 function verifyWebhook(rawBody: string, signatureHeader: string, secretKey: string): boolean {
   const signingSecret = crypto.createHash('sha256').update(secretKey).digest('hex');
-  const expected = 'sha256=' + crypto
+  const parts = Object.fromEntries(signatureHeader.split(',').map((p) => p.trim().split('=', 2)));
+  const t = Number(parts.t);
+  if (!Number.isFinite(t) || Math.abs(Date.now() / 1000 - t) > 300) return false; // replay protection
+  const expected = crypto
     .createHmac('sha256', signingSecret)
-    .update(rawBody)
+    .update(parts.t + '.' + rawBody)
     .digest('hex');
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatureHeader));
+  return !!parts.v1 && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(parts.v1));
 }
 ```
 
@@ -209,7 +236,7 @@ with `Retry-After` and `X-RateLimit-*` headers.
 ## Full flow diagram
 
 ```
-Client App               Your Server              PiPeg API            Pi Network
+Client App               Your Server              PegPay API            Pi Network
 ─────────                ───────────              ─────────            ──────────
   │                           │                       │                     │
   │  user wants to buy        │                       │                     │
@@ -233,3 +260,24 @@ Client App               Your Server              PiPeg API            Pi Networ
   │  grant access ◄───────────│                       │                     │
   │                           │◄────────────────────────────── webhook: charge.completed
 ```
+
+## 7. Issue a Refund (Full or Partial)
+
+For any `completed` (or `partially_refunded`) charge, issue a full or partial refund:
+
+```http
+POST /v1/charges/<chargeId>/refund
+Authorization: Bearer sk_test_your_secret_key
+Content-Type: application/json
+
+{
+  "usdAmount": 4.99,
+  "reason": "Customer requested partial refund"
+}
+```
+
+Omit `usdAmount` to refund the full remaining balance. PegPay updates the charge
+status to `partially_refunded` or `refunded`, records the refund in the audit log,
+and enqueues a signed `charge.refunded` webhook if configured.
+
+List refunds via `GET /v1/refunds` or `GET /v1/charges/<chargeId>/refunds`.

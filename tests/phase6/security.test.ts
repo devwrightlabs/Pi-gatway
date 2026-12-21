@@ -131,13 +131,13 @@ describe('API key security', () => {
     expect(hash).not.toBe(rawKey);
   });
 
-  test('public key cannot access protected endpoints that require secret key', async () => {
+  test('public key cannot access private/mutating endpoints that require secret key (403 SECRET_KEY_REQUIRED)', async () => {
     const { keys } = createTestMerchant();
     const res = await request(app)
-      .post('/v1/quotes')
-      .set('Authorization', `Bearer ${keys.publicKey}`)
-      .send({ usdAmount: 10 });
-    expect(res.status).toBe(401);
+      .get('/v1/charges')
+      .set('Authorization', `Bearer ${keys.publicKey}`);
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('SECRET_KEY_REQUIRED');
   });
 });
 

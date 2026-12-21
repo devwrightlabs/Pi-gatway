@@ -16,6 +16,10 @@ export function getDb(): Db {
 }
 
 export function openDb(dbPath: string): Db {
+  if (dbPath !== ':memory:') {
+    const dir = path.dirname(path.resolve(dbPath));
+    fs.mkdirSync(dir, { recursive: true });
+  }
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
@@ -35,6 +39,28 @@ function applySchema(db: Db): void {
     .filter((line) => !line.trim().toUpperCase().startsWith('PRAGMA'))
     .join('\n');
   db.exec(ddlOnly);
+  // Safe additive migration for existing DBs created before charges.mode existed
+  const cols = db.prepare("PRAGMA table_info(charges)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'mode')) {
+    db.exec("ALTER TABLE charges ADD COLUMN mode TEXT NOT NULL DEFAULT 'live'");
+  }
+  const keyCols = db.prepare("PRAGMA table_info(api_keys)").all() as Array<{ name: string }>;
+  if (!keyCols.some((c) => c.name === 'label')) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN label TEXT");
+  }
+  if (!keyCols.some((c) => c.name === 'env')) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN env TEXT NOT NULL DEFAULT 'test'");
+  }
+  if (!keyCols.some((c) => c.name === 'last_used_at')) {
+    db.exec("ALTER TABLE api_keys ADD COLUMN last_used_at INTEGER");
+  }
+  const mCols = db.prepare("PRAGMA table_info(merchants)").all() as Array<{ name: string }>;
+  if (!mCols.some((c) => c.name === 'webhook_secret')) {
+    db.exec("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT");
+  }
+  if (!cols.some((c) => c.name === 'client_token')) {
+    db.exec("ALTER TABLE charges ADD COLUMN client_token TEXT");
+  }
 }
 
 export function resetDb(): void {

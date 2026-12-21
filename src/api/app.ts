@@ -1,5 +1,6 @@
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
 import { requestIdMiddleware } from './middleware/request-id';
 import { healthRouter } from './routes/health';
 import { quotesRouter } from './routes/quotes';
@@ -9,7 +10,22 @@ import { webhooksRouter } from './routes/webhooks';
 import { adminRouter } from './routes/admin';
 import { dashboardRouter } from './routes/dashboard';
 import { seedRouter } from './routes/seed';
+import { legalRouter } from './routes/legal';
+import { publicPagesRouter, isSpaRoute, isAssetPath, renderNotFoundHtml } from './routes/public-pages';
+import { featuresRouter } from './routes/features';
+import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
+import { offlineReceiptsRouter } from './routes/offline-receipts';
+import { PEGPAY_SW_JS } from '../offline/service-worker';
+
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://sdk.minepi.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self' https://socialchain.app",
+  "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com",
+].join('; ');
 
 export function createApp() {
   const app = express();
@@ -21,9 +37,41 @@ export function createApp() {
   // Security headers
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
+    // NOTE: No X-Frame-Options — PegPay must be embeddable in the Pi Browser
+    // (PiNet). Framing is controlled solely by CSP frame-ancestors below.
+    res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
+  });
+
+  // /api/v1/* is an alias of /v1/* (SDK docs and external clients use both).
+  app.use((req, _res, next) => {
+    if (req.url === '/api/v1' || req.url.startsWith('/api/v1/') || req.url.startsWith('/api/v1?')) {
+      req.url = req.url.slice('/api'.length);
+    }
+    next();
+  });
+
+  // CORS preflight — always answer cleanly (never 404/500).
+  app.use((req, res, next) => {
+    if (req.method === 'OPTIONS') {
+      const origin = req.headers.origin;
+      res.setHeader('Access-Control-Allow-Origin', origin && (origin.startsWith('https://') || origin.startsWith('http://localhost')) ? origin : '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof');
+      res.setHeader('Vary', 'Origin');
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Offline-first POS / receipt service worker (scope '/').
+  app.get('/pegpay-sw.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.send(PEGPAY_SW_JS);
   });
 
   // Request ID
@@ -38,24 +86,43 @@ export function createApp() {
   app.use(catalogRouter);
   app.use(webhooksRouter);
   app.use(adminRouter);
+  app.use(legalRouter);
+  app.use(publicPagesRouter);
+  app.use(featuresRouter);
+  app.use(v3Router);
+  app.use(offlineReceiptsRouter);
 
-  // Serve the React dashboard (client/dist) — skip in test env
-  if (process.env['NODE_ENV'] !== 'test') {
-    const clientDist = path.resolve(__dirname, '../../client/dist');
-    app.use(express.static(clientDist));
-    // SPA fallback: return index.html for all non-API, non-asset GET requests
-    app.get(/^(?!\/v1\/).*$/, (_req, res) => {
-      const index = path.join(clientDist, 'index.html');
-      res.sendFile(index, (err) => {
-        if (err) {
-          res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } });
-        }
-      });
-    });
+  // Serve the React dashboard (client/dist). Only known SPA routes get index.html;
+  // unknown non-API paths return a real HTTP 404 with the styled "Page not found" view.
+  const clientDist = path.resolve(__dirname, '../../client/dist');
+  const serveSpa = process.env['NODE_ENV'] !== 'test';
+  if (serveSpa) {
+    app.use(express.static(clientDist, { index: false }));
   }
+  app.get(/^(?!\/v1\/).*$/, (req, res, next) => {
+    const p = req.path;
+    if (p.startsWith('/v1/') || p.startsWith('/health')) return next();
+    const index = path.join(clientDist, 'index.html');
+    if (serveSpa && isSpaRoute(p) && fs.existsSync(index)) {
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.sendFile(index);
+    }
+    if (serveSpa && isAssetPath(p)) {
+      return res.status(404).type('text').send('Not found');
+    }
+    // In test env the SPA shell is not served; known SPA routes still answer 200.
+    if (!serveSpa && isSpaRoute(p)) {
+      return res.status(200).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>PegPay</title></head><body><div id="root"></div></body></html>');
+    }
+    return res.status(404).type('html').send(renderNotFoundHtml(p));
+  });
 
-  // 404 handler (API routes only or when client not built)
-  app.use((_req, res) => {
+  // 404 handler (API routes, non-GET methods)
+  app.use((req, res) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') && !req.path.startsWith('/v1/') && req.accepts(['html', 'json']) === 'html') {
+      res.status(404).type('html').send(renderNotFoundHtml(req.path));
+      return;
+    }
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } });
   });
 

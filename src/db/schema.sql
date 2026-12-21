@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS merchants (
   name            TEXT NOT NULL,
   pi_payee_username TEXT NOT NULL,
   webhook_url     TEXT,
+  webhook_secret  TEXT,            -- dedicated whsec_* HMAC signing secret
   buffer_override REAL,            -- NULL = use system default
   rate_limit_tier TEXT NOT NULL DEFAULT 'standard',  -- standard | premium
   fee_model       TEXT NOT NULL DEFAULT 'percentage', -- percentage | subscription | hybrid
@@ -27,9 +28,12 @@ CREATE TABLE IF NOT EXISTS api_keys (
   key_hash    TEXT NOT NULL UNIQUE,  -- SHA-256 of the full raw key
   key_prefix  TEXT NOT NULL,         -- first 12 chars for identification logs
   key_type    TEXT NOT NULL,         -- 'public' | 'secret'
+  label       TEXT,                  -- merchant-defined label
+  env         TEXT NOT NULL DEFAULT 'test', -- 'test' | 'live'
   status      TEXT NOT NULL DEFAULT 'active',  -- active | revoked
-  created_at  INTEGER NOT NULL,
-  revoked_at  INTEGER
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_api_keys_merchant ON api_keys(merchant_id);
@@ -94,6 +98,7 @@ CREATE TABLE IF NOT EXISTS charges (
   failure_reason      TEXT,
   metadata            TEXT,          -- JSON blob
   entitlement_granted INTEGER NOT NULL DEFAULT 0,
+  mode                TEXT NOT NULL DEFAULT 'live',
   created_at          INTEGER NOT NULL,
   approved_at         INTEGER,
   completed_at        INTEGER,
@@ -177,3 +182,168 @@ CREATE TABLE IF NOT EXISTS rate_limit_hits (
   hit_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rate_limit_key ON rate_limit_hits(key, hit_at);
+
+-- ── Self-Serve Merchant Accounts ─────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS merchant_accounts (
+  id            TEXT PRIMARY KEY,
+  merchant_id   TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  email         TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merchant_accounts_email ON merchant_accounts(email);
+CREATE INDEX IF NOT EXISTS idx_merchant_accounts_merchant ON merchant_accounts(merchant_id);
+
+-- ── Refunds ──────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS refunds (
+  id          TEXT PRIMARY KEY,
+  charge_id   TEXT NOT NULL REFERENCES charges(id),
+  merchant_id TEXT NOT NULL REFERENCES merchants(id),
+  usd_amount  REAL NOT NULL,
+  pi_amount   REAL NOT NULL,
+  reason      TEXT,
+  status      TEXT NOT NULL DEFAULT 'recorded', -- recorded | pending | completed | failed
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_charge ON refunds(charge_id);
+CREATE INDEX IF NOT EXISTS idx_refunds_merchant ON refunds(merchant_id);
+
+-- ── Hosted Checkout Links (Feature 1 & 2) ────────────────────────────────────
+CREATE TABLE IF NOT EXISTS checkout_links (
+  id           TEXT PRIMARY KEY,
+  merchant_id  TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  slug         TEXT NOT NULL UNIQUE,
+  title        TEXT NOT NULL,
+  description  TEXT,
+  display_name TEXT NOT NULL,
+  brand_color  TEXT NOT NULL DEFAULT '#0F6B70',
+  product_id   TEXT REFERENCES products(id) ON DELETE SET NULL,
+  usd_amount   REAL NOT NULL,
+  mode         TEXT NOT NULL DEFAULT 'test',
+  active       INTEGER NOT NULL DEFAULT 1,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkout_links_merchant ON checkout_links(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_checkout_links_slug ON checkout_links(slug);
+
+-- ── Recurring Subscriptions & Invoices (Feature 3) ───────────────────────────
+CREATE TABLE IF NOT EXISTS invoices (
+  id               TEXT PRIMARY KEY,
+  merchant_id      TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  customer_handle  TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  description      TEXT,
+  usd_amount       REAL NOT NULL,
+  interval         TEXT NOT NULL DEFAULT 'monthly', -- one_time | weekly | monthly | yearly
+  due_date         INTEGER NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'open',    -- open | paid | overdue | cancelled
+  charge_id        TEXT REFERENCES charges(id) ON DELETE SET NULL,
+  reminder_sent_at INTEGER,
+  reminder_count   INTEGER NOT NULL DEFAULT 0,
+  mode             TEXT NOT NULL DEFAULT 'test',
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status);
+
+-- ── POS Counter / Tablet QR Terminal Charges (v3) ────────────────────────────
+CREATE TABLE IF NOT EXISTS pos_charges (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  charge_id   TEXT NOT NULL REFERENCES charges(id) ON DELETE CASCADE,
+  quote_id    TEXT NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
+  usd_amount  REAL NOT NULL,
+  pi_amount   REAL NOT NULL,
+  pi_usd_rate REAL NOT NULL,
+  note        TEXT,
+  mode        TEXT NOT NULL DEFAULT 'test',
+  status      TEXT NOT NULL DEFAULT 'pending', -- pending | completed | expired | cancelled
+  created_at  INTEGER NOT NULL,
+  paid_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_pos_charges_merchant ON pos_charges(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_pos_charges_charge ON pos_charges(charge_id);
+
+-- ── Instant Merchant Payment Alert Channels & Events (v3) ────────────────────
+CREATE TABLE IF NOT EXISTS alert_channels (
+  id          TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  type        TEXT NOT NULL, -- telegram | discord | push
+  label       TEXT NOT NULL,
+  target      TEXT NOT NULL, -- Discord webhook URL, Telegram botToken:chatId, or push endpoint
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_channels_merchant ON alert_channels(merchant_id);
+
+CREATE TABLE IF NOT EXISTS alert_events (
+  id              TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  channel_id      TEXT REFERENCES alert_channels(id) ON DELETE SET NULL,
+  channel_type    TEXT NOT NULL, -- in_app | telegram | discord | push
+  event_type      TEXT NOT NULL, -- charge.completed | subscription.renewed | refund.recorded | alert.test
+  title           TEXT NOT NULL,
+  message         TEXT NOT NULL,
+  payload         TEXT,          -- JSON payload sent or formatted
+  delivery_status TEXT NOT NULL DEFAULT 'in_app', -- in_app | delivered | failed | queued
+  last_error      TEXT,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alert_events_merchant ON alert_events(merchant_id, created_at DESC);
+
+-- ── Recurring Subscriptions & Renewals (v3) ──────────────────────────────────
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id              TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  customer_handle TEXT NOT NULL,
+  plan_name       TEXT NOT NULL,
+  usd_amount      REAL NOT NULL,
+  interval        TEXT NOT NULL DEFAULT 'monthly', -- weekly | monthly | yearly
+  status          TEXT NOT NULL DEFAULT 'active',  -- active | paused | cancelled
+  adapter         TEXT NOT NULL DEFAULT 'simulated_pirc2', -- simulated_pirc2 | live_pirc2
+  mode            TEXT NOT NULL DEFAULT 'test',    -- test | live
+  next_billing_at INTEGER NOT NULL,
+  last_billed_at  INTEGER,
+  renewal_count   INTEGER NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_merchant ON subscriptions(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_due ON subscriptions(status, next_billing_at);
+
+CREATE TABLE IF NOT EXISTS subscription_renewals (
+  id              TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  merchant_id     TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+  charge_id       TEXT REFERENCES charges(id) ON DELETE SET NULL,
+  invoice_id      TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+  usd_amount      REAL NOT NULL,
+  pi_amount       REAL NOT NULL,
+  adapter         TEXT NOT NULL, -- simulated_pirc2 | live_pirc2
+  status          TEXT NOT NULL DEFAULT 'succeeded', -- succeeded | failed
+  tx_ref          TEXT,
+  error_message   TEXT,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sub_renewals_sub ON subscription_renewals(subscription_id, created_at DESC);
+
+-- ── PegPay M1 Paid Receipt (offline merchant verification) ───────────────────
+-- Non-custodial: records gateway-signed receipts for already-completed payments
+-- and the merchant's offline verification log once it reconciles online.
+CREATE TABLE IF NOT EXISTS paid_receipts (
+  payment_id      TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL,
+  amount_pi       TEXT NOT NULL,
+  txid            TEXT,
+  kid             TEXT NOT NULL,
+  payload         TEXT NOT NULL,
+  signed_at       INTEGER NOT NULL,
+  verified_at     INTEGER,
+  reconciled_at   INTEGER,
+  reconcile_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_paid_receipts_merchant ON paid_receipts(merchant_id);

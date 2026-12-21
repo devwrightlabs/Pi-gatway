@@ -1,18 +1,31 @@
 import { Request, Response, NextFunction } from 'express';
 import { getSession } from './session-store';
+import { readSessionCookie } from './cookies';
 
 /**
- * Require a valid PiPeg session token (Bearer ppsg_<session_id>).
+ * Extract the dashboard session token from `Authorization: Bearer <token>`
+ * or, if absent, from the `pipeg_session` cookie.
+ */
+export function extractSessionToken(req: Request): string | null {
+  const authHeader = req.headers['authorization'];
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const t = authHeader.slice('Bearer '.length).trim();
+    if (t) return t;
+  }
+  return readSessionCookie(req.headers['cookie']);
+}
+
+/**
+ * Require a valid PegPay session token (Bearer ppsg_<session_id> or pipeg_session cookie).
  * Sets req.session on the request for downstream route handlers.
  */
 export function requireSession(req: Request, res: Response, next: NextFunction): void {
-  const authHeader = req.headers['authorization'];
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Missing Bearer session token' } });
+  const token = extractSessionToken(req);
+  if (!token) {
+    res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Missing Bearer session token or session cookie' } });
     return;
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
   // Strip "ppsg_" prefix if present
   const sessionId = token.startsWith('ppsg_') ? token.slice(5) : token;
 

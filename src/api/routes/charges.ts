@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { validateRefundRequest } from '../refundValidation';
 import { asyncHandler } from '../errors';
-import { requireMerchantAuth } from '../middleware/auth';
+import { requireMerchantAuth, requirePublicOrSecretAuth } from '../middleware/auth';
 import { merchantRateLimit } from '../middleware/rate-limit';
 import {
   createCharge,
@@ -9,6 +10,9 @@ import {
   completeCharge,
   failCharge,
   getCharge,
+  listCharges,
+  refundCharge,
+  listRefunds,
 } from '../../payment/service';
 
 const router = Router();
@@ -26,12 +30,15 @@ const approveSchema = z.object({
 const completeSchema = z.object({
   piPaymentId: z.string().min(1).max(256),
   txid: z.string().min(1).max(256),
-  paidPiAmount: z.number().positive(),
+  paidPiAmount: z.number().positive().optional(),
+  paidPi: z.number().positive().optional(),
+}).refine((d) => d.paidPiAmount !== undefined || d.paidPi !== undefined, {
+  message: 'paidPiAmount (or paidPi) is required',
 });
 
 router.post(
   '/v1/charges',
-  requireMerchantAuth,
+  requirePublicOrSecretAuth,
   merchantRateLimit,
   asyncHandler(async (req, res) => {
     const body = createChargeSchema.parse(req.body);
@@ -61,6 +68,7 @@ router.post(
       idempotencyKey,
       productRef: body.productRef,
       metadata: body.metadata,
+      mode: (req as typeof req & { apiKeyEnv?: 'test' | 'live' }).apiKeyEnv ?? 'test',
     });
 
     res.status(201).json(serializeCharge(charge));
@@ -93,7 +101,7 @@ router.post(
       merchantId: req.merchantId!,
       piPaymentId: body.piPaymentId,
       txid: body.txid,
-      paidPiAmount: body.paidPiAmount,
+      paidPiAmount: (body.paidPiAmount ?? body.paidPi)!,
     });
     res.json(serializeCharge(charge));
   }),
@@ -111,6 +119,15 @@ router.post(
       body.reason ?? 'Cancelled by merchant',
     );
     res.json(serializeCharge(charge));
+  }),
+);
+
+router.get(
+  '/v1/charges',
+  requireMerchantAuth,
+  asyncHandler(async (req, res) => {
+    const charges = listCharges(req.merchantId!);
+    res.json({ charges });
   }),
 );
 
@@ -143,5 +160,56 @@ function serializeCharge(charge: Awaited<ReturnType<typeof getCharge>>) {
     failedAt: charge.failedAt,
   };
 }
+
+const refundSchema = z.object({
+  usdAmount: z.number().positive().optional(),
+  reason: z.string().max(512).optional(),
+  fullRefund: z.boolean().optional(),
+});
+
+router.post(
+  '/v1/charges/:id/refund',
+  requireMerchantAuth,
+  merchantRateLimit,
+  asyncHandler(async (req, res) => {
+    const rawBody = (req.body ?? {}) as unknown;
+    const validationError = validateRefundRequest(rawBody);
+    if (validationError) {
+      res.status(400).json(validationError);
+      return;
+    }
+    const body = refundSchema.parse(rawBody);
+    const { refund, charge } = await refundCharge({
+      chargeId: req.params['id']!,
+      merchantId: req.merchantId!,
+      usdAmount: body.usdAmount,
+      reason: body.reason,
+    });
+    res.status(201).json({
+      refund,
+      charge: serializeCharge(charge),
+    });
+  }),
+);
+
+router.get(
+  '/v1/refunds',
+  requireMerchantAuth,
+  asyncHandler(async (req, res) => {
+    const refunds = listRefunds(req.merchantId!);
+    res.json({ refunds });
+  }),
+);
+
+router.get(
+  '/v1/charges/:id/refunds',
+  requireMerchantAuth,
+  asyncHandler(async (req, res) => {
+    // Verify charge exists and belongs to this merchant
+    getCharge(req.params['id']!, req.merchantId!);
+    const refunds = listRefunds(req.merchantId!, req.params['id']!);
+    res.json({ refunds });
+  }),
+);
 
 export { router as chargesRouter };

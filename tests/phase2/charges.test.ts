@@ -12,6 +12,7 @@ import {
   ChargeNotFoundError,
   ChargeStateError,
   DuplicateChargeError,
+  UnderpaymentError,
 } from '../../src/payment/types';
 
 beforeEach(() => {
@@ -168,7 +169,7 @@ describe('completeCharge', () => {
     expect(second.entitlementGranted).toBe(true);
   });
 
-  test('rejects payment outside tolerance → status=rejected, no entitlement', async () => {
+  test('rejects underpayment with UnderpaymentError and never grants entitlement', async () => {
     const { merchant } = createTestMerchant();
     const piClient = createMockPiClient();
     const { charge, paymentId } = await makeQuoteAndCharge(merchant.id, piClient);
@@ -179,17 +180,19 @@ describe('completeCharge', () => {
     // Pay way less than quoted (90% deficit)
     const badAmount = charge.piAmountQuoted * 0.1;
     piClient.seedPayment(makePiPayment(paymentId, badAmount));
-    const rejected = await completeCharge({
-      chargeId: charge.id,
-      merchantId: merchant.id,
-      piPaymentId: paymentId,
-      txid: 'tx-bad',
-      paidPiAmount: badAmount,
-    });
+    await expect(
+      completeCharge({
+        chargeId: charge.id,
+        merchantId: merchant.id,
+        piPaymentId: paymentId,
+        txid: 'tx-bad',
+        paidPiAmount: badAmount,
+      }),
+    ).rejects.toThrow(UnderpaymentError);
 
-    expect(rejected.status).toBe('rejected');
-    expect(rejected.entitlementGranted).toBe(false);
-    expect(rejected.failureReason).toMatch(/tolerance/);
+    const unchanged = getCharge(charge.id, merchant.id);
+    expect(unchanged.status).toBe('approved');
+    expect(unchanged.entitlementGranted).toBe(false);
   });
 
   test('does not double-grant entitlement on double complete', async () => {

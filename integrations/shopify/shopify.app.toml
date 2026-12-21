@@ -1,0 +1,13 @@
+name = "PegPay Pi Network Payments"
+client_id = "YOUR_SHOPIFY_CLIENT_ID"
+application_url = "https://pi-gateway-app.pages.dev"
+embedded = true
+
+[access_scopes]
+scopes = "read_orders,write_orders"
+
+[webhooks]
+api_version = "2025-01"
+
+[build]
+automatically_update_urls_on_dev = true
