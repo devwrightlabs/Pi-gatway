@@ -3,7 +3,7 @@ import { getDb, nowMs } from '../db';
 import { getConfig } from '../config';
 import { Charge } from '../payment/types';
 import { WebhookPayload, WebhookEventType, WebhookDelivery, DeliveryStatus } from './types';
-import { buildSignatureHeader } from './verify';
+import { buildSignatureHeader, buildTimestampedSignatureHeader } from './verify';
 import { ensureMerchantWebhookSecret, getMerchant as getMerchantSvc } from '../merchants/service';
 import { validateWebhookUrl } from './ssrf';
 import { audit } from '../audit';
@@ -73,6 +73,12 @@ export async function attemptDelivery(
   const db = getDb();
   const cfg = getConfig();
   const now = nowMs();
+
+  // Fresh timestamp per attempt: t=<unix>,v1=HMAC(secret, t + "." + rawBody)
+  const secretRow = db
+    .prepare('SELECT m.webhook_secret AS secret FROM webhook_deliveries wd JOIN merchants m ON m.id = wd.merchant_id WHERE wd.id = ?')
+    .get(deliveryId) as { secret: string | null } | undefined;
+  if (secretRow?.secret) signature = buildTimestampedSignatureHeader(payloadJson, secretRow.secret);
 
   const ssrfCheck = validateWebhookUrl(webhookUrl);
   if (!ssrfCheck.ok) {

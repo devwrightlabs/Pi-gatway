@@ -1,5 +1,5 @@
 /**
- * PiPeg Drop-in Browser SDK (IIFE / UMD)
+ * PegPay Drop-in Browser SDK (IIFE / UMD)
  * Served at GET /sdk/v1/pipeg.js, GET /sdk/pipeg.js, and GET /pipeg-embed.js
  */
 export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
@@ -46,7 +46,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
-          var msg = (data && data.error && data.error.message) || ('PiPeg request failed (HTTP ' + res.status + ')');
+          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');
           var err = new Error(msg);
           err.status = res.status;
           err.code = data && data.error && data.error.code;
@@ -78,7 +78,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
         return new Promise(function (resolve, reject) {
           window.Pi.createPayment({
             amount: quote.piAmount,
-            memo: opts.memo || ('PiPeg payment $' + Number(quote.usdAmount).toFixed(2)),
+            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),
             metadata: { chargeId: charge.id, quoteId: quote.id }
           }, {
             onReadyForServerApproval: function (paymentId) {
@@ -116,7 +116,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
         });
       }
 
-      // Outside Pi Browser: open hosted PiPeg checkout URL or return checkout session
+      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session
       if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {
         window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');
       }

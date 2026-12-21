@@ -1,0 +1,10 @@
+# PegPay Cloudflare Worker deployment config.
+# Production deploys still require Brenden's explicit go-ahead.
+name = "pi-gateway"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Every 5 minutes: retry pending webhook deliveries (exponential backoff, max 6 attempts)
+# and run due subscription renewals.
+[triggers]
+crons = ["*/5 * * * *"]

@@ -288,7 +288,7 @@ export const DevTab: React.FC<{
   PiPeg.mountButton('#pi-pay-btn', { usdAmount: 19.99, label: 'Pay $19.99 with Pi' });
 </script>`;
 
-  const esmSnippet = `import PiPeg from '@devwrightlabs/pipeg-sdk';
+  const esmSnippet = `import PegPay from '@devwrightlabs/pipeg-sdk';
 PiPeg.init({ publishableKey: '${sdkKeyPlaceholder}', apiBase: '${origin}' });
 await PiPeg.pay({ usdAmount: 19.99, customerHandle: '@pioneer' });`;
 

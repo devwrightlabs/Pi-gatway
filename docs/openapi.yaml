@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: PiPeg Payment Service
+  title: PegPay Payment Service
   version: 1.0.0
   description: |
     USD-pegged Pi Network payment rails. Merchants create quotes, collect Pi Network
@@ -20,7 +20,7 @@ info:
     **Versioning**
     All endpoints are prefixed `/v1`. Breaking changes will use `/v2`.
   contact:
-    name: PiPeg Support
+    name: PegPay Support
   license:
     name: MIT
 

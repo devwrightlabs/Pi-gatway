@@ -73,8 +73,14 @@ export function computePiAmount(
     throw new RangeError(`buffer must be in [0, 1], got ${buffer}`);
   }
 
-  const raw = (usdAmount / piUsdRate) * (1 + buffer);
-  const piAmount = ceilTo6(raw);
+  // Integer math: cents / rate(12dp) * (1 + buffer(6dp)), ceiling to 6 decimal places.
+  const cents = decimalToScaled(usdAmount, 2);
+  const rate = decimalToScaled(piUsdRate, 12);
+  const buf = decimalToScaled(buffer, 6);
+  // micro-Pi (6dp) = cents/100 / (rate/1e12) * (1e6+buf)/1e6 * 1e6
+  const numerator = cents * (1_000_000n + buf) * 1_000_000_000_000n;
+  const denominator = 100n * rate;
+  const piAmount = scaledToNumber(ceilDiv(numerator, denominator), 6);
 
   return {
     piAmount,
@@ -87,9 +93,6 @@ export function computePiAmount(
 }
 
 /** Ceiling to 6 decimal places (Pi Network precision). */
-function ceilTo6(n: number): number {
-  return Math.ceil(n * 1_000_000) / 1_000_000;
-}
 
 /**
  * Check whether a paid amount is within the allowed tolerance of the quoted amount.
@@ -103,4 +106,56 @@ export function isWithinTolerance(
   if (quotedPi <= 0 || paidPi < 0) return false;
   const minAcceptable = quotedPi * (1 - tolerance);
   return piToStroops(paidPi) >= piToStroops(minAcceptable);
+}
+
+/**
+ * Exact decimal -> scaled BigInt without float multiplication.
+ * Rounds half-up at the scale boundary. Accepts numbers or decimal strings.
+ */
+export function decimalToScaled(value: number | string, scale: number): bigint {
+  let s = typeof value === 'string' ? value.trim() : String(value);
+  if (/e/i.test(s)) s = Number(value).toFixed(scale + 6);
+  let neg = false;
+  if (s.startsWith('-')) { neg = true; s = s.slice(1); }
+  if (!/^\d*(\.\d*)?$/.test(s) || s === '' || s === '.') throw new RangeError('Invalid decimal: ' + String(value));
+  const parts = s.split('.');
+  const w = parts[0] ?? '';
+  const f = parts[1] ?? '';
+  const frac = (f + '0'.repeat(scale)).slice(0, scale);
+  let n = BigInt(w || '0') * 10n ** BigInt(scale) + BigInt(frac || '0');
+  if (f.length > scale && Number(f[scale]) >= 5) n += 1n;
+  return neg ? -n : n;
+}
+
+function ceilDiv(a: bigint, b: bigint): bigint {
+  return (a + b - 1n) / b;
+}
+
+function scaledToNumber(n: bigint, scale: number): number {
+  const negative = n < 0n;
+  const abs = negative ? -n : n;
+  const base = 10n ** BigInt(scale);
+  const num = Number(abs / base) + Number(abs % base) / Number(base);
+  return negative ? -num : num;
+}
+
+/**
+ * Proportional refund in Pi: refundUsd / chargeUsd * paidPi, rounded half-up to 6 dp.
+ * Exact integer cents/stroops math (no float division). A full refund returns paidPi exactly.
+ */
+export function proportionalRefundPi(refundUsd: number, chargeUsd: number, paidPi: number): number {
+  const rc = decimalToScaled(refundUsd, 2);
+  const cc = decimalToScaled(chargeUsd, 2);
+  const paidStroops = decimalToScaled(paidPi, 7);
+  if (cc <= 0n) return 0;
+  if (rc >= cc) return stroopsToPi(paidStroops);
+  const micro = (rc * paidStroops * 2n + cc * 10n) / (cc * 20n);
+  return scaledToNumber(micro, 6);
+}
+
+/** Sum USD values exactly in integer cents. */
+export function sumUsdCentsExact(values: number[]): number {
+  let total = 0n;
+  for (const v of values) if (isFinite(v)) total += decimalToScaled(v, 2);
+  return scaledToNumber(total, 2);
 }

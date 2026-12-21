@@ -1,7 +1,7 @@
 {
   "name": "pipeg",
   "version": "0.1.0",
-  "description": "Pi Network USD-pegged payment rails — PiPeg service",
+  "description": "Pi Network USD-pegged payment rails — PegPay service",
   "main": "dist/server.js",
   "scripts": {
     "build": "tsc && node -e \"const fs=require('fs');fs.mkdirSync('dist/db',{recursive:true});fs.copyFileSync('src/db/schema.sql','dist/db/schema.sql');\" && npm run build:client",

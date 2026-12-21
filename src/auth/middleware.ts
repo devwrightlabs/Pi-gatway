@@ -16,7 +16,7 @@ export function extractSessionToken(req: Request): string | null {
 }
 
 /**
- * Require a valid PiPeg session token (Bearer ppsg_<session_id> or pipeg_session cookie).
+ * Require a valid PegPay session token (Bearer ppsg_<session_id> or pipeg_session cookie).
  * Sets req.session on the request for downstream route handlers.
  */
 export function requireSession(req: Request, res: Response, next: NextFunction): void {

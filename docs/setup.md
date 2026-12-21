@@ -1,4 +1,4 @@
-# PiPeg Setup & Configuration
+# PegPay Setup & Configuration
 
 ## Prerequisites
 
@@ -50,7 +50,7 @@ node dist/server.js
 
 ## Database
 
-PiPeg uses SQLite with WAL mode. The schema is applied automatically on startup.
+PegPay uses SQLite with WAL mode. The schema is applied automatically on startup.
 
 **Backup**: Copy the `.db` file while the server is stopped, or use SQLite's
 online backup API. WAL mode means reads never block writes.
@@ -76,7 +76,7 @@ are called.
 
 ## Deploying
 
-PiPeg is a standard Express app. It can be deployed on any Linux host:
+PegPay is a standard Express app. It can be deployed on any Linux host:
 
 1. Set all required environment variables (especially `PI_API_KEY` and
    `OPERATOR_ADMIN_KEY`)
@@ -131,4 +131,4 @@ real Pi payments from real users in your jurisdiction, consult a lawyer regardin
 - KYC/AML obligations
 - Consumer protection rules
 
-PiPeg is provided as infrastructure — compliance is the operator's responsibility.
+PegPay is provided as infrastructure — compliance is the operator's responsibility.

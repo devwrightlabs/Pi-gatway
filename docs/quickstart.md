@@ -1,6 +1,6 @@
-# PiPeg Quickstart
+# PegPay Quickstart
 
-PiPeg is a USD-pegged Pi Network payment service. You get a REST API to create
+PegPay is a USD-pegged Pi Network payment service. You get a REST API to create
 price quotes, run the Pi SDK payment flow, and receive webhook callbacks when
 payments complete.
 
@@ -158,10 +158,10 @@ Content-Type: application/json
 }
 ```
 
-Each delivery includes an `X-PiPeg-Signature` header:
+Each delivery includes a timestamped `X-PiPeg-Signature` header:
 
 ```
-X-PiPeg-Signature: sha256=<64-char-hex>
+X-PiPeg-Signature: t=<unix seconds>,v1=<64-char-hex>
 ```
 
 Verify it using HMAC-SHA256 with your signing secret (the SHA-256 of your secret
@@ -172,11 +172,14 @@ import crypto from 'crypto';
 
 function verifyWebhook(rawBody: string, signatureHeader: string, secretKey: string): boolean {
   const signingSecret = crypto.createHash('sha256').update(secretKey).digest('hex');
-  const expected = 'sha256=' + crypto
+  const parts = Object.fromEntries(signatureHeader.split(',').map((p) => p.trim().split('=', 2)));
+  const t = Number(parts.t);
+  if (!Number.isFinite(t) || Math.abs(Date.now() / 1000 - t) > 300) return false; // replay protection
+  const expected = crypto
     .createHmac('sha256', signingSecret)
-    .update(rawBody)
+    .update(parts.t + '.' + rawBody)
     .digest('hex');
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatureHeader));
+  return !!parts.v1 && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(parts.v1));
 }
 ```
 
@@ -233,7 +236,7 @@ with `Retry-After` and `X-RateLimit-*` headers.
 ## Full flow diagram
 
 ```
-Client App               Your Server              PiPeg API            Pi Network
+Client App               Your Server              PegPay API            Pi Network
 ─────────                ───────────              ─────────            ──────────
   │                           │                       │                     │
   │  user wants to buy        │                       │                     │
@@ -273,7 +276,7 @@ Content-Type: application/json
 }
 ```
 
-Omit `usdAmount` to refund the full remaining balance. Pi Gateway updates the charge
+Omit `usdAmount` to refund the full remaining balance. PegPay updates the charge
 status to `partially_refunded` or `refunded`, records the refund in the audit log,
 and enqueues a signed `charge.refunded` webhook if configured.
 

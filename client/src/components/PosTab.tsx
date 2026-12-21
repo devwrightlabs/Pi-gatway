@@ -4,11 +4,14 @@ import {
   getPosCharge,
   listPosCharges,
   simulatePosCharge,
+  isLoggedIn,
+  signIn,
   type PosCharge,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { QrCodeSvg } from './QrCode';
 import { CheckIcon, CopyIcon } from './Icons';
+import { OfflineVerifier } from './OfflineVerifier';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -31,8 +34,35 @@ export const PosTab: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [amountError, setAmountError] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
+  const [authed, setAuthed] = useState<boolean>(() => isLoggedIn());
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+
+  const handlePiSignIn = async () => {
+    setSigningIn(true);
+    setSignInError(null);
+    try {
+      const Pi = (window as unknown as { Pi?: { init(o: { version: string }): Promise<void>; authenticate(s: string[], cb: () => void): Promise<{ accessToken?: string }> } }).Pi;
+      if (!Pi) throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
+      await Pi.init({ version: '2.0' });
+      const auth = await Pi.authenticate(['username'], () => {});
+      if (!auth?.accessToken) throw new Error('Pi Wallet did not return a sign-in token. Please try again.');
+      await signIn(auth.accessToken);
+      setAuthed(true);
+    } catch (e) {
+      setSignInError(e instanceof Error ? e.message : 'Sign-in could not complete.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   const loadRecent = useCallback(async () => {
+    if (!authed) {
+      // Signed out: never call session-only endpoints (avoids 401s on load).
+      setRecent([]);
+      setLoadingRecent(false);
+      return;
+    }
     setLoadingRecent(true);
     setError(null);
     try {
@@ -43,7 +73,7 @@ export const PosTab: React.FC<{
     } finally {
       setLoadingRecent(false);
     }
-  }, [mode]);
+  }, [mode, authed]);
 
   useEffect(() => {
     loadRecent();
@@ -279,6 +309,8 @@ export const PosTab: React.FC<{
         </section>
       )}
 
+      <OfflineVerifier onToast={onToast} />
+
       {/* Recent POS sales */}
       <section className="space-y-2">
         <h3 className="text-[14px] font-semibold text-[#0F172A]">Recent POS sales</h3>
@@ -322,10 +354,28 @@ export const PosTab: React.FC<{
       <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
         <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-5 flex-1">
           <div className="mb-4 flex items-center justify-between">
-            <a href="/" className="text-[13px] font-semibold text-[#0F6B70]">← Dashboard</a>
-            <span className="text-[13px] font-bold text-[#0F172A]">PiPeg POS</span>
+            {authed ? <a href="/" className="text-[13px] font-semibold text-[#0F6B70]">← Dashboard</a> : <span />}
+            <span className="text-[13px] font-bold text-[#0F172A]">PegPay POS</span>
           </div>
-          {content}
+          {!authed ? (
+            <section className="rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-4 mt-6" aria-labelledby="pos-signin-title">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F5EFE6] text-[#0F6B70] flex items-center justify-center text-[24px]" aria-hidden="true">π</div>
+              <h1 id="pos-signin-title" className="text-[20px] font-bold text-[#0F172A]">Sign in to open your POS</h1>
+              <p className="text-[14px] text-[#475569] leading-relaxed">Use your Pi account to take counter payments and check offline receipts for your shop.</p>
+              {signInError && <p role="alert" className="text-[13px] font-medium text-[#B91C1C]">{signInError}</p>}
+              <button
+                type="button"
+                onClick={handlePiSignIn}
+                disabled={signingIn}
+                className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold disabled:opacity-60"
+              >
+                {signingIn ? 'Opening Pi Wallet...' : 'Sign in with Pi'}
+              </button>
+              <p className="text-[13px] text-[#64748B]">PegPay never asks for your wallet passphrase.</p>
+            </section>
+          ) : (
+            content
+          )}
         </div>
       </div>
     );

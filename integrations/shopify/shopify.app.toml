@@ -1,4 +1,4 @@
-name = "PiPeg Pi Network Payments"
+name = "PegPay Pi Network Payments"
 client_id = "YOUR_SHOPIFY_CLIENT_ID"
 application_url = "https://pi-gateway-app.pages.dev"
 embedded = true

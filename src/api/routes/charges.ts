@@ -68,6 +68,7 @@ router.post(
       idempotencyKey,
       productRef: body.productRef,
       metadata: body.metadata,
+      mode: (req as typeof req & { apiKeyEnv?: 'test' | 'live' }).apiKeyEnv ?? 'test',
     });
 
     res.status(201).json(serializeCharge(charge));

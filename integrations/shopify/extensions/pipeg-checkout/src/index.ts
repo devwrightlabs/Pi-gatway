@@ -1,6 +1,6 @@
 /**
- * Shopify Checkout UI Extension — PiPeg (Pay with Pi)
- * Creates a USD-pegged PiPeg hosted checkout session and verifies HMAC webhooks.
+ * Shopify Checkout UI Extension — PegPay (Pay with Pi)
+ * Creates a USD-pegged PegPay hosted checkout session and verifies HMAC webhooks.
  */
 
 export interface ShopifyPiPegConfig {
@@ -24,7 +24,7 @@ export async function startShopifyPiPayment(
     }),
   });
   if (!res.ok) {
-    throw new Error(`PiPeg checkout failed (HTTP ${res.status})`);
+    throw new Error(`PegPay checkout failed (HTTP ${res.status})`);
   }
   const data = (await res.json()) as {
     charge: { id: string };

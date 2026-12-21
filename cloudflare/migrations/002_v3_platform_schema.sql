@@ -207,3 +207,18 @@ CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_id)
 CREATE INDEX IF NOT EXISTS idx_audit_merchant ON audit_log(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_merchant_accounts_merchant ON merchant_accounts(merchant_id);
+
+-- ── PegPay M1 Paid Receipt (offline merchant verification) ───────────────────
+CREATE TABLE IF NOT EXISTS paid_receipts (
+  payment_id      TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL,
+  amount_pi       TEXT NOT NULL,
+  txid            TEXT,
+  kid             TEXT NOT NULL,
+  payload         TEXT NOT NULL,
+  signed_at       INTEGER NOT NULL,
+  verified_at     INTEGER,
+  reconciled_at   INTEGER,
+  reconcile_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_paid_receipts_merchant ON paid_receipts(merchant_id);

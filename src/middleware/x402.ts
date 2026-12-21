@@ -13,9 +13,9 @@ export interface PipegX402Options {
   priceUsd: number;
   /** Human-readable description of the protected resource. */
   description?: string;
-  /** Base URL of the PiPeg gateway (defaults to request origin). */
+  /** Base URL of the PegPay gateway (defaults to request origin). */
   apiBase?: string;
-  /** Optional custom charge verifier (defaults to in-process DB check when running inside PiPeg). */
+  /** Optional custom charge verifier (defaults to in-process DB check when running inside PegPay). */
   verifyCharge?: (chargeId: string, merchantId: string) => Promise<X402VerificationResult>;
 }
 
@@ -138,7 +138,7 @@ export async function createX402Challenge(params: {
  * and AI-agent Pi micro-payments.
  */
 export function pipegX402(options: PipegX402Options): RequestHandler {
-  const description = options.description ?? 'Paid API resource via PiPeg x402';
+  const description = options.description ?? 'Paid API resource via PegPay x402';
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {

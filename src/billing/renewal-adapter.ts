@@ -273,7 +273,7 @@ export class LivePiRC2RenewalAdapter implements SubscriptionRenewalAdapter {
       subscriptionId: sub.id,
       allowanceId: allowance.allowanceId,
       piAmount: sub.usd_amount,
-      memo: `PiPeg renewal ${sub.id}`,
+      memo: `PegPay renewal ${sub.id}`,
     });
     throw new Error('PiRC2 Mainnet settlement handler pending Mainnet launch');
   }

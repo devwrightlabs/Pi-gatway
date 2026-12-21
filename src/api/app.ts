@@ -15,6 +15,8 @@ import { publicPagesRouter, isSpaRoute, isAssetPath, renderNotFoundHtml } from '
 import { featuresRouter } from './routes/features';
 import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
+import { offlineReceiptsRouter } from './routes/offline-receipts';
+import { PEGPAY_SW_JS } from '../offline/service-worker';
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -35,11 +37,41 @@ export function createApp() {
   // Security headers
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    // NOTE: No X-Frame-Options — Pi Gateway must be embeddable in the Pi Browser
+    // NOTE: No X-Frame-Options — PegPay must be embeddable in the Pi Browser
     // (PiNet). Framing is controlled solely by CSP frame-ancestors below.
     res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
+  });
+
+  // /api/v1/* is an alias of /v1/* (SDK docs and external clients use both).
+  app.use((req, _res, next) => {
+    if (req.url === '/api/v1' || req.url.startsWith('/api/v1/') || req.url.startsWith('/api/v1?')) {
+      req.url = req.url.slice('/api'.length);
+    }
+    next();
+  });
+
+  // CORS preflight — always answer cleanly (never 404/500).
+  app.use((req, res, next) => {
+    if (req.method === 'OPTIONS') {
+      const origin = req.headers.origin;
+      res.setHeader('Access-Control-Allow-Origin', origin && (origin.startsWith('https://') || origin.startsWith('http://localhost')) ? origin : '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof');
+      res.setHeader('Vary', 'Origin');
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Offline-first POS / receipt service worker (scope '/').
+  app.get('/pegpay-sw.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.send(PEGPAY_SW_JS);
   });
 
   // Request ID
@@ -58,6 +90,7 @@ export function createApp() {
   app.use(publicPagesRouter);
   app.use(featuresRouter);
   app.use(v3Router);
+  app.use(offlineReceiptsRouter);
 
   // Serve the React dashboard (client/dist). Only known SPA routes get index.html;
   // unknown non-API paths return a real HTTP 404 with the styled "Page not found" view.
@@ -79,7 +112,7 @@ export function createApp() {
     }
     // In test env the SPA shell is not served; known SPA routes still answer 200.
     if (!serveSpa && isSpaRoute(p)) {
-      return res.status(200).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>PiPeg</title></head><body><div id="root"></div></body></html>');
+      return res.status(200).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>PegPay</title></head><body><div id="root"></div></body></html>');
     }
     return res.status(404).type('html').send(renderNotFoundHtml(p));
   });

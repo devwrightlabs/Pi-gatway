@@ -24,7 +24,7 @@ export function pipegX402(config: PipegX402Config) {
     throw new Error('pipegX402 requires a server-side secretKey starting with sk_test_ or sk_live_.');
   }
   const apiBase = (config.apiBase ?? 'https://pi-gateway-app.pages.dev').replace(/\/+$/, '');
-  const description = config.description ?? 'Paid API resource via PiPeg x402';
+  const description = config.description ?? 'Paid API resource via PegPay x402';
 
   return async function x402Middleware(req: HttpReq, res: HttpRes, next: () => void): Promise<void> {
     const rawProof = req.headers['x-payment-proof'];
@@ -50,7 +50,7 @@ export function pipegX402(config: PipegX402Config) {
       }
     }
 
-    // Issue HTTP 402 Payment Required with fresh live-priced PiPeg quote & charge
+    // Issue HTTP 402 Payment Required with fresh live-priced PegPay quote & charge
     const quoteRes = await fetch(`${apiBase}/v1/quotes`, {
       method: 'POST',
       headers: {
@@ -92,7 +92,7 @@ export function pipegX402(config: PipegX402Config) {
     res.setHeader('WWW-Authenticate', 'PiPeg-x402');
     res.setHeader('X-Payment-Required', JSON.stringify(challenge));
     res.status(402).json({
-      error: { code: 'PAYMENT_REQUIRED', message: 'Settle the PiPeg charge and retry with X-Payment-Proof: <chargeId>.' },
+      error: { code: 'PAYMENT_REQUIRED', message: 'Settle the PegPay charge and retry with X-Payment-Proof: <chargeId>.' },
       paymentRequired: challenge,
     });
   };

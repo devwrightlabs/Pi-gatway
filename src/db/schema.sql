@@ -330,3 +330,20 @@ CREATE TABLE IF NOT EXISTS subscription_renewals (
   created_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sub_renewals_sub ON subscription_renewals(subscription_id, created_at DESC);
+
+-- ── PegPay M1 Paid Receipt (offline merchant verification) ───────────────────
+-- Non-custodial: records gateway-signed receipts for already-completed payments
+-- and the merchant's offline verification log once it reconciles online.
+CREATE TABLE IF NOT EXISTS paid_receipts (
+  payment_id      TEXT PRIMARY KEY,
+  merchant_id     TEXT NOT NULL,
+  amount_pi       TEXT NOT NULL,
+  txid            TEXT,
+  kid             TEXT NOT NULL,
+  payload         TEXT NOT NULL,
+  signed_at       INTEGER NOT NULL,
+  verified_at     INTEGER,
+  reconciled_at   INTEGER,
+  reconcile_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_paid_receipts_merchant ON paid_receipts(merchant_id);

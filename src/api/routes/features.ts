@@ -1,5 +1,5 @@
 /**
- * Pi Gateway (PiPeg) Merchant Features v2:
+ * PegPay Merchant Features v2:
  *
  * 1. Hosted Pi Checkout Link Builder (/v1/dashboard/checkout-links, /v1/public/checkout/:slug)
  * 2. Embeddable "Pay with Pi" Button & JS Snippet support (uses checkout links & catalog)

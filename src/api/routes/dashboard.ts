@@ -1,5 +1,5 @@
 /**
- * Dashboard API routes for the PiPeg developer console.
+ * Dashboard API routes for the PegPay developer console.
  *
  * POST /v1/auth/signin       – Sign in with Pi Auth (Pi App Studio exchange) — sole sign-in method
  * POST /v1/auth/signout      – Invalidate session (alias: /v1/auth/logout)
@@ -115,7 +115,7 @@ router.post(
 
     if (!merchantId) {
       const created = createMerchant({
-        name: `${identity.username}'s Pi Gateway Account`,
+        name: `${identity.username}'s PegPay Account`,
         piPayeeUsername: identity.username,
         rateLimitTier: 'standard',
         keyEnv: 'test',
@@ -526,7 +526,7 @@ router.post(
     // Live: return payment descriptor for Pi SDK
     const paymentDescriptor = {
       amount: piAmount,
-      memo: 'PiPeg Pro subscription',
+      memo: 'PegPay Pro subscription',
       metadata: {
         type: 'pipeg_pro_upgrade',
         piUid: session.piUid,

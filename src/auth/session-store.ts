@@ -1,5 +1,5 @@
 /**
- * Lightweight session store backed by SQLite (same zero-infra philosophy as the rest of PiPeg).
+ * Lightweight session store backed by SQLite (same zero-infra philosophy as the rest of PegPay).
  * Sessions are JWTs validated against a DB record so we can invalidate them on logout/upgrade.
  */
 

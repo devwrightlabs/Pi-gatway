@@ -1,5 +1,5 @@
 /**
- * Public, unauthenticated phone-native pages for Pi Gateway (PiPeg):
+ * Public, unauthenticated phone-native pages for PegPay:
  *   /pricing, /docs, /checkout (Sandbox Preview), /refund, and the styled 404 view.
  * Also exports the shared page shell + route classifier used by app.ts so that
  * unknown paths return a real HTTP 404 instead of silently serving the homepage.
@@ -61,7 +61,7 @@ const PAGE_CSS = [
 export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string): string {
   const header = headerBack
     ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
-    : '<a class="brand" href="/"><span class="mark" aria-hidden="true">π</span>PiPeg</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
+    : '<a class="brand" href="/"><span class="mark" aria-hidden="true">π</span>PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
   const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
   return [
     '<!doctype html>',
@@ -71,7 +71,7 @@ export function renderPublicShell(title: string, bodyHtml: string, headerBack?: 
     '  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />',
     '  <meta name="theme-color" content="#F8FAFC" />',
   '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />',
-    '  <title>' + title + ' — PiPeg (DevWright Labs)</title>',
+    '  <title>' + title + ' — PegPay (DevWright Labs)</title>',
     '  <style>' + PAGE_CSS + '</style>',
     '</head>',
     '<body>',
@@ -85,7 +85,7 @@ export function renderPublicShell(title: string, bodyHtml: string, headerBack?: 
     '        <a href="/">Home</a>',
     '        ' + links,
     '      </nav>',
-    '      <p>Pi Gateway (PiPeg) by DevWright Labs. Effective ' + EFFECTIVE_DATE + '.</p>',
+    '      <p>PegPay by DevWright Labs. Effective ' + EFFECTIVE_DATE + '.</p>',
     '    </footer>',
     '  </div>',
     '</body>',
@@ -120,7 +120,7 @@ export const DOCS_BODY = [
   '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
   '<section class="card">',
   '  <h2>1. Get your API keys</h2>',
-  '  <p>Sign in with Pi on the <a href="/">PiPeg dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
+  '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
   '  <h2>2. Browser SDK — <code>/sdk/v1/pipeg.js</code></h2>',
   '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
   '&lt;script&gt;',
@@ -144,14 +144,14 @@ export const DOCS_BODY = [
   '  -H "Authorization: Bearer sk_test_..." \\',
   '  -H "Content-Type: application/json" \\',
   "  -d '{ \"quoteId\": \"QUOTE_ID\" }'</pre>",
-  '  <p>Approve and complete the Pi payment server-side with <code>POST /v1/charges/:id/approve</code> and <code>POST /v1/charges/:id/complete</code>. Pi Gateway verifies every payment with Pi Network before marking it complete.</p>',
+  '  <p>Approve and complete the Pi payment server-side with <code>POST /v1/charges/:id/approve</code> and <code>POST /v1/charges/:id/complete</code>. PegPay verifies every payment with Pi Network before marking it complete.</p>',
   '  <h2>5. Verify webhooks</h2>',
-  '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries an <code>X-PiPeg-Signature</code> header. Recompute the HMAC-SHA256 of the raw request body with your <code>whsec_</code> secret and compare it in constant time.</p>',
-  "  <pre>const expected = 'sha256=' + crypto",
+  '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries an <code>X-PiPeg-Signature</code> header. The header looks like <code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>. Recompute the HMAC-SHA256 of <code>t + "." + raw request body</code> with your <code>whsec_</code> secret, compare it in constant time, and reject deliveries whose <code>t</code> is more than 5 minutes old (replay protection).</p>',
+  "  <pre>const [tPart, v1Part] = signatureHeader.split(',');\nconst t = tPart.slice(2);\nconst expected = 'v1=' + crypto",
   "  .createHmac('sha256', whsecSecret)",
-  "  .update(rawBody).digest('hex');",
+  "  .update(t + '.' + rawBody).digest('hex');",
   'const ok = crypto.timingSafeEqual(',
-  '  Buffer.from(signatureHeader),',
+  '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
   '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, $9.99/mo Pro plan, and +2% quote buffer.</p>',
   '</section>',
@@ -210,13 +210,13 @@ export const REFUND_BODY = [
   '<p class="lead"><strong>Effective Date:</strong> ' + EFFECTIVE_DATE + '</p>',
   '<section class="card">',
   '  <h2>Who handles refunds</h2>',
-  '  <p>Merchants set and honor their own refund policies with their customers. Pi Gateway (PiPeg), operated by DevWright Labs, records refunds against the original charge and keeps an audit trail, but does not take custody of Pi. Buyers should contact the merchant they paid first.</p>',
+  '  <p>Merchants set and honor their own refund policies with their customers. PegPay, operated by DevWright Labs, records refunds against the original charge and keeps an audit trail, but does not take custody of Pi. Buyers should contact the merchant they paid first.</p>',
   '  <h2>Partial refunds</h2>',
   '  <p>A merchant can refund part of a completed charge by specifying a USD amount (<code>usdAmount</code>) up to the remaining refundable balance. The charge becomes <code>partially_refunded</code>, the equivalent Pi amount is calculated from the original charge, and a <code>charge.refunded</code> webhook plus merchant alert are sent. Access granted by the purchase stays active unless the merchant decides otherwise.</p>',
   '  <h2>Full refunds &amp; entitlement revocation</h2>',
   '  <p>A full refund (<code>fullRefund: true</code>, or partial refunds that add up to the full amount) marks the charge <code>refunded</code> and automatically revokes the entitlement granted by that payment (<code>entitlementGranted: false</code>). A charge that is already fully refunded cannot be refunded again.</p>',
   '  <h2>Manual Pi payout recording</h2>',
-  '  <p>Pi Network payments settle directly between wallets, so PiPeg records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
+  '  <p>Pi Network payments settle directly between wallets, so PegPay records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
   '  <h2>Platform fees</h2>',
   '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the $9.99/mo Pro plan, and the +2% quote volatility buffer.</p>',
   '  <h2>Questions</h2>',

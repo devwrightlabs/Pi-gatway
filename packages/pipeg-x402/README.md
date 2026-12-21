@@ -1,6 +1,6 @@
 # @devwrightlabs/pipeg-x402
 
-HTTP `402 Payment Required` middleware for AI agents and programmatic APIs powered by **PiPeg (Pi Gateway)**.
+HTTP `402 Payment Required` middleware for AI agents and programmatic APIs powered by **PegPay**.
 
 ```ts
 import express from 'express';

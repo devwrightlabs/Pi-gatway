@@ -1,6 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, nowMs } from '../db';
 import { consumeQuote } from '../pegging/quotes';
+import { QuoteExpiredError } from '../pegging/types';
+import { proportionalRefundPi, sumUsdCentsExact, centsToUsd, usdToCents } from '../pegging/compute';
 import { getPiClient } from './pi-client';
 import {
   Charge,
@@ -28,6 +30,8 @@ export interface CreateChargeInput {
   idempotencyKey: string;
   productRef?: string;
   metadata?: Record<string, unknown>;
+  /** API key scope (test vs live). Defaults to 'test'. */
+  mode?: 'test' | 'live';
 }
 
 export async function createCharge(input: CreateChargeInput): Promise<Charge> {
@@ -79,9 +83,9 @@ export async function createCharge(input: CreateChargeInput): Promise<Charge> {
     `INSERT INTO charges
        (id, merchant_id, quote_id, idempotency_key, pi_payment_id, product_id,
         product_ref, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate,
-        status, failure_reason, metadata, entitlement_granted,
+        status, failure_reason, metadata, entitlement_granted, mode,
         created_at, approved_at, completed_at, failed_at)
-     VALUES (?,?,?,?,NULL,?,?,?,?,NULL,?,'pending',NULL,?,0,?,NULL,NULL,NULL)`,
+     VALUES (?,?,?,?,NULL,?,?,?,?,NULL,?,'pending',NULL,?,0,?,?,NULL,NULL,NULL)`,
   ).run(
     charge.id,
     charge.merchantId,
@@ -93,6 +97,7 @@ export async function createCharge(input: CreateChargeInput): Promise<Charge> {
     charge.piAmountQuoted,
     charge.piUsdRate,
     charge.metadata ? JSON.stringify(charge.metadata) : null,
+    input.mode === 'live' ? 'live' : 'test',
     charge.createdAt,
   );
 
@@ -126,6 +131,12 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
   }
   if (existing.status !== 'pending') {
     throw new ChargeStateError(input.chargeId, existing.status, 'pending');
+  }
+
+  // Quote expiry is enforced at settlement (checkout links, invoices, SDK, POS).
+  {
+    const q = db.prepare('SELECT expires_at FROM quotes WHERE id=?').get(existing.quote_id) as { expires_at: number } | undefined;
+    if (q && q.expires_at < nowMs()) throw new QuoteExpiredError(existing.quote_id);
   }
 
   // Verify payment with Pi Network API and enforce strict amount check (fail closed)
@@ -190,6 +201,12 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
   // Idempotent: already completed → return as-is
   if (preRow.status === 'completed') {
     return rowToCharge(preRow);
+  }
+
+  // Refuse completion when the charge was approved after its quote expired.
+  {
+    const q = db.prepare('SELECT expires_at FROM quotes WHERE id=?').get(preRow.quote_id) as { expires_at: number } | undefined;
+    if (q && preRow.approved_at && preRow.approved_at > q.expires_at) throw new QuoteExpiredError(preRow.quote_id);
   }
 
   // Strict underpayment check FIRST (at most 0.01% floating-point tolerance)
@@ -435,28 +452,28 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
       )
       .get(input.chargeId) as { total: number } | undefined;
 
-    const alreadyRefundedUsd = +(sumRow?.total ?? 0).toFixed(2);
-    const remainingUsd = +(row.usd_amount - alreadyRefundedUsd).toFixed(2);
+    const alreadyRefundedUsd = sumUsdCentsExact([sumRow?.total ?? 0]);
+    const remainingUsd = centsToUsd(usdToCents(row.usd_amount) - usdToCents(alreadyRefundedUsd));
 
     if (remainingUsd <= 0) {
       throw new ChargeStateError(input.chargeId, 'refunded', 'completed');
     }
 
     const refundUsd =
-      input.usdAmount !== undefined ? +Number(input.usdAmount).toFixed(2) : remainingUsd;
+      input.usdAmount !== undefined ? centsToUsd(usdToCents(Number(input.usdAmount))) : remainingUsd;
 
     if (!Number.isFinite(refundUsd) || refundUsd <= 0) {
       throw new RefundAmountError('Refund amount must be greater than 0');
     }
 
-    if (refundUsd > remainingUsd + 0.0001) {
+    if (usdToCents(refundUsd) > usdToCents(remainingUsd)) {
       throw new RefundAmountError(
         `Refund amount ($${refundUsd.toFixed(2)}) exceeds remaining refundable balance ($${remainingUsd.toFixed(2)})`,
       );
     }
 
     const paidPi = row.pi_amount_paid ?? row.pi_amount_quoted;
-    const refundPi = +((refundUsd / row.usd_amount) * paidPi).toFixed(6);
+    const refundPi = proportionalRefundPi(refundUsd, row.usd_amount, paidPi);
 
     const now = nowMs();
     const refundId = uuidv4();
@@ -467,9 +484,9 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
        VALUES (?, ?, ?, ?, ?, ?, 'recorded', ?)`,
     ).run(refundId, input.chargeId, input.merchantId, refundUsd, refundPi, reason, now);
 
-    const newTotalRefunded = +(alreadyRefundedUsd + refundUsd).toFixed(2);
+    const newTotalRefunded = centsToUsd(usdToCents(alreadyRefundedUsd) + usdToCents(refundUsd));
     const newStatus: ChargeStatus =
-      newTotalRefunded >= row.usd_amount - 0.001 ? 'refunded' : 'partially_refunded';
+      usdToCents(newTotalRefunded) >= usdToCents(row.usd_amount) ? 'refunded' : 'partially_refunded';
 
     if (newStatus === 'refunded') {
       db.prepare(`UPDATE charges SET status=?, entitlement_granted=0 WHERE id=? AND merchant_id=?`).run(

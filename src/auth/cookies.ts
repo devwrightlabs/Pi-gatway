@@ -1,7 +1,7 @@
 /**
  * Dashboard session cookie helpers.
  * Cookie: pipeg_session=<ppsg_token>; HttpOnly; Secure; SameSite=None; Path=/
- * SameSite=None is required because Pi Gateway runs inside the Pi Browser iframe.
+ * SameSite=None is required because PegPay runs inside the Pi Browser iframe.
  */
 export const SESSION_COOKIE_NAME = 'pipeg_session';
 const SESSION_MAX_AGE_S = 7 * 24 * 60 * 60;

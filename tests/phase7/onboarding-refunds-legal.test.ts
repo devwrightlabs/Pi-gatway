@@ -333,7 +333,8 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(res.headers['content-type']).toContain('text/html');
       expect(res.text).toContain('Privacy Policy');
       expect(res.text).toContain('DevWright Labs');
-      expect(res.text).toContain('scrypt');
+      expect(res.text).not.toMatch(/scrypt/i);
+      expect(res.text).toContain('Pi Auth');
     });
   });
 

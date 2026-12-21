@@ -12,11 +12,11 @@ function renderLegalHtml(title: string, bodyHtml: string): string {
 const TERMS_HTML = `
 <h1>Terms of Service</h1>
 <p><strong>Effective Date:</strong> ${EFFECTIVE_DATE}</p>
-<p>These Terms of Service ("Terms") govern your access to and use of Pi Gateway (also known as PiPeg), a USD-pegged Pi Network payment gateway operated by DevWright Labs ("DevWright Labs", "we", "us"). By creating a merchant account, generating API keys, or integrating the Pi Gateway API, you agree to these Terms.</p>
+<p>These Terms of Service ("Terms") govern your access to and use of PegPay, a USD-pegged Pi Network payment gateway operated by DevWright Labs ("DevWright Labs", "we", "us"). By creating a merchant account, generating API keys, or integrating the PegPay API, you agree to these Terms.</p>
 
 <section>
   <h2>1. Merchant Gateway Usage</h2>
-  <p>Pi Gateway provides REST APIs and developer tooling for locking short-lived USD-to-Pi price quotes, creating and verifying Pi Network payment charges, delivering signed webhooks, and issuing refunds. You are responsible for your integration, your end-user checkout experience, and compliance with all applicable laws and Pi Network developer policies.</p>
+  <p>PegPay provides REST APIs and developer tooling for locking short-lived USD-to-Pi price quotes, creating and verifying Pi Network payment charges, delivering signed webhooks, and issuing refunds. You are responsible for your integration, your end-user checkout experience, and compliance with all applicable laws and Pi Network developer policies.</p>
 </section>
 
 <section>
@@ -26,7 +26,7 @@ const TERMS_HTML = `
 
 <section>
   <h2>3. Pi Payment Processing, Pricing, Fees &amp; Volatility Buffer</h2>
-  <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, Pi Gateway fails closed and returns HTTP 503 rather than guessing a rate.</p>
+  <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, PegPay fails closed and returns HTTP 503 rather than guessing a rate.</p>
   <ul>
     <li><strong>Platform Usage Fee:</strong> 1% per completed charge.</li>
     <li><strong>Pro Plan Subscription:</strong> $9.99/month (payable in Pi at the live quote rate).</li>
@@ -37,17 +37,17 @@ const TERMS_HTML = `
 
 <section>
   <h2>4. Refunds &amp; Disputes</h2>
-  <p>Merchants are solely responsible for setting and honoring refund policies with their customers. Pi Gateway provides full and partial refund APIs (<code>POST /v1/charges/:id/refund</code>) and dashboard controls to record refunds, update charge status (<code>partially_refunded</code> or <code>refunded</code>), emit <code>charge.refunded</code> webhooks, and maintain an audit trail. Merchants must resolve customer disputes directly with their buyers.</p>
+  <p>Merchants are solely responsible for setting and honoring refund policies with their customers. PegPay provides full and partial refund APIs (<code>POST /v1/charges/:id/refund</code>) and dashboard controls to record refunds, update charge status (<code>partially_refunded</code> or <code>refunded</code>), emit <code>charge.refunded</code> webhooks, and maintain an audit trail. Merchants must resolve customer disputes directly with their buyers.</p>
 </section>
 
 <section>
   <h2>5. Acceptable Use</h2>
-  <p>You agree not to use Pi Gateway for unlawful transactions, fraud, money laundering, sanctions evasion, abusive rate-limit bypassing, credential stuffing, or unauthorized access attempts. We may suspend or terminate merchant accounts that violate these Terms or threaten platform stability.</p>
+  <p>You agree not to use PegPay for unlawful transactions, fraud, money laundering, sanctions evasion, abusive rate-limit bypassing, credential stuffing, or unauthorized access attempts. We may suspend or terminate merchant accounts that violate these Terms or threaten platform stability.</p>
 </section>
 
 <section>
   <h2>6. Service Availability &amp; Disclaimers</h2>
-  <p>Pi Gateway is provided "as is" and "as available" without warranties of any kind. We do not guarantee uninterrupted uptime of third-party services including Pi Network APIs or market price providers. To the maximum extent permitted by law, DevWright Labs is not liable for indirect, incidental, or consequential damages arising from your use of the service.</p>
+  <p>PegPay is provided "as is" and "as available" without warranties of any kind. We do not guarantee uninterrupted uptime of third-party services including Pi Network APIs or market price providers. To the maximum extent permitted by law, DevWright Labs is not liable for indirect, incidental, or consequential damages arising from your use of the service.</p>
 </section>
 
 <section>
@@ -59,12 +59,12 @@ const TERMS_HTML = `
 const PRIVACY_HTML = `
 <h1>Privacy Policy</h1>
 <p><strong>Effective Date:</strong> ${EFFECTIVE_DATE}</p>
-<p>This Privacy Policy explains how DevWright Labs ("we", "us") collects, uses, retains, and protects information when you use Pi Gateway (PiPeg).</p>
+<p>This Privacy Policy explains how DevWright Labs ("we", "us") collects, uses, retains, and protects information when you use PegPay.</p>
 
 <section>
   <h2>1. Information We Collect</h2>
   <ul>
-    <li><strong>Merchant Account Data:</strong> Business name and Pi uid / Pi username returned by the Pi App Studio Pi Auth exchange when you sign in with Pi. Merchant sign-in is Pi Auth only; no email address or password is collected.</li>
+    <li><strong>Merchant Account Data:</strong> Business name and Pi uid / Pi username returned by the Pi App Studio Pi Auth exchange when you sign in with Pi. Merchant sign-in is Pi Auth only; no email address or login secret is collected.</li>
     <li><strong>API &amp; Transaction Metadata:</strong> Hashed API keys (SHA-256; raw secret keys are never stored in plaintext), quote rates, charge amounts (USD and Pi), Pi payment identifiers, refund records, webhook delivery logs, and audit logs.</li>
     <li><strong>Operational &amp; Security Data:</strong> Request IDs, rate-limit counters, and basic HTTP access logs used to prevent abuse and diagnose errors.</li>
   </ul>
@@ -77,7 +77,7 @@ const PRIVACY_HTML = `
 
 <section>
   <h2>3. Cookies, Local Storage &amp; Sessions</h2>
-  <p>The Pi Gateway developer portal stores your dashboard session token (<code>pipeg_token</code>) in browser local storage to keep you signed in across page loads. Sessions expire automatically and can be invalidated at any time via Sign Out (<code>POST /v1/auth/signout</code>). We do not use third-party advertising trackers or behavioral ad cookies.</p>
+  <p>The PegPay developer portal stores your dashboard session token (<code>pipeg_token</code>) in browser local storage to keep you signed in across page loads. Sessions expire automatically and can be invalidated at any time via Sign Out (<code>POST /v1/auth/signout</code>). We do not use third-party advertising trackers or behavioral ad cookies.</p>
 </section>
 
 <section>
@@ -87,7 +87,7 @@ const PRIVACY_HTML = `
 
 <section>
   <h2>5. Data Retention &amp; Security</h2>
-  <p>Passwords are hashed with Node.js <code>scrypt</code> and unique per-user random salts. API keys are stored as SHA-256 hashes. Transaction, refund, and audit records are retained as needed for merchant accounting, dispute resolution, and security compliance. You may request account deletion or data export by contacting us.</p>
+  <p>Sign-in uses Pi Auth only; PegPay never stores login credentials. API keys are stored as SHA-256 hashes. Transaction, refund, and audit records are retained as needed for merchant accounting, dispute resolution, and security compliance. You may request account deletion or data export by contacting us.</p>
 </section>
 
 <section>

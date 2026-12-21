@@ -24,7 +24,7 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<unkn
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'PiPeg-Gateway/2.0' },
+      headers: { Accept: 'application/json', 'User-Agent': 'PegPay-Gateway/2.0' },
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -71,7 +71,7 @@ export const defaultExchangeFetchers: ExchangeFetcher[] = [
 ];
 
 /**
- * PiPeg reference price provider:
+ * PegPay reference price provider:
  * 1. Queries Gate.io, OKX, and Bitget in parallel and takes the median of valid responses.
  * 2. Falls back to CoinGecko only if all three exchange feeds fail.
  * 3. Fails closed (throws PriceUnavailableError -> HTTP 503) if all feeds fail.

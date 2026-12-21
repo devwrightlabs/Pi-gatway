@@ -1,4 +1,4 @@
-// ── PiPeg (Pi Gateway) API Client v2 ─────────────────────────────────────────
+// ── PegPay API Client v2 ─────────────────────────────────────────
 
 const BASE = '/v1';
 

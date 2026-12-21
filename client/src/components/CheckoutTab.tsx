@@ -102,7 +102,7 @@ export const CheckoutTab: React.FC<{
   const activeLink = links.find((l) => l.slug === selectedSlug) ?? links[0] ?? null;
   const embedSlug = activeLink?.slug ?? 'your-checkout-slug';
   const embedUrl = `${origin}/pay/${embedSlug}`;
-  const embedSnippet = `<!-- PiPeg Pay with Pi Button -->
+  const embedSnippet = `<!-- PegPay Pay with Pi Button -->
 <a href="${embedUrl}" data-pipeg-checkout="${embedSlug}" style="display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:12px 20px;border-radius:12px;background:${activeLink?.brand_color ?? '#0F6B70'};color:#FFFFFF;font:600 15px/1 -apple-system,BlinkMacSystemFont,sans-serif;text-decoration:none;">
   ${buttonLabel}
 </a>

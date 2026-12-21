@@ -28,7 +28,7 @@ async function main() {
   const server = app.listen(cfg.PORT, '0.0.0.0', () => {
     logger.info(
       { port: cfg.PORT, env: cfg.NODE_ENV, testnet: cfg.PI_TESTNET },
-      'PiPeg server started',
+      'PegPay server started',
     );
   });
 

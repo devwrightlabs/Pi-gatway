@@ -1,6 +1,6 @@
 # @devwrightlabs/pipeg-sdk
 
-Official embeddable JavaScript & TypeScript SDK for **PiPeg (Pi Gateway)** — USD-pegged Pi Network payments.
+Official embeddable JavaScript & TypeScript SDK for **PegPay** — USD-pegged Pi Network payments.
 
 ## Quick Start (Drop-in `<script>`)
 

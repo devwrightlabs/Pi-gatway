@@ -108,7 +108,7 @@ const MerchantShell: React.FC = () => {
     setAuthError(null);
     try {
       if (!window.Pi) {
-        throw new Error('Open PiPeg inside the Pi Browser to sign in with Pi.');
+        throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
       }
       // Official Pi App Studio Auth spec: NO sandbox flag (auto-detected)
       await window.Pi.init({ version: '2.0' });
@@ -142,7 +142,7 @@ const MerchantShell: React.FC = () => {
           <header className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <PiMarkIcon className="w-8 h-8" />
-              <span className="text-[17px] font-bold tracking-tight text-[#0F172A]">PiPeg</span>
+              <span className="text-[17px] font-bold tracking-tight text-[#0F172A]">PegPay</span>
             </div>
             <div className="flex items-center gap-3 text-[13px] font-medium text-[#475569]">
               <a href="/terms" className="min-h-[44px] leading-[44px] hover:text-[#0F6B70]">Terms</a>
@@ -200,7 +200,7 @@ const MerchantShell: React.FC = () => {
               {signingIn ? 'Opening Pi Wallet...' : 'Sign in with Pi'}
             </button>
             <p className="text-center text-[12px] text-[#64748B]">
-              Uses official Pi Network authentication. PiPeg never asks for your passphrase.
+              Uses official Pi Network authentication. PegPay never asks for your passphrase.
             </p>
             <SiteFooter />
           </footer>
@@ -211,7 +211,7 @@ const MerchantShell: React.FC = () => {
   }
 
   // ── Authenticated Phone-Native 5-Tab Merchant App ──────────────────────────
-  const merchantName = me?.merchant?.name ?? 'PiPeg Merchant';
+  const merchantName = me?.merchant?.name ?? 'PegPay Merchant';
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: 'home', label: 'Home', icon: <HomeIcon className="w-5 h-5" /> },

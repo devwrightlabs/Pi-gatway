@@ -1,6 +1,6 @@
 /**
  * @devwrightlabs/pipeg-sdk
- * Official ESM/TypeScript client for PiPeg (Pi Gateway).
+ * Official ESM/TypeScript client for PiPeg (PegPay).
  */
 
 export interface PiPegInitOptions {
@@ -98,7 +98,7 @@ export class PiPegClient {
           win.Pi!.createPayment!(
             {
               amount: checkout.quote.piAmount,
-              memo: opts.memo ?? `PiPeg payment $${checkout.quote.usdAmount.toFixed(2)}`,
+              memo: opts.memo ?? `PegPay payment $${checkout.quote.usdAmount.toFixed(2)}`,
               metadata: { chargeId: checkout.charge.id, quoteId: checkout.quote.id },
             },
             {

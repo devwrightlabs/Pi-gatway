@@ -1,4 +1,4 @@
-# Pi Gateway (PiPeg)
+# PegPay
 
 USD-pegged Pi Network payment rails by **DevWright Labs**.
 

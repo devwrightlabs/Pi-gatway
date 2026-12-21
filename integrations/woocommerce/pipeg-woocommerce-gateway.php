@@ -1,7 +1,7 @@
 <?php
 /**
- * Plugin Name: PiPeg (Pi Gateway) for WooCommerce
- * Description: Accept USD-pegged Pi Network payments in WooCommerce via PiPeg with HMAC-SHA256 webhook verification.
+ * Plugin Name: PegPay for WooCommerce
+ * Description: Accept USD-pegged Pi Network payments in WooCommerce via PegPay with HMAC-SHA256 webhook verification.
  * Version: 1.0.0
  * Author: DevWright Labs
  */
@@ -19,14 +19,14 @@ function pipeg_wc_init_gateway() {
     class WC_Gateway_PiPeg extends WC_Payment_Gateway {
         public function __construct() {
             $this->id                 = 'pipeg';
-            $this->method_title       = 'PiPeg (Pay with Pi)';
+            $this->method_title       = 'PegPay (Pay with Pi)';
             $this->method_description = 'Accept USD-pegged Pi Network payments with live median pricing and HMAC-verified webhooks.';
             $this->has_fields         = false;
 
             $this->init_form_fields();
             $this->init_settings();
 
-            $this->title          = $this->get_option( 'title', 'Pay with Pi (PiPeg)' );
+            $this->title          = $this->get_option( 'title', 'Pay with Pi (PegPay)' );
             $this->description    = $this->get_option( 'description', 'Pay securely using your Pi Wallet at the live USD-pegged exchange rate.' );
             $this->api_base       = rtrim( $this->get_option( 'api_base', 'https://pi-gateway-app.pages.dev' ), '/' );
             $this->secret_key     = $this->get_option( 'secret_key', '' );
@@ -41,26 +41,26 @@ function pipeg_wc_init_gateway() {
                 'enabled' => array(
                     'title'   => 'Enable/Disable',
                     'type'    => 'checkbox',
-                    'label'   => 'Enable PiPeg Pi Network Payments',
+                    'label'   => 'Enable PegPay Pi Network Payments',
                     'default' => 'yes',
                 ),
                 'title' => array(
                     'title'   => 'Title',
                     'type'    => 'text',
-                    'default' => 'Pay with Pi (PiPeg)',
+                    'default' => 'Pay with Pi (PegPay)',
                 ),
                 'api_base' => array(
-                    'title'   => 'PiPeg API Base URL',
+                    'title'   => 'PegPay API Base URL',
                     'type'    => 'text',
                     'default' => 'https://pi-gateway-app.pages.dev',
                 ),
                 'secret_key' => array(
-                    'title'       => 'PiPeg Secret Key (sk_*)',
+                    'title'       => 'PegPay Secret Key (sk_*)',
                     'type'        => 'password',
-                    'description' => 'Generate a secret key in your PiPeg Dev dashboard.',
+                    'description' => 'Generate a secret key in your PegPay Dev dashboard.',
                 ),
                 'webhook_secret' => array(
-                    'title'       => 'PiPeg Webhook Secret (whsec_*)',
+                    'title'       => 'PegPay Webhook Secret (whsec_*)',
                     'type'        => 'password',
                     'description' => 'Used to verify X-PiPeg-Signature HMAC-SHA256 headers.',
                 ),
@@ -89,7 +89,7 @@ function pipeg_wc_init_gateway() {
             $quote_body = json_decode( wp_remote_retrieve_body( $quote_res ), true );
             $quote_id   = $quote_body['quote']['id'] ?? $quote_body['id'] ?? '';
 
-            // 2. Create pending PiPeg charge bound to WooCommerce order_id
+            // 2. Create pending PegPay charge bound to WooCommerce order_id
             $charge_res = wp_remote_post( $this->api_base . '/v1/charges', array(
                 'headers' => array(
                     'Content-Type'    => 'application/json',
@@ -104,14 +104,14 @@ function pipeg_wc_init_gateway() {
             ) );
 
             if ( is_wp_error( $charge_res ) || wp_remote_retrieve_response_code( $charge_res ) >= 300 ) {
-                wc_add_notice( 'Could not initialize PiPeg charge.', 'error' );
+                wc_add_notice( 'Could not initialize PegPay charge.', 'error' );
                 return array( 'result' => 'fail' );
             }
 
             $charge_body = json_decode( wp_remote_retrieve_body( $charge_res ), true );
             $charge_id   = $charge_body['charge']['id'] ?? $charge_body['id'] ?? '';
             $order->update_meta_data( '_pipeg_charge_id', $charge_id );
-            $order->update_status( 'pending', 'Awaiting Pi Network payment via PiPeg.' );
+            $order->update_status( 'pending', 'Awaiting Pi Network payment via PegPay.' );
             $order->save();
 
             return array(
@@ -136,7 +136,7 @@ function pipeg_wc_init_gateway() {
                 $order    = wc_get_order( $order_id );
                 if ( $order && ! $order->is_paid() ) {
                     $order->payment_complete( sanitize_text_field( $event['chargeId'] ?? '' ) );
-                    $order->add_order_note( 'PiPeg payment verified via HMAC-SHA256 webhook.' );
+                    $order->add_order_note( 'PegPay payment verified via HMAC-SHA256 webhook.' );
                 }
             }
             status_header( 200 );

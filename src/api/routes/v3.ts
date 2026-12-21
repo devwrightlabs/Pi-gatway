@@ -396,7 +396,7 @@ v3Router.post(
     await dispatchMerchantAlert(tokenCheck.merchantId, {
       eventType: 'charge.completed',
       title: 'SDK payment received',
-      message: 'Embedded PiPeg SDK payment settled via Pi Wallet.',
+      message: 'Embedded PegPay SDK payment settled via Pi Wallet.',
       usdAmount: charge.usdAmount,
       piAmount: charge.piAmountPaid ?? charge.piAmountQuoted,
       chargeId: charge.id,
@@ -744,7 +744,7 @@ v3Router.get(
 v3Router.get(
   '/v1/x402/demo',
   requireMerchantAuth,
-  pipegX402({ priceUsd: 0.25, description: 'PiPeg x402 AI-Agent Micro-Payment Demo' }),
+  pipegX402({ priceUsd: 0.25, description: 'PegPay x402 AI-Agent Micro-Payment Demo' }),
   (_req, res) => {
     res.status(200).json({
       ok: true,
@@ -773,7 +773,7 @@ v3Router.post(
       chargeId?: string;
     };
     const priceUsd = typeof body.priceUsd === 'number' && body.priceUsd > 0 ? Math.min(body.priceUsd, 100) : 0.25;
-    const description = body.description?.trim() || 'PiPeg x402 Programmatic API Call';
+    const description = body.description?.trim() || 'PegPay x402 Programmatic API Call';
     const mode = body.mode === 'live' ? 'live' : 'test';
 
     if (body.action === 'simulate_and_verify') {
@@ -931,7 +931,7 @@ v3Router.post(
     const result = await dispatchMerchantAlert(merchantId, {
       eventType: 'alert.test',
       title: 'Test Payment Alert',
-      message: 'Your PiPeg instant payment alerts are connected and ready.',
+      message: 'Your PegPay instant payment alerts are connected and ready.',
       usdAmount: 19.99,
       piAmount: 375.12,
       chargeId: 'chg_test_preview',
@@ -945,7 +945,7 @@ v3Router.post(
         telegram: formatTelegramPaymentAlert({
           eventType: 'charge.completed',
           title: 'Payment Received',
-          message: 'Customer paid via PiPeg Checkout',
+          message: 'Customer paid via PegPay Checkout',
           usdAmount: 19.99,
           piAmount: 375.12,
           mode: 'test',
@@ -953,7 +953,7 @@ v3Router.post(
         discord: formatDiscordPaymentAlert({
           eventType: 'charge.completed',
           title: 'Payment Received',
-          message: 'Customer paid via PiPeg Checkout',
+          message: 'Customer paid via PegPay Checkout',
           usdAmount: 19.99,
           piAmount: 375.12,
           mode: 'test',

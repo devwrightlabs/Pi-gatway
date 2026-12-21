@@ -40,7 +40,7 @@ export interface DiscordPayload {
 export function formatTelegramPaymentAlert(event: MerchantAlertInput, chatId = ''): TelegramPayload {
   const badge = event.mode === 'live' ? 'LIVE' : 'TEST';
   const lines = [
-    `*PiPeg [${badge}] — ${event.title}*`,
+    `*PegPay [${badge}] — ${event.title}*`,
     event.message,
   ];
   if (typeof event.usdAmount === 'number') {
@@ -78,7 +78,7 @@ export function formatDiscordPaymentAlert(event: MerchantAlertInput): DiscordPay
     fields.push({ name: 'Charge ID', value: event.chargeId, inline: false });
   }
   return {
-    username: 'PiPeg Payment Alerts',
+    username: 'PegPay Payment Alerts',
     embeds: [
       {
         title: event.title,

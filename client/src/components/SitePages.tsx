@@ -24,7 +24,7 @@ export const SiteFooter: React.FC = () => (
         </a>
       ))}
     </nav>
-    <p className="text-[12px] text-[#64748B] mt-1">Pi Gateway (PiPeg) by DevWright Labs.</p>
+    <p className="text-[12px] text-[#64748B] mt-1">PegPay by DevWright Labs.</p>
   </footer>
 );
 
@@ -40,7 +40,7 @@ const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean }> =
         ) : (
           <>
             <a href="/" className="inline-flex items-center gap-2 min-h-[44px] text-[17px] font-bold text-[#0F172A]">
-              <PiMarkIcon className="w-8 h-8" /> PiPeg
+              <PiMarkIcon className="w-8 h-8" /> PegPay
             </a>
             <a href="/pricing" className="inline-flex items-center min-h-[44px] text-[14px] font-medium text-[#475569]">Pricing</a>
           </>
@@ -106,7 +106,7 @@ export const DocsPage: React.FC = () => (
       <h2 className={h2Cls}>4. Create a charge — POST /v1/charges</h2>
       <p>Send <code>quoteId</code>, then approve and complete the Pi payment server-side. Every payment is verified with Pi Network.</p>
       <h2 className={h2Cls}>5. Verify webhooks</h2>
-      <p>Verify the <code>X-PiPeg-Signature</code> header (<code>sha256=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of the raw body with your dedicated <code>whsec_</code> secret.</p>
+      <p>Verify the <code>X-PiPeg-Signature</code> header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
     </section>
   </Shell>
 );
@@ -116,7 +116,7 @@ export const RefundPolicyPage: React.FC = () => (
     <h1 className="text-[26px] font-bold text-[#0F172A] leading-tight">Refund Policy</h1>
     <section className={cardCls}>
       <h2 className={h2Cls}>Who handles refunds</h2>
-      <p>Merchants set and honor their own refund policies with their customers. PiPeg records refunds and keeps an audit trail but does not take custody of Pi.</p>
+      <p>Merchants set and honor their own refund policies with their customers. PegPay records refunds and keeps an audit trail but does not take custody of Pi.</p>
       <h2 className={h2Cls}>Partial refunds</h2>
       <p>A merchant can refund part of a completed charge up to the remaining refundable balance. The charge becomes partially refunded.</p>
       <h2 className={h2Cls}>Full refunds &amp; entitlement revocation</h2>
@@ -146,7 +146,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">1% merchant platform fee<br /><span className="text-[13px] text-[#64748B]">Paid by the merchant, not added to your total</span></span><span className="font-semibold">1%</span></div>
         <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span>{total} Pi</span></div>
       </section>
-      <p className="text-[15px] text-[#475569]">You're sending {total} Pi to Demo Merchant. You'll confirm it in your Pi Wallet.</p>
+      <p className="text-[15px] text-[#475569]">You're sending {total} Pi to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
         <button
           type="button"

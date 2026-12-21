@@ -105,7 +105,7 @@ export const ErrorState: React.FC<{
         onClick={onRetry}
         className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[15px] font-semibold transition"
       >
-        Try again
+        Retry
       </button>
     )}
   </div>

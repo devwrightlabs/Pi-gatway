@@ -26,8 +26,9 @@ export function requireMerchantAuth(req: Request, res: Response, next: NextFunct
     return;
   }
   try {
-    const { merchant } = resolveApiKey(rawKey, 'secret');
+    const { merchant, keyRecord } = resolveApiKey(rawKey, 'secret');
     req.merchantId = merchant.id;
+    (req as Request & { apiKeyEnv?: 'test' | 'live' }).apiKeyEnv = keyEnvOf(keyRecord, rawKey);
     next();
   } catch (err) {
     if (err instanceof InvalidApiKeyError) {
@@ -73,8 +74,9 @@ export function requirePublicOrSecretAuth(req: Request, res: Response, next: Nex
     }
   }
   try {
-    const { merchant } = resolveApiKey(rawKey, 'public');
+    const { merchant, keyRecord } = resolveApiKey(rawKey, 'public');
     req.merchantId = merchant.id;
+    (req as Request & { apiKeyEnv?: 'test' | 'live' }).apiKeyEnv = keyEnvOf(keyRecord, rawKey);
     next();
   } catch (err) {
     if (err instanceof InvalidApiKeyError) {
@@ -98,4 +100,11 @@ export function requireAdminAuth(req: Request, res: Response, next: NextFunction
     return;
   }
   next();
+}
+
+/** Test/live scope of an API key: stored env, falling back to the sk_live_/pk_live_ prefix. */
+export function keyEnvOf(keyRecord: unknown, rawKey: string): 'test' | 'live' {
+  const env = (keyRecord as { env?: string } | undefined)?.env;
+  if (env === 'live' || env === 'test') return env;
+  return /^(sk|pk)_live_/.test(rawKey) ? 'live' : 'test';
 }

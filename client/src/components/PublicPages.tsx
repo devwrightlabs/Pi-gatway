@@ -1,3 +1,4 @@
+import { ReceiptPass } from './ReceiptPass';
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   getPublicCheckout,
@@ -26,6 +27,25 @@ function fmtPi(n: number): string {
 
 // ── High-Trust Hosted Payment Checkout (/pay/:slug) ──────────────────────────
 
+
+/** Buyer Cancel: go back if there's history; otherwise show a calm cancelled state (never the merchant portal). */
+function buyerCancelBack(): boolean {
+  if (typeof window !== 'undefined' && window.history.length > 1) {
+    window.history.back();
+    return true;
+  }
+  return false;
+}
+
+const BuyerCancelled: React.FC<{ what: string }> = ({ what }) => (
+  <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center px-4">
+    <div className="w-full max-w-[430px] rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-3">
+      <h1 className="text-[20px] font-bold text-[#0F172A]">{what} cancelled</h1>
+      <p className="text-[14px] text-[#475569]">You were not charged and no Pi was sent. You can close this page, or reopen the {what.toLowerCase()} link from the merchant to pay later.</p>
+    </div>
+  </div>
+);
+
 export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [data, setData] = useState<PublicCheckoutData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -33,6 +53,8 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [paying, setPaying] = useState(false);
   const [stepMsg, setStepMsg] = useState<string | null>(null);
   const [showQr, setShowQr] = useState(false);
+  const [buyerCancelled, setBuyerCancelled] = useState(false);
+  const handleBuyerCancel = () => { if (!buyerCancelBack()) setBuyerCancelled(true); };
   const [toast, setToast] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -114,6 +136,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
     }
   };
 
+  if (buyerCancelled) return <BuyerCancelled what="Checkout" />;
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
@@ -202,7 +225,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 <p className="text-[14px] text-[#475569] leading-relaxed px-1">
                   You&apos;re sending <strong className="text-[#0F172A]">{fmtPi(data.quotePreview.totalPi)} Pi</strong> to{' '}
                   <strong className="text-[#0F172A]">{data.checkout.displayName}</strong>. You&apos;ll confirm it in your Pi Wallet.
-                  PiPeg never asks for your wallet passphrase.
+                  PegPay never asks for your wallet passphrase.
                 </p>
 
                 {stepMsg && (
@@ -231,12 +254,13 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
 
               {/* Bottom thumb zone: quiet Cancel + ONE deep-teal primary CTA */}
               <div className="pt-4 pb-2 space-y-2">
-                <a
-                  href="/"
+                <button
+                  type="button"
+                  onClick={handleBuyerCancel}
                   className="block w-full text-center min-h-[44px] leading-[44px] text-[15px] font-medium text-[#475569] hover:text-[#0F172A]"
                 >
                   Cancel
-                </a>
+                </button>
                 <button
                   type="button"
                   disabled={paying}
@@ -259,6 +283,8 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
 
 export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
   const [invPaying, setInvPaying] = useState(false);
+  const [buyerCancelled, setBuyerCancelled] = useState(false);
+  const handleBuyerCancel = () => { if (!buyerCancelBack()) setBuyerCancelled(true); };
   const [invStepMsg, setInvStepMsg] = useState<string | null>(null);
   const handlePayInvoice = async (invTitle: string) => {
     setInvPaying(true);
@@ -327,6 +353,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
     load();
   }, [load]);
 
+  if (buyerCancelled) return <BuyerCancelled what="Invoice" />;
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
@@ -393,9 +420,9 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
               </div>
 
               <div className="pt-4 pb-2 space-y-2">
-                <a href="/" className="block w-full text-center min-h-[44px] leading-[44px] text-[15px] font-medium text-[#475569]">
+                <button type="button" onClick={handleBuyerCancel} className="block w-full text-center min-h-[44px] leading-[44px] text-[15px] font-medium text-[#475569]">
                   Cancel
-                </a>
+                </button>
                 {data.invoice.status === 'paid' && data.invoice.chargeId ? (
                   <a
                     href={`/receipt/${data.invoice.chargeId}`}
@@ -535,6 +562,8 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                 </section>
               )}
 
+              <ReceiptPass id={id} completed={data.receipt.status === 'completed'} />
+
               <button
                 type="button"
                 onClick={copyLink}
@@ -642,7 +671,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-6 flex-1 flex flex-col justify-between">
         <header className="flex items-center justify-between mb-4">
-          <span className="text-[15px] font-bold text-[#0F172A]">PiPeg POS Pay</span>
+          <span className="text-[15px] font-bold text-[#0F172A]">PegPay POS Pay</span>
           <span className="text-[12px] font-medium text-[#64748B]">Pi Wallet Checkout</span>
         </header>
 
