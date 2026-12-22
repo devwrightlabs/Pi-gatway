@@ -37,7 +37,7 @@ export const PiDebugPage: React.FC = () => {
       setSdkLoaded(isPiSdkLoaded());
       setState(getPiDebugState());
     }, 1000);
-    // Initialise the SDK once (Pi.init({ version: '2.0' }), no sandbox) so the init status is real.
+    // Initialise the SDK once (sandbox-aware Pi.init) so the init status and options are real.
     if (isPiSdkLoaded()) {
       initPiSdk().catch(() => undefined).finally(() => setState(getPiDebugState()));
     }

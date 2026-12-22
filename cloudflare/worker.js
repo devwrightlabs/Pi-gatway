@@ -6,7 +6,6 @@ const DEFAULT_BUFFER = 0.02;
 // Pi App Studio Pi Auth spec: framing controlled only via CSP frame-ancestors (no X-Frame-Options).
 const CONTENT_SECURITY_POLICY =
   "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
-const APP_STUDIO_LOGIN_URL = "https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login";
 const SESSION_COOKIE_NAME = "pipeg_session";
 
 function sessionCookie(token) {
@@ -34,25 +33,26 @@ async function ensurePiIdentityTable(env) {
   ).run();
 }
 
-// Exchange a Pi access token server-side with Pi App Studio. Never calls api.minepi.com/v2/me.
-async function exchangeWithAppStudio(accessToken) {
+// Verify a Pi access token server-side with the Pi Platform API: GET https://api.minepi.com/v2/me
+// (Pi Developer Portal / sandbox.minepi.com path). Trusts ONLY the uid/username Pi returns.
+const PI_PLATFORM_ME_URL = "https://api.minepi.com/v2/me";
+async function verifyWithPiPlatformMe(accessToken) {
   let res;
   try {
-    res = await fetch(APP_STUDIO_LOGIN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ accessToken }),
+    res = await fetch(PI_PLATFORM_ME_URL, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
     });
   } catch {
-    return { error: "Pi identity verification failed (Pi App Studio unreachable)" };
+    return { error: "Pi identity verification failed (Pi /v2/me unreachable)" };
   }
-  if (res.status !== 200) return { error: `Pi identity verification failed (Pi App Studio HTTP ${res.status})` };
+  if (res.status !== 200) return { error: `Pi identity verification failed (Pi /v2/me HTTP ${res.status})` };
   let body;
-  try { body = await res.json(); } catch { return { error: "Pi identity verification failed (Pi App Studio returned invalid JSON)" }; }
-  const uid = body?.user?.uid;
-  const username = body?.user?.username;
+  try { body = await res.json(); } catch { return { error: "Pi identity verification failed (Pi /v2/me returned invalid JSON)" }; }
+  const uid = body?.uid;
+  const username = body?.username;
   if (typeof uid !== "string" || !uid.trim() || typeof username !== "string" || !username.trim()) {
-    return { error: "Pi identity verification failed (Pi App Studio response missing uid/username)" };
+    return { error: `Pi identity verification failed (Pi /v2/me HTTP ${res.status} response missing uid/username)` };
   }
   return { uid: uid.trim(), username: username.trim() };
 }
@@ -1766,6 +1766,16 @@ export default {
     }
 
     // ── Health ────────────────────────────────────────────────────────────────
+    // Pi Developer Portal domain validation key (only when PI_VALIDATION_KEY is configured).
+    if ((method === "GET" || method === "HEAD") && path === "/validation-key.txt") {
+      const key = typeof env.PI_VALIDATION_KEY === "string" ? env.PI_VALIDATION_KEY.trim() : "";
+      if (!key) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      return new Response(method === "HEAD" ? null : key, {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+      });
+    }
+
     if (method === "GET" && path === "/health") {
       return json({ status: "ok", ts: Date.now() });
     }
@@ -1834,9 +1844,9 @@ export default {
           401
         );
       }
-      // Identity comes ONLY from Pi App Studio's verified response;
+      // Identity comes ONLY from Pi Platform's /v2/me response;
       // browser-supplied uid/username/user fields are ignored.
-      const identity = await exchangeWithAppStudio(accessToken);
+      const identity = await verifyWithPiPlatformMe(accessToken);
       if (!identity || identity.error) {
         return errJson("INVALID_PI_TOKEN", identity?.error || "Pi identity verification failed", 401);
       }

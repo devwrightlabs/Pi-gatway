@@ -154,7 +154,7 @@ const MerchantShell: React.FC = () => {
     setSigningIn(true);
     setAuthError(null);
     try {
-      // Pi App Studio: Pi.init({ version: '2.0' }) (no sandbox), then
+      // Sandbox-aware Pi.init (sandbox: true only inside sandbox.minepi.com), then
       // Pi.authenticate(['username', 'payments'], onIncompletePaymentFound).
       const auth = await authenticateWithPi();
       if (!auth?.accessToken) {

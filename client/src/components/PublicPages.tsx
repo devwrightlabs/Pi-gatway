@@ -20,6 +20,7 @@ import {
 import { BagIcon, CheckIcon, ChevronLeftIcon, CopyIcon, ReceiptIcon } from './Icons';
 import { ErrorState, LoadingSkeleton, SuccessToast } from './States';
 import { QrCodeSvg } from './QrCode';
+import { initPiSdk } from '../utils/piPayments';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -89,7 +90,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
         return;
       }
       setStepMsg('Confirming in your Pi Wallet...');
-      await piSdk.init({ version: '2.0' });
+      await initPiSdk();
       piSdk.createPayment(
         {
           amount: quote.piAmount,
@@ -297,7 +298,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
         setInvPaying(false);
         return;
       }
-      await piSdk.init({ version: '2.0' });
+      await initPiSdk();
       piSdk.createPayment(
         { amount: quote.piAmount, memo: `Invoice: ${invTitle}`, metadata: { invoiceId: id, chargeId: charge.id } },
         {
@@ -620,7 +621,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
         setPaying(false);
         return;
       }
-      await piSdk.init({ version: '2.0' });
+      await initPiSdk();
       piSdk.createPayment(
         {
           amount: pos.piAmount,

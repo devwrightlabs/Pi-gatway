@@ -1,5 +1,6 @@
-// PegPay Pi SDK helpers (Pi SDK 2.0) — pure Pi App Studio flow.
-// Pi.init({ version: '2.0' }) with NO sandbox key (Pi App Studio spec), then
+// PegPay Pi SDK helpers (Pi SDK 2.0) — Pi Developer Portal / sandbox.minepi.com path.
+// Pi.init({ version: '2.0', sandbox: true }) inside sandbox.minepi.com, otherwise
+// Pi.init({ version: '2.0' }) with no sandbox key; then
 // Pi.authenticate(['username', 'payments'], handleIncompletePiPayment).
 // The 'payments' scope is what lets the page open Pi Wallet via Pi.createPayment.
 // A real onIncompletePaymentFound handler is passed so the Pi SDK never stalls.
@@ -7,7 +8,7 @@
 type PiAuthResult = { accessToken?: string };
 
 type PiLike = {
-  init: (o: { version: string }) => Promise<void>;
+  init: (o: { version: string; sandbox?: boolean }) => Promise<void>;
   authenticate: (scopes: string[], onIncompletePaymentFound: (payment: unknown) => void) => Promise<PiAuthResult>;
 };
 
@@ -82,8 +83,8 @@ export function isPiSdkLoaded(): boolean {
 }
 
 /**
- * Diagnostic only: true when this page is running inside sandbox.minepi.com.
- * Never changes Pi.init options — PegPay always uses Pi.init({ version: '2.0' }).
+ * True only when this page is running inside sandbox.minepi.com (Pi Developer Portal
+ * sandbox). Checks ancestor origins, the referrer, and the hostname.
  */
 export function isPiSandbox(): boolean {
   try {
@@ -127,12 +128,17 @@ export function handleIncompletePiPayment(payment: unknown): void {
 
 let initPromise: Promise<void> | null = null;
 
-/** Pi.init({ version: '2.0' }) — no sandbox key — run once per page load. */
+/**
+ * Initialises the Pi SDK once per page load: { version: '2.0', sandbox: true } inside
+ * sandbox.minepi.com, { version: '2.0' } (no sandbox key) everywhere else.
+ */
 export function initPiSdk(): Promise<void> {
   const Pi = getPi();
   if (!Pi) return Promise.reject(new Error('Open PegPay inside the Pi Browser to sign in with Pi.'));
   if (!initPromise) {
-    const opts = { version: '2.0' };
+    const opts: { version: string; sandbox?: boolean } = isPiSandbox()
+      ? { version: '2.0', sandbox: true }
+      : { version: '2.0' };
     touch({ initStatus: 'pending', initOptions: JSON.stringify(opts), initError: null });
     initPromise = Promise.resolve()
       .then(() => Pi.init(opts))
@@ -148,7 +154,7 @@ export function initPiSdk(): Promise<void> {
   return initPromise;
 }
 
-/** Pi.init({ version: '2.0' }) (no sandbox), then Pi.authenticate(['username', 'payments'], onIncompletePaymentFound). */
+/** Sandbox-aware Pi.init (see initPiSdk), then Pi.authenticate(['username', 'payments'], onIncompletePaymentFound). */
 export async function authenticateWithPi(): Promise<PiAuthResult> {
   const Pi = getPi();
   if (!Pi) throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
