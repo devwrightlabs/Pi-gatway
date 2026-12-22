@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { confirmProUpgrade, startProUpgrade, PRO_PLAN_SUBTITLE } from '../api';
 import { useProPlanLabel } from './SitePages';
+import { ensurePiPaymentsScope } from '../utils/piPayments';
 
 type PiPaymentCallbacks = {
   onReadyForServerApproval: (paymentId: string) => void;
@@ -42,6 +43,7 @@ export const ProUpgradeCard: React.FC<{
       }
       setNote('Confirm the Pro payment in your Pi Wallet.');
       await piSdk.init({ version: '2.0' });
+      await ensurePiPaymentsScope();
       piSdk.createPayment(
         {
           amount: res.paymentDescriptor.amount,

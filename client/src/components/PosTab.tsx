@@ -12,6 +12,7 @@ import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { QrCodeSvg } from './QrCode';
 import { CheckIcon, CopyIcon } from './Icons';
 import { OfflineVerifier } from './OfflineVerifier';
+import { authenticateWithPiPayments } from '../utils/piPayments';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -42,10 +43,8 @@ export const PosTab: React.FC<{
     setSigningIn(true);
     setSignInError(null);
     try {
-      const Pi = (window as unknown as { Pi?: { init(o: { version: string }): Promise<void>; authenticate(s: string[], cb: () => void): Promise<{ accessToken?: string }> } }).Pi;
-      if (!Pi) throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
-      await Pi.init({ version: '2.0' });
-      const auth = await Pi.authenticate(['username'], () => {});
+      // Requests ['username', 'payments'] and resolves stuck incomplete payments server-side.
+      const auth = await authenticateWithPiPayments();
       if (!auth?.accessToken) throw new Error('Pi Wallet did not return a sign-in token. Please try again.');
       await signIn(auth.accessToken);
       setAuthed(true);

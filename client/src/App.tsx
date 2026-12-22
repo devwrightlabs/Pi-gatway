@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
+import { authenticateWithPiPayments } from './utils/piPayments';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
@@ -107,12 +108,9 @@ const MerchantShell: React.FC = () => {
     setSigningIn(true);
     setAuthError(null);
     try {
-      if (!window.Pi) {
-        throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
-      }
-      // Official Pi App Studio Auth spec: NO sandbox flag (auto-detected)
-      await window.Pi.init({ version: '2.0' });
-      const auth = await window.Pi.authenticate(['username'], () => {});
+      // Official Pi App Studio Auth spec: NO sandbox flag (auto-detected).
+      // Requests ['username', 'payments'] and resolves stuck incomplete payments server-side.
+      const auth = await authenticateWithPiPayments();
       if (!auth?.accessToken) {
         throw new Error('Pi Wallet did not return an access token. Please try again.');
       }

@@ -136,7 +136,7 @@ function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
   return scaledToNumber(micro, 6);
 }
 
-const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    root.PiPeg = factory();\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(//+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
+const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    root.PiPeg = factory();\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(/\\/+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        var ensurePaymentsScope = (typeof window.Pi.authenticate === 'function')\n          ? Promise.resolve().then(function () { return window.Pi.init({ version: '2.0' }); }).then(function () {\n              return window.Pi.authenticate(['username', 'payments'], function (payment) {\n                try {\n                  if (!payment || !payment.identifier) return;\n                  fetch(_config.apiBase + '/api/v1/payments/incomplete', {\n                    method: 'POST',\n                    headers: { 'Content-Type': 'application/json' },\n                    body: JSON.stringify({ identifier: payment.identifier, txid: payment.transaction && payment.transaction.txid ? payment.transaction.txid : undefined })\n                  }).catch(function () {});\n                } catch (e) {}\n              });\n            }).catch(function () {})\n          : Promise.resolve();\n        return ensurePaymentsScope.then(function () { return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        }); });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
 
 function buildCorsHeaders(req) {
   const origin = req?.headers?.get?.("Origin") || "";
@@ -1500,6 +1500,212 @@ async function executeWorkerRenewal(env, sub) {
   return executeWorkerSimulatedRenewal(env, sub);
 }
 
+// ── Pi Payments: incomplete payments + Pro upgrade confirmation ──────────────
+async function ensureProUpgradeTables(env) {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS pro_upgrades (id TEXT PRIMARY KEY, pi_uid TEXT NOT NULL, merchant_id TEXT, pi_payment_id TEXT NOT NULL UNIQUE, quote_id TEXT, pi_amount REAL NOT NULL, txid TEXT, status TEXT NOT NULL DEFAULT 'approved', created_at INTEGER NOT NULL, completed_at INTEGER)"
+  ).run();
+}
+
+function piApiConfigured(env) {
+  return Boolean((env.PI_API_KEY || "").trim());
+}
+
+function piApiUnconfiguredJson(extra = {}) {
+  return json({
+    ok: false,
+    configured: false,
+    code: "PI_API_UNCONFIGURED",
+    message: "Pi Network API key (PI_API_KEY) is not configured on this server yet. Nothing was changed; the payment stays pending until the key is added.",
+    ...extra,
+  }, 200);
+}
+
+async function grantWorkerProTier(env, session, piPaymentId, quoteId, piAmount, txid) {
+  const now = Date.now();
+  await ensureProUpgradeTables(env);
+  await env.DB.prepare(
+    "INSERT INTO pro_upgrades (id, pi_uid, merchant_id, pi_payment_id, quote_id, pi_amount, txid, status, created_at, completed_at) VALUES (?,?,?,?,?,?,?,'completed',?,?) ON CONFLICT(pi_payment_id) DO UPDATE SET status = 'completed', txid = excluded.txid, completed_at = excluded.completed_at"
+  ).bind(crypto.randomUUID(), session.pi_uid, session.merchant_id || null, piPaymentId, quoteId || null, Number(piAmount) || 0, txid || null, now, now).run();
+  if (session.merchant_id) {
+    await env.DB.prepare("UPDATE merchants SET subscription_tier = 'pro', rate_limit_tier = 'premium', updated_at = ? WHERE id = ?").bind(now, session.merchant_id).run();
+  }
+  await env.DB.prepare("UPDATE pi_sessions SET tier = 'pro' WHERE pi_uid = ?").bind(session.pi_uid).run();
+}
+
+/**
+ * POST /v1/payments/incomplete (alias /api/v1/payments/incomplete)
+ * Body: { identifier, txid? } or the Pi SDK payment object { identifier, transaction: { txid }, metadata }.
+ * Resolves a stuck incomplete Pi payment so Pi SDK can start new payments.
+ */
+async function handleWorkerIncompletePayment(request, env) {
+  const body = await parseBody(request);
+  if (!body || typeof body !== "object") return errJson("VALIDATION_ERROR", "JSON body with identifier is required", 400);
+  const src = body.payment && typeof body.payment === "object" ? body.payment : body;
+  const identifier = String(src.identifier || src.paymentId || src.piPaymentId || "").trim();
+  if (!identifier || identifier.length > 200) return errJson("VALIDATION_ERROR", "identifier (Pi payment id) is required", 400);
+  let txid = src.txid || src.transaction?.txid || body.txid || null;
+  txid = txid ? String(txid).trim() : null;
+
+  if (!piApiConfigured(env)) return piApiUnconfiguredJson({ identifier, resolved: false });
+
+  const got = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier), "GET");
+  if (got.error) return got.error;
+  const payment = got.payment || {};
+  const st = payment.status || {};
+  const meta = payment.metadata && typeof payment.metadata === "object" ? payment.metadata : {};
+  const remoteTxid = payment.transaction?.txid || null;
+  if (txid && remoteTxid && txid !== remoteTxid) {
+    return errJson("PAYMENT_VERIFICATION_FAILED", "txid does not match Pi Network transaction", 422);
+  }
+  txid = remoteTxid || txid;
+
+  if (st.cancelled || st.user_cancelled) {
+    return json({ ok: true, identifier, resolved: true, status: "cancelled", message: "This Pi payment was cancelled; nothing to complete." });
+  }
+  if (st.developer_completed) {
+    return json({ ok: true, identifier, resolved: true, status: "completed", message: "This Pi payment was already completed." });
+  }
+
+  // Match the payment to a PegPay record using server-side data only.
+  let charge = null;
+  try {
+    charge = await env.DB.prepare("SELECT * FROM charges WHERE pi_payment_id = ? LIMIT 1").bind(identifier).first();
+    if (!charge && meta.chargeId) {
+      charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ? LIMIT 1").bind(String(meta.chargeId)).first();
+    }
+  } catch { charge = null; }
+  let upgrade = null;
+  if (!charge && meta.type === "pipeg_pro_upgrade") {
+    try {
+      await ensureProUpgradeTables(env);
+      upgrade = await env.DB.prepare("SELECT * FROM pro_upgrades WHERE pi_payment_id = ? LIMIT 1").bind(identifier).first();
+    } catch { upgrade = null; }
+  }
+
+  if (!txid) {
+    // Buyer never submitted the blockchain transaction: approve only if it matches a known record.
+    if ((charge || upgrade) && !st.developer_approved) {
+      const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST");
+      if (ap.error) return ap.error;
+    }
+    return json({ ok: true, identifier, resolved: false, status: "awaiting_transaction", message: "No blockchain transaction yet for this Pi payment; it cannot be completed until the buyer submits it." });
+  }
+
+  if (charge) {
+    if (charge.status === "completed") {
+      // Recorded locally but Pi still lists it as incomplete: finish it on Pi.
+      const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid });
+      if (c.error) return c.error;
+      return json({ ok: true, identifier, resolved: true, status: "completed", chargeId: charge.id });
+    }
+    if (charge.pi_payment_id && charge.pi_payment_id !== identifier) {
+      return errJson("PAYMENT_VERIFICATION_FAILED", "Charge is bound to a different Pi payment", 409);
+    }
+    const verifiedAmount = Number(payment.amount);
+    if (!Number.isFinite(verifiedAmount) || verifiedAmount < Number(charge.pi_amount_quoted) * 0.9999) {
+      return json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount is less than quoted amount", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422);
+    }
+    if (!st.developer_approved) {
+      const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST");
+      if (ap.error) return ap.error;
+    }
+    const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid });
+    if (c.error) return c.error;
+    const now = Date.now();
+    await env.DB.prepare("UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, approved_at = COALESCE(approved_at, ?), completed_at = ? WHERE id = ? AND status IN ('pending','approved')")
+      .bind(identifier, verifiedAmount, now, now, charge.id).run();
+    const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+    try { await enqueueWorkerWebhook(env, charge.merchant_id, updated, "charge.completed"); } catch {}
+    return json({ ok: true, identifier, resolved: true, status: "completed", chargeId: charge.id, receiptUrl: "/receipt/" + charge.id });
+  }
+
+  if (upgrade && upgrade.status !== "completed") {
+    const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid });
+    if (c.error) return c.error;
+    await grantWorkerProTier(env, { pi_uid: upgrade.pi_uid, merchant_id: upgrade.merchant_id }, identifier, upgrade.quote_id, upgrade.pi_amount, txid);
+    return json({ ok: true, identifier, resolved: true, status: "completed", kind: "pro_upgrade" });
+  }
+
+  // Unknown payment: do not complete on Pi (would mark an unverified order as delivered).
+  return json({ ok: true, identifier, resolved: false, status: "unmatched", message: "This Pi payment does not match a PegPay charge or Pro upgrade on record, so it was not completed automatically." });
+}
+
+/**
+ * POST /v1/dashboard/upgrade/confirm  Body: { piPaymentId, txid? }
+ * Without txid (onReadyForServerApproval): verify + approve on Pi, record pending upgrade.
+ * With txid (onReadyForServerCompletion): verify txid + amount, complete on Pi, grant Pro.
+ */
+async function handleWorkerProUpgradeConfirm(request, env) {
+  const auth = await requireSession(request, env);
+  if (auth.error) return auth.error;
+  const session = auth.session;
+  const body = await parseBody(request);
+  const piPaymentId = String(body?.piPaymentId || "").trim();
+  const txid = body?.txid ? String(body.txid).trim() : null;
+  if (!piPaymentId) return errJson("VALIDATION_ERROR", "piPaymentId is required", 422);
+  if (piPaymentId.startsWith("mock_")) return errJson("UNAUTHORIZED", "Mock payment confirmation is disabled in production", 401);
+  if (!piApiConfigured(env)) {
+    return errJson("PI_API_UNCONFIGURED", "Pi Network API key (PI_API_KEY) is not configured on this server; cannot verify Pi payment.", 503);
+  }
+  await ensureProUpgradeTables(env);
+
+  const existing = await env.DB.prepare("SELECT * FROM pro_upgrades WHERE pi_payment_id = ? LIMIT 1").bind(piPaymentId).first();
+  if (existing && existing.pi_uid !== session.pi_uid) return errJson("PAYMENT_VERIFICATION_FAILED", "This Pi payment belongs to another account", 403);
+  if (existing && existing.status === "completed") return json({ success: true, newTier: "pro", paymentId: piPaymentId });
+
+  const got = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET");
+  if (got.error) return got.error;
+  const payment = got.payment || {};
+  const meta = payment.metadata && typeof payment.metadata === "object" ? payment.metadata : {};
+  if (meta.type !== "pipeg_pro_upgrade") return errJson("PAYMENT_VERIFICATION_FAILED", "This Pi payment is not a PegPay Pro upgrade", 422);
+  if (payment.status?.cancelled || payment.status?.user_cancelled) return errJson("PAYMENT_CANCELLED", "This Pi payment was cancelled. You were not charged.", 409);
+
+  // Amount check against the locked quote (stroops precision, 0.01% tolerance like charges).
+  const quoteId = meta.quoteId ? String(meta.quoteId) : null;
+  let expectedPi = null;
+  if (quoteId) {
+    try {
+      const q = await env.DB.prepare("SELECT pi_amount, merchant_id FROM quotes WHERE id = ?").bind(quoteId).first();
+      if (q) {
+        if (session.merchant_id && q.merchant_id && q.merchant_id !== session.merchant_id) return errJson("PAYMENT_VERIFICATION_FAILED", "This Pro quote belongs to another merchant", 403);
+        expectedPi = Number(q.pi_amount);
+      }
+    } catch { expectedPi = null; }
+  }
+  const paidPi = Number(payment.amount);
+  if (!Number.isFinite(paidPi) || paidPi <= 0) return errJson("PAYMENT_VERIFICATION_FAILED", "Pi Network returned no payment amount", 422);
+  if (expectedPi !== null && paidPi < expectedPi * 0.9999) {
+    return json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + paidPi + " Pi) is less than the Pro quote (" + expectedPi + " Pi)", quotedPi: expectedPi, paidPi } }, 422);
+  }
+
+  if (!txid) {
+    if (!payment.status?.developer_approved) {
+      const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST");
+      if (ap.error) return ap.error;
+    }
+    if (!existing) {
+      await env.DB.prepare("INSERT INTO pro_upgrades (id, pi_uid, merchant_id, pi_payment_id, quote_id, pi_amount, status, created_at) VALUES (?,?,?,?,?,?,'approved',?)")
+        .bind(crypto.randomUUID(), session.pi_uid, session.merchant_id || null, piPaymentId, quoteId, paidPi, Date.now()).run();
+    }
+    return json({ success: true, approved: true, paymentId: piPaymentId });
+  }
+
+  const remoteTxid = payment.transaction?.txid;
+  if (!remoteTxid) return errJson("PAYMENT_VERIFICATION_FAILED", "Pi Network has not recorded a blockchain transaction for this payment yet", 422);
+  if (remoteTxid !== txid) return errJson("PAYMENT_VERIFICATION_FAILED", "txid does not match Pi Network transaction", 422);
+  if (!payment.status?.developer_approved) {
+    const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST");
+    if (ap.error) return ap.error;
+  }
+  if (!payment.status?.developer_completed) {
+    const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid });
+    if (c.error) return c.error;
+  }
+  await grantWorkerProTier(env, session, piPaymentId, quoteId, paidPi, txid);
+  return json({ success: true, newTier: "pro", paymentId: piPaymentId });
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const run = (async () => {
@@ -1905,6 +2111,18 @@ export default {
           ? { rpm: 300, webhooks: true, priceLockTtl: true }
           : { rpm: 60, webhooks: false, priceLockTtl: false },
       });
+    }
+
+    if (method === "POST" && path === "/v1/payments/incomplete") {
+      try {
+        return await handleWorkerIncompletePayment(request, env);
+      } catch (e) {
+        return errJson("INCOMPLETE_PAYMENT_ERROR", e instanceof Error ? e.message : "Could not resolve incomplete payment", 500);
+      }
+    }
+
+    if (method === "POST" && path === "/v1/dashboard/upgrade/confirm") {
+      return handleWorkerProUpgradeConfirm(request, env);
     }
 
     if (method === "POST" && path === "/v1/dashboard/upgrade") {
