@@ -5,7 +5,7 @@ const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
 // Pi App Studio Pi Auth spec: framing controlled only via CSP frame-ancestors (no X-Frame-Options).
 const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com";
+  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
 const APP_STUDIO_LOGIN_URL = "https://backend.appstudio-u7cm9zhmha0ruwv8.piappengine.com/pi/auth/v1/login";
 const SESSION_COOKIE_NAME = "pipeg_session";
 

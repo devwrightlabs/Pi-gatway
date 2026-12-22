@@ -2,13 +2,30 @@
 
 const BASE = '/v1';
 
+// Storage can throw SecurityError inside cross-origin / sandboxed iframes (e.g. the
+// Pi App Studio preview on iOS WebKit when third-party storage is blocked).
+// Fall back to an in-memory copy so the app still renders and sign-in works for the visit.
+const TOKEN_KEY = 'pipeg_token';
+let memoryToken: string | null = null;
+
 function getToken(): string | null {
-  return localStorage.getItem('pipeg_token');
+  try {
+    const t = window.localStorage.getItem(TOKEN_KEY);
+    if (t) return t;
+  } catch {
+    // storage blocked — use in-memory token
+  }
+  return memoryToken;
 }
 
 export function setToken(t: string | null): void {
-  if (t) localStorage.setItem('pipeg_token', t);
-  else localStorage.removeItem('pipeg_token');
+  memoryToken = t;
+  try {
+    if (t) window.localStorage.setItem(TOKEN_KEY, t);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // storage blocked — memoryToken keeps the session for this page visit
+  }
 }
 
 export function isLoggedIn(): boolean {

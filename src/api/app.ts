@@ -24,7 +24,7 @@ export const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "connect-src 'self' https://socialchain.app",
-  "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com",
+  "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com",
 ].join('; ');
 
 export function createApp() {

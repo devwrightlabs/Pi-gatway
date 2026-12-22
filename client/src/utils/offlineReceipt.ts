@@ -8,7 +8,19 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const localStorage: { getItem(k: string): string | null; setItem(k: string, v: string): void } = (globalThis as any).localStorage;
+// Lazy + guarded: reading window.localStorage throws SecurityError inside cross-origin
+// iframes when storage is blocked; callers already wrap reads/writes in try/catch.
+const safeLocalStorage = {
+  getItem(k: string): string | null {
+    const s = (globalThis as any).localStorage;
+    return s ? s.getItem(k) : null;
+  },
+  setItem(k: string, v: string): void {
+    const s = (globalThis as any).localStorage;
+    if (!s) throw new Error('storage unavailable');
+    s.setItem(k, v);
+  },
+};
 const btoa: (s: string) => string = (globalThis as any).btoa;
 const atob: (s: string) => string = (globalThis as any).atob;
 
@@ -141,7 +153,7 @@ const LOG_STORE = 'pegpay_offline_verification_log_v1';
 
 function readJson<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = safeLocalStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
@@ -167,8 +179,8 @@ function setStorageFailed(failed: boolean): void {
 
 function writeJson(key: string, value: unknown): boolean {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
-    if (localStorage.getItem(key) === null) throw new Error('storage write not persisted');
+    safeLocalStorage.setItem(key, JSON.stringify(value));
+    if (safeLocalStorage.getItem(key) === null) throw new Error('storage write not persisted');
     setStorageFailed(false);
     return true;
   } catch {
@@ -382,10 +394,22 @@ export async function reconcileVerificationLog(): Promise<{ synced: number; pend
 }
 
 export function registerPegPayServiceWorker(): void {
-  if (typeof (globalThis as any).navigator === 'undefined' || !('serviceWorker' in (globalThis as any).navigator)) return;
-  (globalThis as any).navigator.serviceWorker.register('/pegpay-sw.js', { scope: '/' }).catch(() => {
-    // Service workers may be unavailable inside some in-app browsers; localStorage caching still works.
-  });
+  try {
+    const nav = (globalThis as any).navigator;
+    if (typeof nav === 'undefined' || !('serviceWorker' in nav) || !nav.serviceWorker) return;
+    // Inside a cross-origin iframe (PiNet / Pi App Studio preview) registration can be refused.
+    const w = globalThis as any;
+    try {
+      if (w.top && w.self && w.top !== w.self) return;
+    } catch {
+      return;
+    }
+    Promise.resolve(nav.serviceWorker.register('/pegpay-sw.js', { scope: '/' })).catch(() => {
+      // Service workers may be unavailable inside some in-app browsers; localStorage caching still works.
+    });
+  } catch {
+    // Never let service-worker setup break rendering.
+  }
 }
 
 export { b64uToBytes };
