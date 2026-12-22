@@ -272,7 +272,7 @@ function normalizePath(pathname: string): string {
 /** Paths that the React SPA renders (served index.html with HTTP 200). */
 export function isSpaRoute(pathname: string): boolean {
   const p = normalizePath(pathname);
-  if (p === '/' || p === '/index.html' || p === '/pos') return true;
+  if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug') return true;
   return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
-import { authenticateWithPi } from './utils/piPayments';
+import { authenticateWithPi, authenticateWithPiOnPageLoad, isPiSdkLoaded, recordSignInExchange } from './utils/piPayments';
+import { PiDebugPage } from './components/PiDebugPage';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
@@ -28,7 +29,7 @@ declare global {
 
 type PublicRoute =
   | { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
-  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'home' | 'not_found'; param: string };
+  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'home' | 'not_found' | 'pi_debug'; param: string };
 
 // Known SPA routes only. Anything else renders the styled "Page not found" view
 // (the server also answers unknown paths with HTTP 404).
@@ -42,6 +43,7 @@ function resolvePublicRoute(): PublicRoute {
   if (path === '/checkout') return { type: 'checkout_preview', param: '' };
   if (path === '/refund') return { type: 'refund', param: '' };
   if (path === '/pos') return { type: 'pos_terminal', param: '' };
+  if (path === '/pi-debug') return { type: 'pi_debug', param: '' };
   const posPayMatch = path.match(/^\/pay\/pos\/([^/]+)$/);
   if (posPayMatch) return { type: 'pos_pay', param: decodeURIComponent(posPayMatch[1]) };
   const payMatch = path.match(/^\/pay\/([^/]+)$/);
@@ -64,6 +66,7 @@ export default function App() {
   if (publicRoute.type === 'docs') return <DocsPage />;
   if (publicRoute.type === 'checkout_preview') return <SandboxCheckoutPreviewPage />;
   if (publicRoute.type === 'refund') return <RefundPolicyPage />;
+  if (publicRoute.type === 'pi_debug') return <PiDebugPage />;
   if (publicRoute.type === 'not_found') return <NotFoundPage />;
   return <MerchantShell />;
 }
@@ -104,20 +107,60 @@ const MerchantShell: React.FC = () => {
     if (isLoggedIn()) loadMe();
   }, [loadMe]);
 
+  // Completes PegPay sign-in from a Pi SDK auth result: keeps ONLY the accessToken
+  // (browser uid/username are ignored) and exchanges it server-side with Pi App Studio.
+  const completePiSignIn = async (auth: { accessToken?: string }) => {
+    if (!auth?.accessToken) {
+      throw new Error('Pi Wallet did not return an access token. Please try again.');
+    }
+    try {
+      await signIn(auth.accessToken);
+      recordSignInExchange('ok — PegPay session issued');
+    } catch (e) {
+      recordSignInExchange(`failed — ${e instanceof Error ? e.message : String(e)}`);
+      throw e;
+    }
+    await loadMe();
+    showToast('Signed in with Pi');
+  };
+
+  // Pi App Studio flow: on page load, when the Pi SDK is present, automatically call
+  // Pi.authenticate(['username', 'payments'], handleIncompletePiPayment) so the Allow
+  // dialog syncs the verified Pi account and the page holds the 'payments' scope.
+  useEffect(() => {
+    if (!isPiSdkLoaded()) return;
+    let cancelled = false;
+    const alreadySignedIn = isLoggedIn();
+    if (!alreadySignedIn) setSigningIn(true);
+    authenticateWithPiOnPageLoad()
+      .then(async (auth) => {
+        if (cancelled || alreadySignedIn) return;
+        await completePiSignIn(auth);
+      })
+      .catch((e: unknown) => {
+        if (cancelled || alreadySignedIn) return;
+        setAuthError(e instanceof Error ? e.message : 'Sign-in could not complete.');
+      })
+      .finally(() => {
+        if (!cancelled) setSigningIn(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handlePiSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
     try {
-      // Official Pi App Studio Auth spec: NO sandbox flag (auto-detected).
-      // Clean Pi App Studio baseline: Pi.authenticate(['username'], onIncompletePaymentFound).
+      // Pi App Studio: Pi.init({ version: '2.0' }) (no sandbox), then
+      // Pi.authenticate(['username', 'payments'], onIncompletePaymentFound).
       const auth = await authenticateWithPi();
       if (!auth?.accessToken) {
         throw new Error('Pi Wallet did not return an access token. Please try again.');
       }
-      // Keep ONLY accessToken — ignore browser uid/username completely
-      await signIn(auth.accessToken);
-      await loadMe();
-      showToast('Signed in with Pi');
+      await completePiSignIn(auth);
     } catch (e) {
       setAuthError(e instanceof Error ? e.message : 'Sign-in could not complete.');
     } finally {

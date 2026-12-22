@@ -1,6 +1,7 @@
-// PegPay Pi Payments helpers (Pi SDK 2.0).
-// Clean Pi App Studio baseline: sign-in requests only ['username'] (payments scope is
-// added later, after App Studio connects the app wallet and issues the API key).
+// PegPay Pi SDK helpers (Pi SDK 2.0) — pure Pi App Studio flow.
+// Pi.init({ version: '2.0' }) with NO sandbox key (Pi App Studio spec), then
+// Pi.authenticate(['username', 'payments'], handleIncompletePiPayment).
+// The 'payments' scope is what lets the page open Pi Wallet via Pi.createPayment.
 // A real onIncompletePaymentFound handler is passed so the Pi SDK never stalls.
 
 type PiAuthResult = { accessToken?: string };
@@ -10,8 +11,90 @@ type PiLike = {
   authenticate: (scopes: string[], onIncompletePaymentFound: (payment: unknown) => void) => Promise<PiAuthResult>;
 };
 
-export const PI_SIGN_IN_SCOPES = ['username'];
+export const PI_SIGN_IN_SCOPES = ['username', 'payments'];
+export const PI_PAYMENT_SCOPES = PI_SIGN_IN_SCOPES;
 export const PI_INCOMPLETE_ENDPOINT = '/api/v1/payments/incomplete';
+
+// ── Read-only diagnostics for the /pi-debug screen ──────────────────────────
+export type PiDebugState = {
+  initStatus: 'not started' | 'pending' | 'ok' | 'failed';
+  initOptions: string | null;
+  initError: string | null;
+  authStatus: 'not started' | 'pending' | 'ok' | 'cancelled/failed';
+  authScopes: string[] | null;
+  authHasToken: boolean | null;
+  authError: string | null;
+  lastSignInExchange: string | null;
+  incompletePaymentsSeen: number;
+  updatedAt: number | null;
+};
+
+// Persisted in sessionStorage (guarded) so /pi-debug still shows the last sign-in
+// result after navigating from the sign-in screen. Never stores the access token.
+const DEBUG_KEY = 'pegpay_pi_debug';
+
+function loadDebugState(): PiDebugState | null {
+  try {
+    const raw = window.sessionStorage.getItem(DEBUG_KEY);
+    return raw ? (JSON.parse(raw) as PiDebugState) : null;
+  } catch {
+    return null;
+  }
+}
+
+const debugState: PiDebugState = {
+  initStatus: 'not started',
+  initOptions: null,
+  initError: null,
+  authStatus: 'not started',
+  authScopes: null,
+  authHasToken: null,
+  authError: null,
+  lastSignInExchange: null,
+  incompletePaymentsSeen: 0,
+  updatedAt: null,
+};
+
+function touch(patch: Partial<PiDebugState>): void {
+  Object.assign(debugState, patch, { updatedAt: Date.now() });
+  try {
+    window.sessionStorage.setItem(DEBUG_KEY, JSON.stringify(debugState));
+  } catch {
+    /* storage blocked (e.g. iframe) — in-memory state still works */
+  }
+}
+
+export function getPiDebugState(): PiDebugState {
+  const saved = loadDebugState();
+  if (saved && (saved.updatedAt ?? 0) > (debugState.updatedAt ?? 0)) {
+    Object.assign(debugState, saved);
+  }
+  return { ...debugState, authScopes: debugState.authScopes ? [...debugState.authScopes] : null };
+}
+
+/** Records the result of PegPay's server-side token exchange (shown on /pi-debug). */
+export function recordSignInExchange(result: string): void {
+  touch({ lastSignInExchange: result });
+}
+
+export function isPiSdkLoaded(): boolean {
+  return typeof getPi() !== 'undefined';
+}
+
+/**
+ * Diagnostic only: true when this page is running inside sandbox.minepi.com.
+ * Never changes Pi.init options — PegPay always uses Pi.init({ version: '2.0' }).
+ */
+export function isPiSandbox(): boolean {
+  try {
+    const origins = Array.from((window.location as unknown as { ancestorOrigins?: ArrayLike<string> }).ancestorOrigins ?? []);
+    if (origins.some((o) => String(o).includes('sandbox.minepi.com'))) return true;
+    if (document.referrer.includes('sandbox.minepi.com')) return true;
+    return window.location.hostname === 'sandbox.minepi.com';
+  } catch {
+    return false;
+  }
+}
 
 function getPi(): PiLike | undefined {
   return (window as unknown as { Pi?: PiLike }).Pi;
@@ -23,6 +106,7 @@ function getPi(): PiLike | undefined {
  */
 export function handleIncompletePiPayment(payment: unknown): void {
   try {
+    touch({ incompletePaymentsSeen: debugState.incompletePaymentsSeen + 1 });
     const p = (payment ?? {}) as { identifier?: unknown; transaction?: { txid?: unknown } | null };
     const identifier = typeof p.identifier === 'string' ? p.identifier : '';
     if (!identifier) return;
@@ -41,10 +125,54 @@ export function handleIncompletePiPayment(payment: unknown): void {
   }
 }
 
-/** Pi.init({ version: '2.0' }) with NO sandbox flag, then Pi.authenticate(['username'], onIncompletePaymentFound). */
+let initPromise: Promise<void> | null = null;
+
+/** Pi.init({ version: '2.0' }) — no sandbox key — run once per page load. */
+export function initPiSdk(): Promise<void> {
+  const Pi = getPi();
+  if (!Pi) return Promise.reject(new Error('Open PegPay inside the Pi Browser to sign in with Pi.'));
+  if (!initPromise) {
+    const opts = { version: '2.0' };
+    touch({ initStatus: 'pending', initOptions: JSON.stringify(opts), initError: null });
+    initPromise = Promise.resolve()
+      .then(() => Pi.init(opts))
+      .then(() => {
+        touch({ initStatus: 'ok' });
+      })
+      .catch((e: unknown) => {
+        initPromise = null;
+        touch({ initStatus: 'failed', initError: e instanceof Error ? e.message : String(e) });
+        throw e;
+      });
+  }
+  return initPromise;
+}
+
+/** Pi.init({ version: '2.0' }) (no sandbox), then Pi.authenticate(['username', 'payments'], onIncompletePaymentFound). */
 export async function authenticateWithPi(): Promise<PiAuthResult> {
   const Pi = getPi();
   if (!Pi) throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
-  await Pi.init({ version: '2.0' });
-  return Pi.authenticate(PI_SIGN_IN_SCOPES, handleIncompletePiPayment);
+  await initPiSdk();
+  touch({ authStatus: 'pending', authScopes: [...PI_SIGN_IN_SCOPES], authError: null });
+  try {
+    const result = await Pi.authenticate(PI_SIGN_IN_SCOPES, handleIncompletePiPayment);
+    touch({ authStatus: result?.accessToken ? 'ok' : 'cancelled/failed', authHasToken: Boolean(result?.accessToken) });
+    return result;
+  } catch (e) {
+    touch({ authStatus: 'cancelled/failed', authHasToken: false, authError: e instanceof Error ? e.message : String(e) });
+    throw e;
+  }
+}
+
+// One shared page-load authentication per page, so React StrictMode double effects
+// (or several components) never open the Pi consent dialog twice.
+let pageLoadAuth: Promise<PiAuthResult> | null = null;
+export function authenticateWithPiOnPageLoad(): Promise<PiAuthResult> {
+  if (!pageLoadAuth) {
+    pageLoadAuth = authenticateWithPi().catch((e: unknown) => {
+      pageLoadAuth = null;
+      throw e;
+    });
+  }
+  return pageLoadAuth;
 }

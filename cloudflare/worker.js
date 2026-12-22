@@ -44,14 +44,16 @@ async function exchangeWithAppStudio(accessToken) {
       body: JSON.stringify({ accessToken }),
     });
   } catch {
-    return null;
+    return { error: "Pi identity verification failed (Pi App Studio unreachable)" };
   }
-  if (res.status !== 200) return null;
+  if (res.status !== 200) return { error: `Pi identity verification failed (Pi App Studio HTTP ${res.status})` };
   let body;
-  try { body = await res.json(); } catch { return null; }
+  try { body = await res.json(); } catch { return { error: "Pi identity verification failed (Pi App Studio returned invalid JSON)" }; }
   const uid = body?.user?.uid;
   const username = body?.user?.username;
-  if (typeof uid !== "string" || !uid.trim() || typeof username !== "string" || !username.trim()) return null;
+  if (typeof uid !== "string" || !uid.trim() || typeof username !== "string" || !username.trim()) {
+    return { error: "Pi identity verification failed (Pi App Studio response missing uid/username)" };
+  }
   return { uid: uid.trim(), username: username.trim() };
 }
 const QUOTE_TTL_MS = 90_000;
@@ -601,7 +603,7 @@ function normalizePath(pathname) {
 /** Paths that the React SPA renders (served index.html with HTTP 200). */
 function isSpaRoute(pathname) {
     const p = normalizePath(pathname);
-    if (p === '/' || p === '/index.html' || p === '/pos')
+    if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug')
         return true;
     return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }
@@ -1835,8 +1837,8 @@ export default {
       // Identity comes ONLY from Pi App Studio's verified response;
       // browser-supplied uid/username/user fields are ignored.
       const identity = await exchangeWithAppStudio(accessToken);
-      if (!identity) {
-        return errJson("INVALID_PI_TOKEN", "Pi identity verification failed", 401);
+      if (!identity || identity.error) {
+        return errJson("INVALID_PI_TOKEN", identity?.error || "Pi identity verification failed", 401);
       }
       const piUid = identity.uid;
       const piUsername = identity.username;
