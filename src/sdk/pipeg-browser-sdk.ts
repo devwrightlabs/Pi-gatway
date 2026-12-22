@@ -75,21 +75,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
       var clientToken = checkout.clientToken;
 
       if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {
-        var ensurePaymentsScope = (typeof window.Pi.authenticate === 'function')
-          ? Promise.resolve().then(function () { return window.Pi.init({ version: '2.0' }); }).then(function () {
-              return window.Pi.authenticate(['username', 'payments'], function (payment) {
-                try {
-                  if (!payment || !payment.identifier) return;
-                  fetch(_config.apiBase + '/api/v1/payments/incomplete', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ identifier: payment.identifier, txid: payment.transaction && payment.transaction.txid ? payment.transaction.txid : undefined })
-                  }).catch(function () {});
-                } catch (e) {}
-              });
-            }).catch(function () {})
-          : Promise.resolve();
-        return ensurePaymentsScope.then(function () { return new Promise(function (resolve, reject) {
+        return new Promise(function (resolve, reject) {
           window.Pi.createPayment({
             amount: quote.piAmount,
             memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),
@@ -127,7 +113,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
               reject(err);
             }
           });
-        }); });
+        });
       }
 
       // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session

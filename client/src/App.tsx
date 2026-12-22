@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
-import { authenticateWithPiPayments } from './utils/piPayments';
+import { authenticateWithPi } from './utils/piPayments';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
@@ -109,8 +109,8 @@ const MerchantShell: React.FC = () => {
     setAuthError(null);
     try {
       // Official Pi App Studio Auth spec: NO sandbox flag (auto-detected).
-      // Requests ['username', 'payments'] and resolves stuck incomplete payments server-side.
-      const auth = await authenticateWithPiPayments();
+      // Clean Pi App Studio baseline: Pi.authenticate(['username'], onIncompletePaymentFound).
+      const auth = await authenticateWithPi();
       if (!auth?.accessToken) {
         throw new Error('Pi Wallet did not return an access token. Please try again.');
       }

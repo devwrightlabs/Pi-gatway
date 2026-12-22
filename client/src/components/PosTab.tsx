@@ -12,7 +12,7 @@ import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { QrCodeSvg } from './QrCode';
 import { CheckIcon, CopyIcon } from './Icons';
 import { OfflineVerifier } from './OfflineVerifier';
-import { authenticateWithPiPayments } from '../utils/piPayments';
+import { authenticateWithPi } from '../utils/piPayments';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -43,8 +43,8 @@ export const PosTab: React.FC<{
     setSigningIn(true);
     setSignInError(null);
     try {
-      // Requests ['username', 'payments'] and resolves stuck incomplete payments server-side.
-      const auth = await authenticateWithPiPayments();
+      // Clean Pi App Studio baseline: Pi.authenticate(['username'], onIncompletePaymentFound).
+      const auth = await authenticateWithPi();
       if (!auth?.accessToken) throw new Error('Pi Wallet did not return a sign-in token. Please try again.');
       await signIn(auth.accessToken);
       setAuthed(true);

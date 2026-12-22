@@ -1,6 +1,7 @@
 // PegPay Pi Payments helpers (Pi SDK 2.0).
-// Every Pi.authenticate call requests ['username', 'payments'] and passes a real
-// onIncompletePaymentFound handler so the Pi SDK never stalls on a stuck payment.
+// Clean Pi App Studio baseline: sign-in requests only ['username'] (payments scope is
+// added later, after App Studio connects the app wallet and issues the API key).
+// A real onIncompletePaymentFound handler is passed so the Pi SDK never stalls.
 
 type PiAuthResult = { accessToken?: string };
 
@@ -9,7 +10,7 @@ type PiLike = {
   authenticate: (scopes: string[], onIncompletePaymentFound: (payment: unknown) => void) => Promise<PiAuthResult>;
 };
 
-export const PI_PAYMENT_SCOPES = ['username', 'payments'];
+export const PI_SIGN_IN_SCOPES = ['username'];
 export const PI_INCOMPLETE_ENDPOINT = '/api/v1/payments/incomplete';
 
 function getPi(): PiLike | undefined {
@@ -40,24 +41,10 @@ export function handleIncompletePiPayment(payment: unknown): void {
   }
 }
 
-/** Pi.init({ version: '2.0' }) with NO sandbox flag, then authenticate with payments scope. */
-export async function authenticateWithPiPayments(): Promise<PiAuthResult> {
+/** Pi.init({ version: '2.0' }) with NO sandbox flag, then Pi.authenticate(['username'], onIncompletePaymentFound). */
+export async function authenticateWithPi(): Promise<PiAuthResult> {
   const Pi = getPi();
   if (!Pi) throw new Error('Open PegPay inside the Pi Browser to sign in with Pi.');
   await Pi.init({ version: '2.0' });
-  return Pi.authenticate(PI_PAYMENT_SCOPES, handleIncompletePiPayment);
-}
-
-/**
- * Before Pi.createPayment on buyer pages: make sure the Pi SDK session includes the
- * 'payments' scope and any stuck incomplete payment is cleared. Best effort — a failure
- * here never blocks the payment attempt itself.
- */
-export async function ensurePiPaymentsScope(): Promise<void> {
-  try {
-    if (!getPi()) return;
-    await authenticateWithPiPayments();
-  } catch {
-    /* createPayment will report its own error if payments are unavailable. */
-  }
+  return Pi.authenticate(PI_SIGN_IN_SCOPES, handleIncompletePiPayment);
 }
