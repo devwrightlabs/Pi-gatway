@@ -35,6 +35,9 @@ import {
 } from '../../merchants/service';
 import { getCurrentUsage } from '../../metering/service';
 import { getPriceService } from '../../price/service';
+import { quoteProPlan, PRO_PLAN_USD_VALUE, PRO_PLAN_BUFFER } from '../../billing/pro-plan';
+import { createQuote } from '../../pegging/quotes';
+import { computePiDenomination } from '../../pegging/compute';
 import { getDb, nowMs } from '../../db';
 import { audit } from '../../audit';
 import { v4 as uuidv4 } from 'uuid';
@@ -241,15 +244,17 @@ router.get(
     const svc = getPriceService();
     try {
       const price = await svc.getPrice();
+      const proPlan = quoteProPlan(price.piUsdRate, price.source);
       res.json({
         priceUsd: price.piUsdRate,
         piUsdRate: price.piUsdRate,
         isLive: true,
         source: price.source,
         fetchedAt: price.fetchedAt,
+        proPlan,
         examples: {
-          '10 USD in Pi': +((10 / price.piUsdRate) * 1.02).toFixed(6),
-          '1 Pi in USD': +price.piUsdRate.toFixed(4),
+          '10 USD in Pi': computePiDenomination(10, price.piUsdRate, 0.02).piAmount,
+          '1 Pi in USD': price.piUsdRate,
         },
       });
     } catch {
@@ -259,9 +264,36 @@ router.get(
         isLive: false,
         source: 'unavailable',
         fetchedAt: null,
+        proPlan: quoteProPlan(null, null),
         examples: null,
       });
     }
+  }),
+);
+
+/**
+ * GET /v1/pricing
+ * Public Pro plan quote. The plan is denominated and billed in Pi.
+ */
+router.get(
+  '/v1/pricing',
+  asyncHandler(async (_req, res) => {
+    const svc = getPriceService();
+    let piUsdRate: number | null = null;
+    let source: string | null = null;
+    try {
+      const price = await svc.getPrice();
+      piUsdRate = price.piUsdRate;
+      source = price.source;
+    } catch {
+      piUsdRate = null;
+      source = null;
+    }
+    res.json({
+      platformFeePercent: 1,
+      quoteBufferPercent: 2,
+      proPlan: quoteProPlan(piUsdRate, source),
+    });
   }),
 );
 
@@ -499,15 +531,45 @@ router.post(
       return;
     }
 
-    const PRO_PRICE_USD = 9.99;
-    const svc = getPriceService();
-    const price = await svc.getPrice();
-    const piAmount = +(PRO_PRICE_USD / price.piUsdRate).toFixed(6);
+    if (!session.merchantId) {
+      res.status(400).json({ error: { code: 'NO_MERCHANT', message: 'No merchant account linked' } });
+      return;
+    }
+
+    // Pi-denominated quote: integer cents/stroops, buffer 0 so the merchant pays the $14.99 USD value in Pi.
+    const quote = await createQuote({
+      merchantId: session.merchantId,
+      usdAmount: PRO_PLAN_USD_VALUE,
+      bufferOverride: PRO_PLAN_BUFFER,
+    });
+    const denom = computePiDenomination(quote.usdAmount, quote.piUsdRate, quote.buffer);
+    const piAmount = denom.piAmount;
+    const stroops = denom.stroops.toString();
+    const proQuote = {
+      id: quote.id,
+      piAmount,
+      stroops,
+      currency: 'PI' as const,
+      usdValue: PRO_PLAN_USD_VALUE,
+      buffer: quote.buffer,
+      piUsdRate: quote.piUsdRate,
+      expiresAt: quote.expiresAt,
+    };
+    const paymentDescriptor = {
+      amount: piAmount,
+      memo: 'PegPay Pro subscription',
+      metadata: {
+        type: 'pipeg_pro_upgrade',
+        currency: 'PI',
+        quoteId: quote.id,
+        piUid: session.piUid,
+        sessionId: session.id,
+      },
+    };
 
     const isMock = getConfig_().NODE_ENV !== 'production' && (getConfig_().PI_PRICE_SOURCE === 'mock' || getConfig_().NODE_ENV === 'test');
 
     if (isMock) {
-      // Dev/test: auto-complete upgrade immediately
       const mockPaymentId = `mock_upgrade_${uuidv4()}`;
       await completeMockUpgrade(session.piUid, session.id, mockPaymentId, piAmount);
 
@@ -518,29 +580,27 @@ router.post(
         paymentId: mockPaymentId,
         newTier: 'pro',
         piAmount,
-        usdAmount: PRO_PRICE_USD,
+        stroops,
+        currency: 'PI',
+        usdValue: PRO_PLAN_USD_VALUE,
+        usdAmount: PRO_PLAN_USD_VALUE,
+        quote: proQuote,
+        paymentDescriptor,
       });
       return;
     }
 
-    // Live: return payment descriptor for Pi SDK
-    const paymentDescriptor = {
-      amount: piAmount,
-      memo: 'PegPay Pro subscription',
-      metadata: {
-        type: 'pipeg_pro_upgrade',
-        piUid: session.piUid,
-        sessionId: session.id,
-      },
-    };
-
     res.json({
       success: true,
       mock: false,
-      message: 'Open Pi SDK with the paymentDescriptor to complete upgrade',
+      message: 'Open Pi SDK with the paymentDescriptor to pay the Pro plan in Pi',
       paymentDescriptor,
       piAmount,
-      usdAmount: PRO_PRICE_USD,
+      stroops,
+      currency: 'PI',
+      usdValue: PRO_PLAN_USD_VALUE,
+      usdAmount: PRO_PLAN_USD_VALUE,
+      quote: proQuote,
     });
   }),
 );

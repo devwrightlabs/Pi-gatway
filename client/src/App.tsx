@@ -295,9 +295,9 @@ const MerchantShell: React.FC = () => {
           <LoadingSkeleton variant="cards" />
         ) : (
           <>
-            {tab === 'home' && <HomeTab mode={mode} onToast={showToast} onNavigate={setTab} />}
+            {tab === 'home' && <HomeTab mode={mode} onToast={showToast} onNavigate={setTab} tier={me?.tier ?? 'free'} onUpgraded={() => { void loadMe(); }} />}
             {tab === 'checkout' && <CheckoutTab mode={mode} merchantName={merchantName} onToast={showToast} />}
-            {tab === 'billing' && <BillingTab mode={mode} onToast={showToast} />}
+            {tab === 'billing' && <BillingTab mode={mode} onToast={showToast} tier={me?.tier ?? 'free'} onUpgraded={() => { void loadMe(); }} />}
             {tab === 'ledger' && <LedgerTab mode={mode} onToast={showToast} />}
             {tab === 'pos' && <PosTab mode={mode} onToast={showToast} />}
         {tab === 'dev' && <DevTab mode={mode} initialSubTab={devSubTab} onToast={showToast} />}

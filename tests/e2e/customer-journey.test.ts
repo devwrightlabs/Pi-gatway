@@ -109,6 +109,12 @@ test('STEPS 3–8 — full customer journey: key → quota → upgrade → pro �
   expect(upgradeRes.body.success).toBe(true);
   expect(upgradeRes.body.newTier).toBe('pro');
   expect(upgradeRes.body.mock).toBe(true);
+  expect(upgradeRes.body.currency).toBe('PI');
+  expect(upgradeRes.body.usdValue).toBe(14.99);
+  expect(upgradeRes.body.quote.currency).toBe('PI');
+  expect(upgradeRes.body.quote.buffer).toBe(0);
+  expect(upgradeRes.body.stroops).toMatch(/^\d+$/);
+  expect(upgradeRes.body.paymentDescriptor.amount).toBe(upgradeRes.body.piAmount);
   console.log(
     `  ✓ STEP 6: Upgraded to Pro — paid ${upgradeRes.body.piAmount} π Pi for $${upgradeRes.body.usdAmount}`,
   );

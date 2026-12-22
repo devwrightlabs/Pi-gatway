@@ -92,15 +92,74 @@ export const getMe = () => apiFetch<MeResult>('/dashboard/me');
 
 // ── Price ─────────────────────────────────────────────────────────────────────
 
+export const PRO_PLAN_SUBTITLE = '$14.99 USD value · paid in Pi';
+export const PRO_PLAN_FALLBACK_LABEL = '$14.99 value in Pi / mo';
+
+export interface ProPlanQuote {
+  usdValue: number;
+  currency: 'PI';
+  paidIn: 'PI';
+  interval: 'month';
+  piAmount: number | null;
+  stroops: string | null;
+  piUsdRate: number | null;
+  source: string | null;
+  buffer: number;
+  display: string;
+  subtitle: string;
+  fallbackLabel: string;
+}
+
 export interface PriceResult {
   priceUsd?: number | null;
   piUsdRate: number | null;
   isLive?: boolean;
   source: string;
   fetchedAt: number | null;
+  proPlan?: ProPlanQuote;
 }
 
 export const getPrice = () => apiFetch<PriceResult>('/dashboard/price');
+
+export const getProPlanPricing = () =>
+  apiFetch<{ platformFeePercent: number; quoteBufferPercent: number; proPlan: ProPlanQuote }>('/pricing');
+
+export interface ProUpgradeResult {
+  success: boolean;
+  mock: boolean;
+  message: string;
+  paymentId?: string;
+  newTier?: 'pro';
+  piAmount: number;
+  stroops: string;
+  currency: 'PI';
+  usdValue: number;
+  usdAmount: number;
+  quote: {
+    id: string;
+    piAmount: number;
+    stroops: string;
+    currency: 'PI';
+    usdValue: number;
+    buffer: number;
+    piUsdRate: number;
+    expiresAt: number;
+  };
+  paymentDescriptor: {
+    amount: number;
+    memo: string;
+    metadata: { type: string; currency: 'PI'; quoteId: string; piUid?: string; sessionId?: string };
+  };
+}
+
+export const startProUpgrade = () =>
+  apiFetch<ProUpgradeResult>('/dashboard/upgrade', { method: 'POST' });
+
+export const confirmProUpgrade = (body: { piPaymentId: string; txid?: string }) =>
+  apiFetch<{ success: boolean; newTier: 'pro'; paymentId: string }>('/dashboard/upgrade/confirm', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 
 // ── Keys ──────────────────────────────────────────────────────────────────────
 

@@ -48,6 +48,46 @@ export function sumUsdExact(values: number[]): number {
   return centsToUsd(total);
 }
 
+export interface PiDenomination {
+  /** Pi amount, ceiling to 6 decimal places. */
+  piAmount: number;
+  /** Exact integer stroops (1 Pi = 1e7 stroops) for the ceiled 6dp amount. */
+  stroops: bigint;
+}
+
+/**
+ * Convert a USD value to Pi using integer cents and stroops only.
+ *
+ * piAmount = ceil6( (usdAmount / piUsdRate) × (1 + buffer) )
+ * stroops  = that ceiled micro-Pi amount × 10 (7 decimal places).
+ */
+export function computePiDenomination(
+  usdAmount: number,
+  piUsdRate: number,
+  buffer: number,
+): PiDenomination {
+  if (!isFinite(usdAmount) || usdAmount <= 0) {
+    throw new RangeError(`usdAmount must be a positive finite number, got ${usdAmount}`);
+  }
+  if (!isFinite(piUsdRate) || piUsdRate <= 0) {
+    throw new RangeError(`piUsdRate must be a positive finite number, got ${piUsdRate}`);
+  }
+  if (!isFinite(buffer) || buffer < 0 || buffer > 1) {
+    throw new RangeError(`buffer must be in [0, 1], got ${buffer}`);
+  }
+
+  const cents = decimalToScaled(usdAmount, 2);
+  const rate = decimalToScaled(piUsdRate, 12);
+  const buf = decimalToScaled(buffer, 6);
+  const numerator = cents * (1_000_000n + buf) * 1_000_000_000_000n;
+  const denominator = 100n * rate;
+  const microPi = ceilDiv(numerator, denominator);
+  return {
+    piAmount: scaledToNumber(microPi, 6),
+    stroops: microPi * 10n,
+  };
+}
+
 /**
  * Compute how many Pi coins cover usdAmount at the given rate plus buffer.
  *
@@ -63,27 +103,9 @@ export function computePiAmount(
   buffer: number,
   source: string,
 ): ComputeResult {
-  if (!isFinite(usdAmount) || usdAmount <= 0) {
-    throw new RangeError(`usdAmount must be a positive finite number, got ${usdAmount}`);
-  }
-  if (!isFinite(piUsdRate) || piUsdRate <= 0) {
-    throw new RangeError(`piUsdRate must be a positive finite number, got ${piUsdRate}`);
-  }
-  if (!isFinite(buffer) || buffer < 0 || buffer > 1) {
-    throw new RangeError(`buffer must be in [0, 1], got ${buffer}`);
-  }
-
-  // Integer math: cents / rate(12dp) * (1 + buffer(6dp)), ceiling to 6 decimal places.
-  const cents = decimalToScaled(usdAmount, 2);
-  const rate = decimalToScaled(piUsdRate, 12);
-  const buf = decimalToScaled(buffer, 6);
-  // micro-Pi (6dp) = cents/100 / (rate/1e12) * (1e6+buf)/1e6 * 1e6
-  const numerator = cents * (1_000_000n + buf) * 1_000_000_000_000n;
-  const denominator = 100n * rate;
-  const piAmount = scaledToNumber(ceilDiv(numerator, denominator), 6);
-
+  const denom = computePiDenomination(usdAmount, piUsdRate, buffer);
   return {
-    piAmount,
+    piAmount: denom.piAmount,
     piUsdRate,
     buffer,
     usdAmount,
