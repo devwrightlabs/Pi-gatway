@@ -626,11 +626,14 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       expect(workerRes['/login'].location).toBe('/');
     });
 
-    it('/pricing and /refund disclose 1%, $9.99/mo and the 2% buffer, and explain refund handling', async () => {
+    it('/pricing and /refund disclose 1%, the Pi-billed Pro plan, and the 2% buffer, and explain refund handling', async () => {
       for (const get of [async (p: string) => (await request(app).get(p)).text, (p: string) => workerRes[p].body]) {
         const pricing = await get('/pricing');
         expect(pricing).toContain('1%');
-        expect(pricing).toContain('$9.99/mo');
+        expect(pricing).toContain('$14.99 value in Pi / mo');
+        expect(pricing).toContain('$14.99 USD value · paid in Pi');
+        expect(pricing).not.toContain('$9.99/mo');
+        expect(pricing).not.toContain('$14.99/mo');
         expect(pricing).toContain('+2%');
         const refund = await get('/refund');
         expect(refund).toContain('Refund Policy');
@@ -681,17 +684,24 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       }
     });
 
-    it('homepage React bundle includes upfront 1%, $9.99/mo and 2% fee disclosures and the /refund footer link', () => {
-      const src = fs.readFileSync(path.resolve(__dirname, '../../client/src/App.tsx'), 'utf8')
-        + fs.readFileSync(path.resolve(__dirname, '../../client/src/components/SitePages.tsx'), 'utf8');
-      for (const s of ['Pricing &amp; fees, upfront', '1%', '$9.99/mo', '+2%', "'/refund'"]) expect(src).toContain(s);
+    it('homepage React bundle includes upfront 1%, Pi-billed Pro plan and 2% fee disclosures and the /refund footer link', () => {
+      const src = [
+        'client/src/App.tsx',
+        'client/src/api.ts',
+        'client/src/components/SitePages.tsx',
+        'client/src/components/ProUpgradeCard.tsx',
+      ].map((f) => fs.readFileSync(path.resolve(__dirname, '../../', f), 'utf8')).join('\n');
+      for (const s of ['Pricing &amp; fees, upfront', '1%', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', "'/refund'"]) expect(src).toContain(s);
+      expect(src).not.toContain('$9.99/mo');
       if (fs.existsSync(clientDist)) {
         const assetsDir = path.join(clientDist, 'assets');
         const js = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n');
-        for (const s of ['Pricing & fees, upfront', 'Free / Starter', '$9.99/mo', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
+        for (const s of ['Pricing & fees, upfront', 'Free / Starter', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
+        expect(js).not.toContain('$9.99/mo');
         const workerAssets = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/assets.js'), 'utf8');
         expect(workerAssets).toContain('Pricing & fees, upfront');
-        expect(workerAssets).toContain('$9.99/mo');
+        expect(workerAssets).toContain('$14.99 value in Pi / mo');
+        expect(workerAssets).not.toContain('$9.99/mo');
       }
     });
 

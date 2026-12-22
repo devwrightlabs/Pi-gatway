@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { getAnalytics, getPrice, simulateSandboxPayment, type AnalyticsResult, type PriceResult } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { HomeIcon } from './Icons';
+import { ProUpgradeCard } from './ProUpgradeCard';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -11,7 +12,9 @@ export const HomeTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
   onNavigate: (tab: 'home' | 'checkout' | 'billing' | 'ledger' | 'dev') => void;
-}> = ({ mode, onToast, onNavigate }) => {
+  tier?: 'free' | 'pro';
+  onUpgraded?: () => void;
+}> = ({ mode, onToast, onNavigate, tier = 'free', onUpgraded }) => {
   const [analytics, setAnalytics] = useState<AnalyticsResult | null>(null);
   const [price, setPrice] = useState<PriceResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -79,6 +82,8 @@ export const HomeTab: React.FC<{
 
   return (
     <div className="space-y-4">
+      <ProUpgradeCard tier={tier} onToast={onToast} onUpgraded={onUpgraded ?? (() => {})} />
+
       {/* Live Pi/USD Rate strip */}
       <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 flex items-center justify-between gap-3">
         <div className="min-w-0">

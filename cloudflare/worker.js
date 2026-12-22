@@ -79,6 +79,43 @@ function decimalToScaled(value, scale) {
   return neg ? -n : n;
 }
 function ceilDivBig(a, b) { return (a + b - 1n) / b; }
+const PRO_PLAN_USD_VALUE = 14.99;
+const PRO_PLAN_SUBTITLE = "$14.99 USD value · paid in Pi";
+const PRO_PLAN_FALLBACK = "$14.99 value in Pi / mo";
+// Integer cents/stroops conversion. Buffer 0 bills the USD value itself; checkout quotes pass DEFAULT_BUFFER.
+function quoteUsdInPi(usdAmount, piUsdRate, buffer = 0) {
+  const cents = decimalToScaled(usdAmount, 2);
+  const rate = decimalToScaled(piUsdRate, 12);
+  const buf = decimalToScaled(buffer, 6);
+  if (rate <= 0n) throw new RangeError("piUsdRate must be positive");
+  const numerator = cents * (1_000_000n + buf) * 1_000_000_000_000n;
+  const denominator = 100n * rate;
+  const microPi = ceilDivBig(numerator, denominator);
+  return { piAmount: scaledToNumber(microPi, 6), stroops: microPi * 10n };
+}
+function proPlanPayload(piUsdRate, source) {
+  const base = {
+    usdValue: PRO_PLAN_USD_VALUE,
+    currency: "PI",
+    paidIn: "PI",
+    interval: "month",
+    buffer: 0,
+    subtitle: PRO_PLAN_SUBTITLE,
+    fallbackLabel: PRO_PLAN_FALLBACK,
+  };
+  if (!(piUsdRate > 0)) {
+    return { ...base, piAmount: null, stroops: null, piUsdRate: null, source: null, display: PRO_PLAN_FALLBACK };
+  }
+  const quoted = quoteUsdInPi(PRO_PLAN_USD_VALUE, piUsdRate, 0);
+  return {
+    ...base,
+    piAmount: quoted.piAmount,
+    stroops: quoted.stroops.toString(),
+    piUsdRate,
+    source,
+    display: "~" + quoted.piAmount.toFixed(2) + " π / mo",
+  };
+}
 function scaledToNumber(n, scale) {
   const neg = n < 0n; const a = neg ? -n : n; const base = 10n ** BigInt(scale);
   const v = Number(a / base) + Number(a % base) / Number(base);
@@ -86,14 +123,7 @@ function scaledToNumber(n, scale) {
 }
 // piAmount = ceil6( (usdAmount / piUsdRate) * (1 + buffer) ), computed entirely in integer cents/stroops.
 function computePiAmountStroops(usdAmount, piUsdRate, buffer = DEFAULT_BUFFER) {
-  const cents = decimalToScaled(usdAmount, 2);
-  const rate = decimalToScaled(piUsdRate, 12);
-  const buf = decimalToScaled(buffer, 6);
-  if (rate <= 0n) throw new RangeError("piUsdRate must be positive");
-  const numerator = cents * (1_000_000n + buf) * 1_000_000_000_000n;
-  const denominator = 100n * rate;
-  const microPi = ceilDivBig(numerator, denominator); // ceil to 1e-6 Pi
-  return scaledToNumber(microPi, 6);
+  return quoteUsdInPi(usdAmount, piUsdRate, buffer).piAmount;
 }
 // Proportional refund in Pi, rounded half-up to 6 dp, exact integer math.
 function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
@@ -354,6 +384,8 @@ const PAGE_CSS = [
     ".row + .row{border-top:1px solid #E6DAC8}",
     ".row .k{color:#475569}",
     ".row .v{font-weight:600;color:#0F172A;text-align:right;white-space:nowrap}",
+    ".row .v.stack{white-space:normal;line-height:1.35}",
+    ".row .v.stack .muted{display:block;font-weight:500;margin-top:2px}",
     ".row.total .k,.row.total .v{font-size:17px;font-weight:700;color:#0F172A}",
     ".muted{color:#64748B;font-size:13px}",
     ".pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#FEF3C7;color:#92400E;font-size:12px;font-weight:700;white-space:nowrap}",
@@ -409,14 +441,14 @@ const PRICING_BODY = [
     '<p class="lead">Every fee is shown here before you sign up. No hidden charges.</p>',
     '<section class="sand" aria-label="Pricing and fees">',
     '  <div class="row"><span class="k"><strong>Free / Starter</strong><br /><span class="muted">Platform fee per completed payment</span></span><span class="v">1%</span></div>',
-    '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v">$9.99/mo</span></div>',
+    '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
     '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate during checkout</span></span><span class="v">+2%</span></div>',
     '</section>',
     '<section class="card">',
     '  <h2>Free / Starter — 1% per completed payment</h2>',
     '  <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes. No setup fee.</p>',
-    '  <h2>Pro Plan — $9.99/mo</h2>',
-    '  <p>An optional monthly plan, payable in Pi at the live quote rate. Manage it from the dashboard Billing tab after signing in.</p>',
+    '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
+    '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
     '  <h2>Quote Protection — +2% volatility buffer</h2>',
     '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
     '  <h2>Refunds</h2>',
@@ -424,6 +456,7 @@ const PRICING_BODY = [
     '</section>',
     '<a class="cta" href="/">Sign in with Pi</a>',
     '<a class="quiet" href="/checkout">See a sandbox checkout preview</a>',
+    '<script src="/pro-plan-price.js" defer></script>',
 ].join('\n');
 const DOCS_BODY = [
     '<h1>Quickstart &amp; SDK docs</h1>',
@@ -463,7 +496,7 @@ const DOCS_BODY = [
     'const ok = crypto.timingSafeEqual(',
     '  Buffer.from(v1Part),',
     '  Buffer.from(expected));</pre>',
-    '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, $9.99/mo Pro plan, and +2% quote buffer.</p>',
+    '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, the Pro plan ($14.99 USD value · paid in Pi), and +2% quote buffer.</p>',
     '</section>',
 ].join('\n');
 // Sandbox preview demo figures (illustrative only — no live funds move).
@@ -497,6 +530,22 @@ function checkoutPreviewBody() {
         '<script src="/sandbox-preview.js" defer><\/script>',
     ].join('\n');
 }
+const PRO_PLAN_PRICE_JS = [
+    "(function () {",
+    "  'use strict';",
+    "  var nodes = document.querySelectorAll('[data-pro-pi]');",
+    "  if (!nodes.length) return;",
+    "  fetch('/v1/pricing', { headers: { Accept: 'application/json' } })",
+    "    .then(function (res) { return res.ok ? res.json() : null; })",
+    "    .then(function (data) {",
+    "      var label = data && data.proPlan && data.proPlan.display;",
+    "      if (!label || label.indexOf('π') === -1) return;",
+    "      for (var i = 0; i < nodes.length; i++) nodes[i].textContent = label;",
+    "    })",
+    "    .catch(function () {});",
+    "}());",
+    "",
+].join("\n");
 const SANDBOX_PREVIEW_JS = [
     "(function () {",
     "  'use strict';",
@@ -523,7 +572,7 @@ const REFUND_BODY = [
     '  <h2>Manual Pi payout recording</h2>',
     '  <p>Pi Network payments settle directly between wallets, so PegPay records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
     '  <h2>Platform fees</h2>',
-    '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the $9.99/mo Pro plan, and the +2% quote volatility buffer.</p>',
+    '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the Pro plan ($14.99 USD value · paid in Pi), and the +2% quote volatility buffer.</p>',
     '  <h2>Questions</h2>',
     '  <p>Contact DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>. See also the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</p>',
     '</section>',
@@ -577,7 +626,7 @@ const TERMS_HTML = `
   <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, PegPay fails closed and returns HTTP 503 rather than guessing a rate.</p>
   <ul>
     <li><strong>Platform Usage Fee:</strong> 1% per completed charge.</li>
-    <li><strong>Pro Plan Subscription:</strong> $9.99/month (payable in Pi at the live quote rate).</li>
+    <li><strong>Pro Plan Subscription:</strong> <span data-pro-pi>$14.99 value in Pi / mo</span> — $14.99 USD value · paid in Pi. Billed in Pi at the live median rate, not as a USD charge.</li>
     <li><strong>Quote Volatility Buffer:</strong> 2% buffer applied to live Pi/USD exchange quotes.</li>
   </ul>
   <p>Charges are settled directly on the Pi Network according to Pi Network verification rules. DevWright Labs does not take custody of customer Pi funds and is not a bank, money transmitter, or escrow agent.</p>
@@ -598,6 +647,7 @@ const TERMS_HTML = `
   <h2>7. Contact</h2>
   <p>Questions about these Terms may be directed to DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>.</p>
 </section>
+<script src="/pro-plan-price.js" defer></script>
 `;
 
 const PRIVACY_HTML = `
@@ -1549,6 +1599,12 @@ export default {
           headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
         });
       }
+      if (path === "/pro-plan-price.js") {
+        return new Response(method === "HEAD" ? null : PRO_PLAN_PRICE_JS, {
+          status: 200,
+          headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
+        });
+      }
       // Pi-only auth: no separate login page — send /login and /signup to the Pi sign-in home.
       if (pub === "/login" || pub === "/signup") {
         return new Response(null, { status: 302, headers: { Location: "/", "Cache-Control": "no-cache" } });
@@ -1658,6 +1714,7 @@ export default {
           isLive: false,
           source: "unavailable",
           fetchedAt: null,
+          proPlan: proPlanPayload(null, null),
           examples: null,
         });
       }
@@ -1667,10 +1724,20 @@ export default {
         isLive: Boolean(p.isLive),
         source: p.source,
         fetchedAt: p.fetchedAt,
+        proPlan: proPlanPayload(p.piUsdRate, p.source),
         examples: {
           "10 USD in Pi": computePiAmountStroops(10, p.piUsdRate, DEFAULT_BUFFER),
           "1 Pi in USD": round6(p.piUsdRate),
         },
+      });
+    }
+
+    if (method === "GET" && path === "/v1/pricing") {
+      const p = await getPiUsdPrice(env);
+      return json({
+        platformFeePercent: 1,
+        quoteBufferPercent: 2,
+        proPlan: proPlanPayload(p ? p.piUsdRate : null, p ? p.source : null),
       });
     }
 
@@ -1843,16 +1910,47 @@ export default {
     if (method === "POST" && path === "/v1/dashboard/upgrade") {
       const auth = await requireSession(request, env);
       if (auth.error) return auth.error;
+      if (auth.session.tier === "pro") return json({ success: false, message: "Already on Pro tier" });
       const p = await getPiUsdPrice(env);
       if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable.", 503);
-      const usdAmount = 9.99;
-      const piAmount = computePiAmountStroops(usdAmount, p.piUsdRate, DEFAULT_BUFFER);
+      const quoted = quoteUsdInPi(PRO_PLAN_USD_VALUE, p.piUsdRate, 0);
+      const now = Date.now();
+      const quoteId = crypto.randomUUID();
+      let quoteSaved = false;
+      if (auth.session.merchant_id) {
+        try {
+          await env.DB.prepare(
+            "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)"
+          ).bind(quoteId, auth.session.merchant_id, null, PRO_PLAN_USD_VALUE, quoted.piAmount, p.piUsdRate, 0, p.source, now + QUOTE_TTL_MS, now).run();
+          quoteSaved = true;
+        } catch { /* quote still returned; persistence is best-effort when D1 is unavailable */ }
+      }
+      const stroops = quoted.stroops.toString();
+      const quote = {
+        id: quoteSaved ? quoteId : null,
+        piAmount: quoted.piAmount,
+        stroops,
+        currency: "PI",
+        usdValue: PRO_PLAN_USD_VALUE,
+        buffer: 0,
+        piUsdRate: p.piUsdRate,
+        expiresAt: now + QUOTE_TTL_MS,
+      };
       return json({
         success: false,
         mock: false,
         message: "Live Pi Network SDK checkout is required to complete Pro upgrades in production.",
-        piAmount,
-        usdAmount,
+        piAmount: quoted.piAmount,
+        stroops,
+        currency: "PI",
+        usdValue: PRO_PLAN_USD_VALUE,
+        usdAmount: PRO_PLAN_USD_VALUE,
+        quote,
+        paymentDescriptor: {
+          amount: quoted.piAmount,
+          memo: "PegPay Pro subscription",
+          metadata: { type: "pipeg_pro_upgrade", currency: "PI", quoteId: quote.id },
+        },
       });
     }
 

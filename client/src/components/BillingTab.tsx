@@ -16,11 +16,14 @@ import {
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
+import { ProUpgradeCard } from './ProUpgradeCard';
 
 export const BillingTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
-}> = ({ mode, onToast }) => {
+  tier?: 'free' | 'pro';
+  onUpgraded?: () => void;
+}> = ({ mode, onToast, tier = 'free', onUpgraded }) => {
   const [section, setSection] = useState<'subscriptions' | 'invoices'>('subscriptions');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [subs, setSubs] = useState<SubscriptionItem[]>([]);
@@ -40,7 +43,7 @@ export const BillingTab: React.FC<{
   const [showSubForm, setShowSubForm] = useState(false);
   const [subCustomer, setSubCustomer] = useState('@pioneer');
   const [subPlan, setSubPlan] = useState('Pro Monthly');
-  const [subUsd, setSubUsd] = useState('9.99');
+  const [subUsd, setSubUsd] = useState('25.00');
   const [subInterval, setSubInterval] = useState<'weekly' | 'monthly' | 'yearly'>('monthly');
   const [saving, setSaving] = useState(false);
   const [subErrors, setSubErrors] = useState<{ customer?: string; plan?: string; usd?: string; form?: string }>({});
@@ -179,6 +182,8 @@ export const BillingTab: React.FC<{
           Invoices ({invoices.length})
         </button>
       </div>
+
+      <ProUpgradeCard tier={tier} onToast={onToast} onUpgraded={onUpgraded ?? (() => {})} />
 
       {loading ? (
         <LoadingSkeleton variant="list" />

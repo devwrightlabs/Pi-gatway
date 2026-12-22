@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
 import { PiMarkIcon } from './Icons';
 
 // Public marketing / legal pages and the styled 404 view rendered by the SPA.
@@ -55,24 +56,46 @@ const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean }> =
 const cardCls = 'rounded-2xl bg-white border border-[#E2E8F0] p-4 my-3 space-y-2 text-[15px] text-[#475569] leading-relaxed';
 const h2Cls = 'text-[17px] font-semibold text-[#0F172A] pt-2';
 
-export const PricingCard: React.FC = () => (
-  <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
-    <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-      <span className="text-[#475569]"><strong className="text-[#0F172A]">Free / Starter</strong><br /><span className="text-[13px] text-[#64748B]">Platform fee per completed payment</span></span>
-      <span className="font-semibold text-[#0F172A]">1%</span>
-    </div>
-    <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-      <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro Plan</strong><br /><span className="text-[13px] text-[#64748B]">Optional monthly plan</span></span>
-      <span className="font-semibold text-[#0F172A] whitespace-nowrap">$9.99/mo</span>
-    </div>
-    <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-      <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate during checkout</span></span>
-      <span className="font-semibold text-[#0F172A]">+2%</span>
-    </div>
-  </section>
-);
+export function useProPlanLabel(): string {
+  const [label, setLabel] = useState(PRO_PLAN_FALLBACK_LABEL);
+  useEffect(() => {
+    let cancelled = false;
+    getProPlanPricing()
+      .then((res) => {
+        const next = res.proPlan?.display;
+        if (!cancelled && next && next.includes('π')) setLabel(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return label;
+}
 
-export const PricingPage: React.FC = () => (
+export const PricingCard: React.FC = () => {
+  const proLabel = useProPlanLabel();
+  return (
+    <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
+      <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Free / Starter</strong><br /><span className="text-[13px] text-[#64748B]">Platform fee per completed payment</span></span>
+        <span className="font-semibold text-[#0F172A]">1%</span>
+      </div>
+      <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro Plan</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE}</span></span>
+        <span className="font-semibold text-[#0F172A] text-right">{proLabel}</span>
+      </div>
+      <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate during checkout</span></span>
+        <span className="font-semibold text-[#0F172A]">+2%</span>
+      </div>
+    </section>
+  );
+};
+
+export const PricingPage: React.FC = () => {
+  const proLabel = useProPlanLabel();
+  return (
   <Shell>
     <h1 className="text-[26px] font-bold text-[#0F172A] leading-tight">Simple, upfront pricing</h1>
     <p className="text-[15px] text-[#475569] mt-2">Every fee is shown here before you sign up. No hidden charges.</p>
@@ -80,14 +103,15 @@ export const PricingPage: React.FC = () => (
     <section className={cardCls}>
       <h2 className={h2Cls}>Free / Starter — 1% per completed payment</h2>
       <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes.</p>
-      <h2 className={h2Cls}>Pro Plan — $9.99/mo</h2>
-      <p>An optional monthly plan, payable in Pi at the live quote rate.</p>
+      <h2 className={h2Cls}>Pro Plan — {proLabel}</h2>
+      <p>An optional monthly plan priced and billed in Pi. {PRO_PLAN_SUBTITLE}. The Pi amount follows the live median exchange rate.</p>
       <h2 className={h2Cls}>Quote Protection — +2% volatility buffer</h2>
       <p>Each quote converts USD to Pi at the live median exchange rate and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet.</p>
     </section>
     <a href="/" className="mt-2 flex items-center justify-center w-full min-h-[52px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold">Sign in with Pi</a>
   </Shell>
-);
+  );
+};
 
 const Code: React.FC<{ children: string }> = ({ children }) => (
   <pre className="bg-[#0F172A] text-[#E2E8F0] rounded-xl p-3 text-[12.5px] leading-relaxed overflow-x-auto my-2"><code>{children}</code></pre>

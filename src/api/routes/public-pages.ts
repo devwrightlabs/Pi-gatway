@@ -41,6 +41,8 @@ const PAGE_CSS = [
   ".row + .row{border-top:1px solid #E6DAC8}",
   ".row .k{color:#475569}",
   ".row .v{font-weight:600;color:#0F172A;text-align:right;white-space:nowrap}",
+  ".row .v.stack{white-space:normal;line-height:1.35}",
+  ".row .v.stack .muted{display:block;font-weight:500;margin-top:2px}",
   ".row.total .k,.row.total .v{font-size:17px;font-weight:700;color:#0F172A}",
   ".muted{color:#64748B;font-size:13px}",
   ".pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#FEF3C7;color:#92400E;font-size:12px;font-weight:700;white-space:nowrap}",
@@ -98,14 +100,14 @@ export const PRICING_BODY = [
   '<p class="lead">Every fee is shown here before you sign up. No hidden charges.</p>',
   '<section class="sand" aria-label="Pricing and fees">',
   '  <div class="row"><span class="k"><strong>Free / Starter</strong><br /><span class="muted">Platform fee per completed payment</span></span><span class="v">1%</span></div>',
-  '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v">$9.99/mo</span></div>',
+  '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
   '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate during checkout</span></span><span class="v">+2%</span></div>',
   '</section>',
   '<section class="card">',
   '  <h2>Free / Starter — 1% per completed payment</h2>',
   '  <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes. No setup fee.</p>',
-  '  <h2>Pro Plan — $9.99/mo</h2>',
-  '  <p>An optional monthly plan, payable in Pi at the live quote rate. Manage it from the dashboard Billing tab after signing in.</p>',
+  '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
+  '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
   '  <h2>Quote Protection — +2% volatility buffer</h2>',
   '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
   '  <h2>Refunds</h2>',
@@ -113,6 +115,7 @@ export const PRICING_BODY = [
   '</section>',
   '<a class="cta" href="/">Sign in with Pi</a>',
   '<a class="quiet" href="/checkout">See a sandbox checkout preview</a>',
+  '<script src="/pro-plan-price.js" defer></script>',
 ].join('\n');
 
 export const DOCS_BODY = [
@@ -153,7 +156,7 @@ export const DOCS_BODY = [
   'const ok = crypto.timingSafeEqual(',
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
-  '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, $9.99/mo Pro plan, and +2% quote buffer.</p>',
+  '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, the Pro plan ($14.99 USD value · paid in Pi), and +2% quote buffer.</p>',
   '</section>',
 ].join('\n');
 
@@ -191,6 +194,23 @@ export function checkoutPreviewBody(): string {
   ].join('\n');
 }
 
+export const PRO_PLAN_PRICE_JS = [
+  '(function () {',
+  "  'use strict';",
+  "  var nodes = document.querySelectorAll('[data-pro-pi]');",
+  '  if (!nodes.length) return;',
+  "  fetch('/v1/pricing', { headers: { Accept: 'application/json' } })",
+  '    .then(function (res) { return res.ok ? res.json() : null; })',
+  '    .then(function (data) {',
+  '      var label = data && data.proPlan && data.proPlan.display;',
+  "      if (!label || label.indexOf('π') === -1) return;",
+  '      for (var i = 0; i < nodes.length; i++) nodes[i].textContent = label;',
+  '    })',
+  '    .catch(function () {});',
+  '}());',
+  '',
+].join('\n');
+
 export const SANDBOX_PREVIEW_JS = [
   "(function () {",
   "  'use strict';",
@@ -218,7 +238,7 @@ export const REFUND_BODY = [
   '  <h2>Manual Pi payout recording</h2>',
   '  <p>Pi Network payments settle directly between wallets, so PegPay records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
   '  <h2>Platform fees</h2>',
-  '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the $9.99/mo Pro plan, and the +2% quote volatility buffer.</p>',
+  '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the Pro plan ($14.99 USD value · paid in Pi), and the +2% quote volatility buffer.</p>',
   '  <h2>Questions</h2>',
   '  <p>Contact DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>. See also the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</p>',
   '</section>',
@@ -276,6 +296,9 @@ router.get(['/refund', '/refund/'], (_req, res) => {
 });
 router.get('/sandbox-preview.js', (_req, res) => {
   res.status(200).type('application/javascript').send(SANDBOX_PREVIEW_JS);
+});
+router.get('/pro-plan-price.js', (_req, res) => {
+  res.status(200).type('application/javascript').send(PRO_PLAN_PRICE_JS);
 });
 // Pi-only auth: there is no separate login page — send /login and /signup to the Pi sign-in home.
 router.get(['/login', '/login/', '/signup', '/signup/'], (_req, res) => {
