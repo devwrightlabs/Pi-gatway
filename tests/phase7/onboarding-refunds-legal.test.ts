@@ -323,8 +323,8 @@ describe('Phase 7 — Self-Serve Onboarding, Prod Auth Security, Refunds & Legal
       expect(res.text).toContain('DevWright Labs');
       expect(res.text).toContain('Refunds');
       expect(res.text).toContain('1%');
-      expect(res.text).toContain('$14.99 USD value · paid in Pi');
-      expect(res.text).toContain('$14.99 value in Pi / mo');
+      // DRAFT PegPay legal text (docs/legal/terms-of-service.md §4.3): Pro plan priced at $14.99 USD value.
+      expect(res.text).toContain('$14.99 USD value per month, billed in Pi');
       expect(res.text).not.toContain('$9.99');
       expect(res.text).toContain('2%');
     });
