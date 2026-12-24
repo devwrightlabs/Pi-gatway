@@ -153,7 +153,7 @@ export interface PriceResult {
   proPlan?: ProPlanQuote;
 }
 
-export const getPrice = () => apiFetch<PriceResult>('/dashboard/price');
+export const getPrice = (signal?: AbortSignal) => apiFetch<PriceResult>('/dashboard/price', signal ? { signal } : undefined);
 
 export interface QuotePreviewResult {
   usdAmount: number;

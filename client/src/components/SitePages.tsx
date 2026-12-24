@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
+import React, { useEffect, useMemo, useState } from 'react';
+import { getPrice, getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
+import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 import { PiMarkIcon } from './Icons';
 import { DocsDropInBuilder } from './DocsDropInBuilder';
 
@@ -176,11 +177,81 @@ export const RefundPolicyPage: React.FC = () => (
   </Shell>
 );
 
+const SANDBOX_USD = 10;
+
+/** Server-equivalent ceiling to micro-Pi (6 decimals), mirrors LandingQuotePreview. */
+function ceilMicroPiQuote(usd: number, rate: number, buffer: number): number {
+  const cents = Math.round(usd * 100);
+  const micro = ((cents / 100) * (1 + buffer) / rate) * 1_000_000;
+  return Math.ceil(Math.round(micro * 1e6) / 1e6) / 1_000_000;
+}
+
+function formatQuoteSource(source: string): string {
+  const m = source.match(/^median\((.+)\)$/);
+  return (m ? m[1].split(',') : [source])
+    .map((s) => {
+      const k = s.trim().toLowerCase();
+      return k === 'gateio' ? 'Gate.io' : k === 'okx' ? 'OKX' : k === 'bitget' ? 'Bitget' : s.trim();
+    })
+    .join(' · ');
+}
+
 export const SandboxCheckoutPreviewPage: React.FC = () => {
   const [feedback, setFeedback] = useState<string | null>(null);
-  const base = 20;
-  const buffer = 0.4;
-  const total = (base + buffer).toFixed(2);
+  const [rate, setRate] = useState<number | null>(null);
+  const [source, setSource] = useState<string | null>(null);
+  const [state, setState] = useState<'loading' | 'live' | 'unavailable'>('loading');
+
+  // Same live feed + math as the homepage live quote preview: base = ceil($10 / rate),
+  // total = ceil($10 * 1.02 / rate) in micro-Pi, reconciled to 2 decimals.
+  useEffect(() => {
+    let cancelled = false;
+    let timedOut = false;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      try { ctrl?.abort(); } catch { /* ignore */ }
+      if (!cancelled) setState('unavailable');
+    }, 8000);
+    getPrice(ctrl?.signal)
+      .then((res) => {
+        if (cancelled || timedOut) return;
+        window.clearTimeout(timer);
+        const r = res.piUsdRate ?? res.priceUsd ?? null;
+        if (r && isFinite(r) && r > 0) {
+          setRate(r);
+          setSource(res.source ?? null);
+          setState('live');
+        } else {
+          setState('unavailable');
+        }
+      })
+      .catch(() => {
+        if (cancelled || timedOut) return;
+        window.clearTimeout(timer);
+        setState('unavailable');
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const quote = useMemo(() => {
+    if (state !== 'live' || !rate) return null;
+    return reconcilePiDisplay(ceilMicroPiQuote(SANDBOX_USD, rate, 0), ceilMicroPiQuote(SANDBOX_USD, rate, 0.02));
+  }, [state, rate]);
+
+  const base = quote ? quote.base + ' Pi' : '— Pi';
+  const protection = quote ? '+' + quote.protection + ' Pi' : '— Pi';
+  const total = quote ? quote.total + ' Pi' : '— Pi';
+  const rateLine =
+    quote && rate
+      ? '1 Pi = $' + rate.toFixed(4) + (source ? ' · ' + formatQuoteSource(source) : '') + ' · Live median rate'
+      : state === 'unavailable'
+        ? 'Live Pi rate temporarily unavailable'
+        : 'Fetching live Pi rate…';
+
   return (
     <Shell checkoutHeader>
       <h1 className="text-[22px] font-bold text-[#0F172A]">Checkout preview</h1>
@@ -188,21 +259,39 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         <span className="px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[12px] font-bold">Sandbox Preview</span>{' '}
         Demo only — no Pi is sent and no live funds move.
       </p>
-      <section aria-label="Payment summary" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3 divide-y divide-[#E6DAC8]">
-        <p className="pb-2 text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag</p>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item subtotal</span><span className="font-semibold">$10.00 · {base.toFixed(2)} Pi</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">+2% volatility buffer</span><span className="font-semibold">+{buffer.toFixed(2)} Pi</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#64748B]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span>{total} Pi</span></div>
+      <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3">
+        <div className="flex items-start justify-between gap-2 pb-1">
+          <p className="text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
+          <span data-sandbox-lock className="shrink-0 px-2.5 py-1 rounded-full bg-white border border-[#E6DAC8] text-[#0F6B70] text-[12px] font-semibold whitespace-nowrap">Rate locked 1:30</span>
+        </div>
+        <p className="text-[13px] text-[#64748B] mb-2 tabular-nums" data-sandbox-rate>{rateLine}</p>
+        {state === 'unavailable' && (
+          <p id="sandbox-fallback" data-sandbox-fallback role="status" className="mb-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
+            Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.
+          </p>
+        )}
+        <div className="divide-y divide-[#E6DAC8]">
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price ($10.00 USD)</span><span className="font-semibold tabular-nums" data-sandbox-base>{base}</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#64748B]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums" data-sandbox-protection>{protection}</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#64748B]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span className="tabular-nums" data-sandbox-total>{total}</span></div>
+        </div>
+        <p className="text-[13px] text-[#64748B] mt-2" data-sandbox-network-fee>{NETWORK_FEE_NOTE}</p>
       </section>
-      <p className="text-[15px] text-[#475569]">You're sending {total} Pi to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+      <p className="text-[15px] text-[#475569]">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
         <button
           type="button"
-          onClick={() => setFeedback('Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.')}
+          onClick={() =>
+            setFeedback(
+              quote
+                ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'
+                : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
+            )
+          }
           className="mt-2 w-full min-h-[52px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold"
         >
-          Send {total} Pi
+          Send {total}
         </button>
         <a href="/" className="flex items-center justify-center w-full min-h-[44px] text-[15px] font-medium text-[#475569]">Cancel</a>
       </div>

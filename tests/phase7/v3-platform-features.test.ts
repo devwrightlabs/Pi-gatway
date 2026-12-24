@@ -649,14 +649,20 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         expect(body).toContain('Pay Demo Merchant');
         expect(body).toContain('Sandbox Preview');
         expect(body).toContain('#F5EFE6');
-        expect(body).toContain('Item subtotal');
-        expect(body).toContain('$10.00 · 20.00 Pi');
-        expect(body).toContain('+2% volatility buffer');
+        expect(body).toContain('Item price ($10.00 USD)');
+        expect(body).toContain('Price protection (2%)');
         expect(body).toContain('0% per-transaction cut');
-        expect(body).toContain('20.40 Pi');
-        expect(body).toContain("You're sending 20.40 Pi to Demo Merchant. You'll confirm it in your Pi Wallet.");
+        // Live quote: no hardcoded $0.50/Pi demo figures (20.00 / 20.40 Pi) in the server HTML.
+        expect(body).not.toContain('20.00 Pi');
+        expect(body).not.toContain('20.40 Pi');
+        expect(body).not.toContain('Demo rate');
+        expect(body).toContain('data-sandbox-quote');
+        expect(body).toContain('/sandbox-preview.js');
+        expect(body).toContain('Rate locked 1:30');
+        expect(body).toContain('Network fee (~0.01 Pi) · Paid separately to Pi Network');
+        expect(body).toContain('Live Pi feed unavailable');
         expect(body).toContain('>Cancel</a>');
-        expect(body).toContain('Send 20.40 Pi');
+        expect(body).toContain('Send — Pi');
         expect(body).toContain('#0F6B70');
         expect((body.match(/class="cta"/g) || []).length).toBe(1);
       }
