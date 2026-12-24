@@ -1078,8 +1078,8 @@ function workerStudioPlanPayload(piUsdRate, source) {
   if (!piUsdRate || !isFinite(piUsdRate) || piUsdRate <= 0) {
     return { ...base, piAmount: null, stroops: null, piUsdRate: null, source: null, display: base.fallbackLabel };
   }
-  const denom = computePiDenominationWorker(WORKER_STUDIO_PLAN_USD_VALUE, piUsdRate, 0);
-  const fixed = denom.piAmount >= 100 ? denom.piAmount.toFixed(0) : denom.piAmount.toFixed(2);
+  const denom = quoteUsdInPi(WORKER_STUDIO_PLAN_USD_VALUE, piUsdRate, 0);
+  const fixed = denom.piAmount.toFixed(2);
   return { ...base, piAmount: denom.piAmount, stroops: String(denom.stroops), piUsdRate, source, display: "~" + fixed + " Pi / mo" };
 }
 

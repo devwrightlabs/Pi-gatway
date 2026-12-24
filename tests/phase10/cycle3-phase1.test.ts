@@ -557,4 +557,43 @@ describe('Phase 10 — PegPay Cycle 3 Phase 1 (Security, Paid Tiers, Pro Wins & 
       expect(workerSrc).not.toContain('" π / mo"');
     });
   });
+
+  describe('Hotfix: Worker GET /v1/pricing Studio payload (ReferenceError regression)', () => {
+    it('returns 200 with valid pro + studio Pi pricing from cloudflare/worker.js and no ReferenceError', () => {
+      const workerSrc = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/worker.js'), 'utf8');
+      expect(workerSrc).not.toContain('computePiDenominationWorker');
+
+      const { execFileSync } = require('child_process') as typeof import('child_process');
+      const raw = execFileSync(process.execPath, [path.resolve(__dirname, '../helpers/worker-pricing-hotfix-harness.mjs')], {
+        cwd: path.resolve(__dirname, '../..'),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const w = JSON.parse(raw.trim().split('\n').pop() as string);
+      expect(w.errors).toEqual([]);
+
+      // Live/mocked rate (1.5 USD/Pi): previously threw ReferenceError: computePiDenominationWorker is not defined (HTTP 500 / 1101).
+      expect(w.live.status).toBe(200);
+      const { proPlan, studioPlan } = w.live.data;
+      for (const plan of [proPlan, studioPlan]) {
+        expect(typeof plan.piAmount).toBe('number');
+        expect(plan.piAmount).toBeGreaterThan(0);
+        expect(typeof plan.stroops).toBe('string');
+        expect(plan.usdValue).toBeGreaterThan(0);
+        expect(plan.displayPi ?? plan.display).toMatch(/^~\d+\.\d{2} Pi \/ mo$/);
+        expect(plan.piUsdRate).toBe(1.5);
+      }
+      expect(proPlan.usdValue).toBe(14.99);
+      expect(proPlan.piAmount).toBeCloseTo(9.993334, 6);
+      expect(studioPlan.usdValue).toBe(49);
+      expect(studioPlan.piAmount).toBeCloseTo(32.666667, 6);
+      expect(studioPlan.display).toBe('~32.67 Pi / mo');
+      expect(w.live.data.platformFeePercent).toBe(0);
+
+      // No rate available: fallback payloads still return 200.
+      expect(w.noRate.status).toBe(200);
+      expect(w.noRate.data.studioPlan.piAmount).toBeNull();
+      expect(w.noRate.data.proPlan.piAmount).toBeNull();
+    });
+  });
 });
