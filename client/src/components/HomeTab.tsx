@@ -1,26 +1,105 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { getAnalytics, getPrice, simulateSandboxPayment, type AnalyticsResult, type PriceResult } from '../api';
+import {
+  getAnalytics,
+  getPrice,
+  listLedger,
+  listCheckoutLinks,
+  simulateSandboxPayment,
+  type AnalyticsResult,
+  type PriceResult,
+  type LedgerEntry,
+  type CheckoutLink,
+} from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
-import { HomeIcon } from './Icons';
+import { BottomSheet } from './BottomSheet';
+import {
+  ChevronRightIcon,
+  CreditCardIcon,
+  HomeIcon,
+  PosIcon,
+  ShareIcon,
+} from './Icons';
 import { ProUpgradeCard } from './ProUpgradeCard';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
 }
 
+function fmtRelative(ts: number): string {
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function statusMeta(status: string): { label: string; badge: string; explain: string } {
+  switch (status) {
+    case 'completed':
+      return {
+        label: 'Paid',
+        badge: 'bg-[var(--pp-status-paid-bg)] text-[#047857]',
+        explain: 'Sent directly to your Pi wallet. No funds are held by PegPay.',
+      };
+    case 'pending':
+    case 'approved':
+      return {
+        label: 'Pending',
+        badge: 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]',
+        explain: 'Waiting for your customer to confirm in Pi Wallet.',
+      };
+    case 'failed':
+    case 'rejected':
+      return {
+        label: 'Failed',
+        badge: 'bg-[var(--pp-status-failed-bg)] text-[var(--pp-status-failed-ink)]',
+        explain: 'Payment did not go through. Your customer was not charged.',
+      };
+    case 'refunded':
+      return {
+        label: 'Refunded',
+        badge: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]',
+        explain: 'Refund recorded on this payment.',
+      };
+    default:
+      return {
+        label: status,
+        badge: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]',
+        explain: 'Status updated from Pi Network.',
+      };
+  }
+}
+
 export const HomeTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
-  onNavigate: (tab: 'home' | 'checkout' | 'billing' | 'ledger' | 'dev') => void;
+  onNavigate: (tab: 'home' | 'links' | 'activity' | 'developers' | 'pos') => void;
+  onOpenCreateLink: () => void;
+  onOpenBilling: () => void;
+  onFilterActivity: (status: string) => void;
   tier?: 'free' | 'pro';
   onUpgraded?: () => void;
-}> = ({ mode, onToast, onNavigate, tier = 'free', onUpgraded }) => {
+}> = ({
+  mode,
+  onToast,
+  onNavigate,
+  onOpenCreateLink,
+  onOpenBilling,
+  onFilterActivity,
+  tier = 'free',
+  onUpgraded,
+}) => {
   const [analytics, setAnalytics] = useState<AnalyticsResult | null>(null);
   const [price, setPrice] = useState<PriceResult | null>(null);
+  const [recent, setRecent] = useState<LedgerEntry[]>([]);
+  const [lastLink, setLastLink] = useState<CheckoutLink | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<LedgerEntry | null>(null);
+  const [simSheetOpen, setSimSheetOpen] = useState(false);
 
-  // Sandbox simulator state (Test Mode ONLY)
+  // Sandbox simulator state (Test Mode ONLY, tucked inside sheet)
   const [simAmount, setSimAmount] = useState('12.50');
   const [simProduct, setSimProduct] = useState('espresso-bag');
   const [simCustomer, setSimCustomer] = useState('@keisha_pi');
@@ -33,19 +112,46 @@ export const HomeTab: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [a, p] = await Promise.all([getAnalytics(mode), getPrice().catch(() => null)]);
+      const [a, p, led, lks] = await Promise.all([
+        getAnalytics(mode),
+        getPrice().catch(() => null),
+        listLedger({ mode }).catch(() => ({ entries: [] as LedgerEntry[] })),
+        listCheckoutLinks(mode).catch(() => ({ checkoutLinks: [] as CheckoutLink[] })),
+      ]);
       setAnalytics(a);
       setPrice(p);
+      setRecent(led.entries.slice(0, 5));
+      setLastLink(lks.checkoutLinks[0] ?? null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load merchant metrics.');
+      setError(e instanceof Error ? e.message : 'Unable to load merchant activity.');
     } finally {
       setLoading(false);
     }
   }, [mode]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
+
+  const handleShareLastLink = async () => {
+    if (!lastLink) {
+      onOpenCreateLink();
+      return;
+    }
+    const url = `${window.location.origin}/pay/${lastLink.slug}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: lastLink.title, url });
+        onToast('Link shared');
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      onToast('Link copied');
+    } catch {
+      onToast('Open Links to copy your payment link');
+      onNavigate('links');
+    }
+  };
 
   const runSimulation = async () => {
     if (mode !== 'test') return;
@@ -65,145 +171,297 @@ export const HomeTab: React.FC<{
         outcome: simOutcome,
       });
       setLastReceipt(res.receiptPath);
-      onToast(`Simulated ${simOutcome.replace('_', ' ')} payment`);
+      onToast('Test payment completed');
+      setSimSheetOpen(false);
       await load();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Simulation failed');
+      setSimError(e instanceof Error ? e.message : 'Simulation failed');
     } finally {
       setSimRunning(false);
     }
   };
 
-  if (loading) return <LoadingSkeleton variant="cards" />;
-  if (error) return <ErrorState title="Could not load analytics" message={error} onRetry={load} />;
+  if (loading) return <LoadingSkeleton variant="home" />;
+  if (error) return <ErrorState title="Could not load Home" message={error} onRetry={load} />;
 
   const m = analytics?.metrics;
-  const hasCharges = (m?.totalCharges ?? 0) > 0;
+  const paidCount = m?.completedCharges ?? 0;
+  const pendingCount = m?.pendingCharges ?? 0;
+  const failedCount = m?.failedCharges ?? 0;
+  const hasCharges = (m?.totalCharges ?? 0) > 0 || recent.length > 0;
 
   return (
     <div className="space-y-4">
-      <ProUpgradeCard tier={tier} onToast={onToast} onUpgraded={onUpgraded ?? (() => {})} />
-
-      {/* Live Pi/USD Rate strip */}
-      <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[12px] font-medium text-[#475569]">Live Pi reference rate</p>
-          <p className="text-[20px] font-bold text-[#0F172A] mt-0.5">
-            {price?.piUsdRate ? `$${price.piUsdRate.toFixed(4)} / Pi` : 'Price feed unavailable'}
+      {/* Slim Test-Mode Banner */}
+      {mode === 'test' && (
+        <div className="rounded-xl bg-[var(--pp-status-pending-bg)] border border-[#FDE68A] px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <p className="text-[13px] font-medium text-[var(--pp-status-pending-ink)]">
+            Test mode — no real Pi moves
           </p>
-          <p className="text-[12px] text-[#64748B] truncate mt-0.5">
-            {price?.isLive ? `Source: ${price.source} · 2% quote buffer` : 'Quoting paused until live feeds respond'}
+        </div>
+      )}
+
+      {/* Today Summary Card (Warm Sand, zero stored-value/balance wording) */}
+      <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[13px] font-semibold text-[var(--pp-ink-secondary)]">Today</p>
+            <p className="text-[28px] leading-[34px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-1">
+              {fmtPi(m?.grossPiVolume ?? 0)} Pi
+            </p>
+            <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums mt-0.5">
+              ≈ ${(m?.grossUsdVolume ?? 0).toFixed(2)} USD
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-white/90 border border-[var(--pp-bg-warm-border)] text-[12px] font-semibold text-[var(--pp-accent-teal)] shrink-0">
+            Direct to Pi Wallet
+          </span>
+        </div>
+
+        {/* 3 Separate Tappable Status Counts: Paid · Pending · Failed */}
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => onFilterActivity('completed')}
+            className="min-h-[56px] rounded-xl bg-white/95 border border-[var(--pp-bg-warm-border)] px-3 py-2 text-left hover:border-[var(--pp-accent-teal)] transition"
+          >
+            <p className="text-[12px] font-medium text-[#047857]">Paid</p>
+            <p className="text-[18px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5">{paidCount}</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => onFilterActivity('pending')}
+            className="min-h-[56px] rounded-xl bg-white/95 border border-[var(--pp-bg-warm-border)] px-3 py-2 text-left hover:border-[var(--pp-accent-teal)] transition"
+          >
+            <p className="text-[12px] font-medium text-[var(--pp-status-pending-ink)]">Pending</p>
+            <p className="text-[18px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5">{pendingCount}</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => onFilterActivity('failed')}
+            className="min-h-[56px] rounded-xl bg-white/95 border border-[var(--pp-bg-warm-border)] px-3 py-2 text-left hover:border-[var(--pp-accent-teal)] transition"
+          >
+            <p className="text-[12px] font-medium text-[var(--pp-status-failed-ink)]">Failed</p>
+            <p className="text-[18px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5">{failedCount}</p>
+          </button>
+        </div>
+      </section>
+
+      {/* Compact Live Rate Line */}
+      <section className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-4 py-3 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold text-[var(--pp-ink-primary)] tabular-nums truncate">
+            {price?.piUsdRate ? `1 Pi = $${price.piUsdRate.toFixed(4)}` : 'Pi price feed paused'}
+          </p>
+          <p className="text-[12px] text-[var(--pp-ink-muted)] truncate mt-0.5">
+            {price?.isLive ? 'Median of Gate.io, OKX, Bitget · 2% protection' : 'Quoting resumes when live feeds respond'}
           </p>
         </div>
         <span
           className={`px-2.5 py-1 rounded-full text-[12px] font-semibold shrink-0 ${
-            price?.isLive ? 'bg-white text-[#0F6B70] border border-[#E6DAC8]' : 'bg-[#FEF2F2] text-[#B91C1C]'
+            price?.isLive
+              ? 'bg-[var(--pp-status-paid-bg)] text-[#047857]'
+              : 'bg-[var(--pp-status-failed-bg)] text-[var(--pp-status-failed-ink)]'
           }`}
         >
           {price?.isLive ? 'Live' : 'Paused'}
         </span>
       </section>
 
-      {/* Merchant Analytics (Feature 8) */}
-      {!hasCharges ? (
-        <EmptyState
-          icon={<HomeIcon className="w-6 h-6" />}
-          title={mode === 'test' ? 'No test payments yet' : 'No live payments yet'}
-          description={
-            mode === 'test'
-              ? 'Run a sandbox payment below or create a hosted checkout link to see your metrics fill in.'
-              : 'Create a hosted checkout link or embed a Pay with Pi button to accept your first live payment.'
-          }
-          actionLabel="Create checkout link"
-          onAction={() => onNavigate('checkout')}
-        />
-      ) : (
-        <>
-          <section className="grid grid-cols-2 gap-3">
-            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
-              <p className="text-[12px] text-[#64748B]">Gross Pi volume</p>
-              <p className="text-[20px] font-bold text-[#0F172A] mt-1">{fmtPi(m!.grossPiVolume)} Pi</p>
-              <p className="text-[12px] text-[#475569] mt-0.5">${m!.grossUsdVolume.toFixed(2)} USD</p>
-            </div>
-            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
-              <p className="text-[12px] text-[#64748B]">Conversion rate</p>
-              <p className="text-[20px] font-bold text-[#0F172A] mt-1">{m!.conversionRate}%</p>
-              <p className="text-[12px] text-[#475569] mt-0.5">
-                {m!.completedCharges} of {m!.totalCharges} paid
-              </p>
-            </div>
-            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
-              <p className="text-[12px] text-[#64748B]">Refund rate</p>
-              <p className="text-[20px] font-bold text-[#0F172A] mt-1">{m!.refundRate}%</p>
-              <p className="text-[12px] text-[#475569] mt-0.5">${m!.refundedUsd.toFixed(2)} recorded</p>
-            </div>
-            <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
-              <p className="text-[12px] text-[#64748B]">Failed / Pending</p>
-              <p className="text-[20px] font-bold text-[#0F172A] mt-1">
-                {m!.failedCharges} / {m!.pendingCharges}
-              </p>
-              <p className="text-[12px] text-[#475569] mt-0.5 capitalize">{mode} mode</p>
-            </div>
-          </section>
+      {/* Quick Actions Row (POS, Share last link, Billing & plans) */}
+      <section aria-label="Quick actions" className="grid grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={() => onNavigate('pos')}
+          className="min-h-[64px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-2.5 py-3 flex flex-col items-center justify-center gap-1.5 text-[12px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
+        >
+          <PosIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />
+          <span>POS charge</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleShareLastLink}
+          className="min-h-[64px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-2.5 py-3 flex flex-col items-center justify-center gap-1.5 text-[12px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
+        >
+          <ShareIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />
+          <span>Share link</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenBilling}
+          className="min-h-[64px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-2.5 py-3 flex flex-col items-center justify-center gap-1.5 text-[12px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
+        >
+          <CreditCardIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />
+          <span>Plans</span>
+        </button>
+      </section>
 
-          {/* Top Products Breakdown */}
-          {analytics && analytics.topProducts.length > 0 && (
-            <section className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
-              <h2 className="text-[15px] font-semibold text-[#0F172A]">Top products</h2>
-              <div className="divide-y divide-[#F1F5F9]">
-                {analytics.topProducts.map((p) => (
-                  <div key={p.productRef} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[14px] font-medium text-[#0F172A] truncate">{p.productRef}</p>
-                      <p className="text-[12px] text-[#64748B]">
-                        {p.count} {p.count === 1 ? 'payment' : 'payments'}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-[14px] font-semibold text-[#0F172A]">${p.usdVolume.toFixed(2)}</p>
-                      <p className="text-[12px] text-[#64748B]">{fmtPi(p.piVolume)} Pi</p>
+      {/* Recent Activity (1px Inset List) */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-0.5">
+          <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">Recent activity</h2>
+          <button
+            type="button"
+            onClick={() => onFilterActivity('all')}
+            className="min-h-[44px] px-2 text-[13px] font-semibold text-[var(--pp-accent-teal)] inline-flex items-center"
+          >
+            See all
+          </button>
+        </div>
+
+        {!hasCharges ? (
+          <EmptyState
+            icon={<HomeIcon className="w-6 h-6" />}
+            title="No payments yet"
+            description="Create a payment link or open POS to accept your first Pi payment directly to your wallet."
+            actionLabel="Create payment link"
+            onAction={onOpenCreateLink}
+          />
+        ) : (
+          <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+            {recent.map((entry) => {
+              const sm = statusMeta(entry.status);
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => setSelectedEntry(entry)}
+                  className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">
+                      {entry.product_ref || 'Payment'}
+                    </p>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${sm.badge}`}>
+                        {sm.label}
+                      </span>
+                      <span className="text-[12px] text-[var(--pp-ink-muted)]">{fmtRelative(entry.created_at)}</span>
                     </div>
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-right">
+                      <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] tabular-nums">
+                        {fmtPi(entry.pi_amount_paid ?? entry.pi_amount_quoted)} Pi
+                      </p>
+                      <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
+                        ≈ ${entry.usd_amount.toFixed(2)}
+                      </p>
+                    </div>
+                    <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)]" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
-      {/* Test-Mode Sandbox Payment Simulator (Feature 7 — STRICTLY Test Mode ONLY) */}
+      {/* Collapsed Test-Mode Sandbox Simulator Row (Expands in Sheet) */}
       {mode === 'test' && (
-        <section className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[15px] font-semibold text-[#0F172A]">Sandbox payment simulator</h2>
-              <p className="text-[13px] text-[#64748B]">
-                Test checkout, webhooks, receipts, and refunds without moving real Pi.
+        <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSimSheetOpen(true)}
+            className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition"
+          >
+            <div className="min-w-0">
+              <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Sandbox simulator</p>
+              <p className="text-[12px] text-[var(--pp-ink-muted)]">
+                Simulate a test payment, receipt, or refund
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#FEF3C7] text-[#92400E] shrink-0">
-              Test only
-            </span>
-          </div>
+            <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)] shrink-0" />
+          </button>
+        </section>
+      )}
 
+      {/* Quiet Pro Plan Inset Row */}
+      <ProUpgradeCard tier={tier} onToast={onToast} onUpgraded={onUpgraded ?? (() => {})} />
+
+      {/* Single Thumb-Zone Primary CTA */}
+      <div className="pt-1">
+        <button
+          type="button"
+          onClick={onOpenCreateLink}
+          className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] text-white text-[16px] font-semibold shadow-sm transition"
+        >
+          Create payment link
+        </button>
+      </div>
+
+      {/* Payment Detail Slide-Up Sheet */}
+      <BottomSheet
+        open={!!selectedEntry}
+        onClose={() => setSelectedEntry(null)}
+        title={selectedEntry?.product_ref || 'Payment details'}
+        subtitle={selectedEntry ? fmtRelative(selectedEntry.created_at) : undefined}
+      >
+        {selectedEntry && (() => {
+          const sm = statusMeta(selectedEntry.status);
+          return (
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4">
+                <span className={`inline-block px-2.5 py-1 rounded-full text-[12px] font-semibold ${sm.badge}`}>
+                  {sm.label}
+                </span>
+                <p className="text-[26px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-2">
+                  {fmtPi(selectedEntry.pi_amount_paid ?? selectedEntry.pi_amount_quoted)} Pi
+                </p>
+                <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
+                  ≈ ${selectedEntry.usd_amount.toFixed(2)} USD
+                </p>
+                <p className="text-[13px] text-[var(--pp-ink-secondary)] mt-2">{sm.explain}</p>
+              </div>
+              <div className="space-y-2">
+                <a
+                  href={`/receipt/${selectedEntry.id}`}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold flex items-center justify-center"
+                >
+                  View receipt
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedEntry(null);
+                    onFilterActivity('all');
+                  }}
+                  className="w-full min-h-[44px] px-4 rounded-xl text-[14px] font-medium text-[var(--pp-ink-secondary)]"
+                >
+                  Open in Activity
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </BottomSheet>
+
+      {/* Sandbox Simulator Slide-Up Sheet (Test Mode only) */}
+      <BottomSheet
+        open={simSheetOpen}
+        onClose={() => setSimSheetOpen(false)}
+        title="Sandbox simulator"
+        subtitle="Test checkout, receipts & refunds — no real Pi moves"
+      >
+        <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">USD amount</span>
+              <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">USD amount</span>
               <input
                 type="number"
                 step="0.01"
                 min="0.50"
                 value={simAmount}
                 onChange={(e) => setSimAmount(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white tabular-nums"
               />
             </label>
             <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Outcome</span>
+              <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Outcome</span>
               <select
                 value={simOutcome}
                 onChange={(e) => setSimOutcome(e.target.value as typeof simOutcome)}
-                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
               >
                 <option value="completed">Completed</option>
                 <option value="partial_refund">Partial refund</option>
@@ -212,48 +470,45 @@ export const HomeTab: React.FC<{
               </select>
             </label>
           </div>
-
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Item slug</span>
+              <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Item name</span>
               <input
                 type="text"
                 value={simProduct}
                 onChange={(e) => setSimProduct(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
               />
             </label>
             <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Customer</span>
+              <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Customer</span>
               <input
                 type="text"
                 value={simCustomer}
                 onChange={(e) => setSimCustomer(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
               />
             </label>
           </div>
-
           <FieldError message={simError} />
           <button
             type="button"
             disabled={simRunning}
             onClick={runSimulation}
-            className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[15px] font-semibold transition"
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[15px] font-semibold transition"
           >
-            {simRunning ? 'Running sandbox flow...' : `Simulate $${parseFloat(simAmount || '0').toFixed(2)} test payment`}
+            {simRunning ? 'Running test payment...' : `Simulate $${(parseFloat(simAmount || '0') || 0).toFixed(2)} test payment`}
           </button>
-
           {lastReceipt && (
-            <div className="pt-1 flex items-center justify-between text-[13px]">
-              <span className="text-[#475569]">Receipt ready for inspection</span>
-              <a href={lastReceipt} className="font-semibold text-[#0F6B70] underline">
-                Open receipt
-              </a>
-            </div>
+            <a
+              href={lastReceipt}
+              className="w-full min-h-[44px] flex items-center justify-center text-[14px] font-semibold text-[var(--pp-accent-teal)]"
+            >
+              Open last test receipt
+            </a>
           )}
-        </section>
-      )}
+        </div>
+      </BottomSheet>
     </div>
   );
 };

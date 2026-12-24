@@ -1,277 +1,363 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { listLedger, downloadLedgerCsv, refundCharge, type LedgerEntry } from '../api';
-import { EmptyState, ErrorState, LoadingSkeleton } from './States';
-import { ReceiptIcon } from './Icons';
+import { listLedger, refundCharge, type LedgerEntry } from '../api';
+import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
+import { BottomSheet, ConfirmSheet } from './BottomSheet';
+import { ChevronRightIcon, ReceiptIcon } from './Icons';
+
+function fmtPi(n: number): string {
+  return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
+}
+
+function fmtDate(ts: number): string {
+  return new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function statusInfo(status: string): { label: string; cls: string; explain: string } {
+  switch (status) {
+    case 'completed':
+      return {
+        label: 'Paid',
+        cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]',
+        explain: 'Sent directly to your Pi wallet. PegPay never holds your funds.',
+      };
+    case 'pending':
+    case 'approved':
+      return {
+        label: 'Pending',
+        cls: 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]',
+        explain: 'Waiting for your customer to confirm in Pi Wallet.',
+      };
+    case 'failed':
+    case 'rejected':
+      return {
+        label: 'Failed',
+        cls: 'bg-[var(--pp-status-failed-bg)] text-[var(--pp-status-failed-ink)]',
+        explain: 'Payment did not go through. Your customer was not charged.',
+      };
+    case 'refunded':
+      return {
+        label: 'Refunded',
+        cls: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]',
+        explain: 'Refund recorded on this payment.',
+      };
+    default:
+      return {
+        label: status,
+        cls: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]',
+        explain: 'Payment status updated.',
+      };
+  }
+}
+
+const FILTERS: Array<{ key: string; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'completed', label: 'Paid' },
+  { key: 'pending', label: 'Pending' },
+  { key: 'failed', label: 'Failed' },
+  { key: 'refunded', label: 'Refunded' },
+];
 
 export const LedgerTab: React.FC<{
   mode: 'test' | 'live';
+  initialStatus?: string;
   onToast: (msg: string) => void;
-}> = ({ mode, onToast }) => {
+}> = ({ mode, initialStatus = 'all', onToast }) => {
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [exporting, setExporting] = useState(false);
 
-  // Refund drawer state (Feature 6)
-  const [refundingId, setRefundingId] = useState<string | null>(null);
-  const [refundType, setRefundType] = useState<'full' | 'partial'>('partial');
-  const [refundAmount, setRefundAmount] = useState('');
-  const [refundReason, setRefundReason] = useState('');
+  const [selected, setSelected] = useState<LedgerEntry | null>(null);
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [refundUsd, setRefundUsd] = useState('');
+  const [refundReason, setRefundReason] = useState('Customer requested refund');
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const [confirmRefund, setConfirmRefund] = useState(false);
   const [submittingRefund, setSubmittingRefund] = useState(false);
+
+  useEffect(() => {
+    setStatusFilter(initialStatus);
+  }, [initialStatus]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await listLedger({ q: query.trim() || undefined, status: statusFilter, mode });
+      const res = await listLedger({
+        mode,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        q: search.trim() || undefined,
+      });
       setEntries(res.entries);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load payment ledger.');
+      setError(e instanceof Error ? e.message : 'Unable to load activity.');
     } finally {
       setLoading(false);
     }
-  }, [query, statusFilter, mode]);
+  }, [mode, statusFilter, search]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => {
+      void load();
+    }, 150);
+    return () => clearTimeout(t);
   }, [load]);
 
-  const handleExport = async () => {
-    setExporting(true);
-    try {
-      await downloadLedgerCsv({ q: query.trim() || undefined, status: statusFilter, mode });
-      onToast('CSV exported');
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : 'CSV export failed');
-    } finally {
-      setExporting(false);
-    }
+  const openRefundFlow = (entry: LedgerEntry) => {
+    const remaining = Math.max(0, entry.usd_amount - entry.refunded_usd);
+    setRefundUsd(remaining.toFixed(2));
+    setRefundReason('Customer requested refund');
+    setRefundError(null);
+    setRefundOpen(true);
   };
 
-  const handleRefundSubmit = async (entry: LedgerEntry) => {
+  const validateAndAskRefund = () => {
+    if (!selected) return;
+    const amt = Number(refundUsd.trim());
+    const remaining = Math.max(0, selected.usd_amount - selected.refunded_usd);
+    if (!isFinite(amt) || amt <= 0 || amt > remaining + 0.001) {
+      setRefundError(`Enter an amount between $0.01 and $${remaining.toFixed(2)}.`);
+      return;
+    }
+    setRefundError(null);
+    setConfirmRefund(true);
+  };
+
+  const executeRefund = async () => {
+    if (!selected) return;
     setSubmittingRefund(true);
     try {
-      const payload =
-        refundType === 'full'
-          ? { fullRefund: true, reason: refundReason.trim() || undefined }
-          : { usdAmount: parseFloat(refundAmount), reason: refundReason.trim() || undefined };
-      if (refundType === 'partial' && (!isFinite(payload.usdAmount ?? NaN) || (payload.usdAmount ?? 0) <= 0)) {
-        onToast('Enter a valid partial refund USD amount');
-        setSubmittingRefund(false);
-        return;
-      }
-      await refundCharge(entry.id, payload);
-      setRefundingId(null);
-      setRefundAmount('');
-      setRefundReason('');
-      onToast('Refund recorded (manual Pi payout required)');
+      await refundCharge(selected.id, {
+        usdAmount: Number(refundUsd.trim()),
+        reason: refundReason.trim() || 'Merchant refund',
+      });
+      setConfirmRefund(false);
+      setRefundOpen(false);
+      setSelected(null);
+      onToast('Refund recorded');
       await load();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : 'Refund failed');
+      setRefundError(e instanceof Error ? e.message : 'Could not record refund');
+      setConfirmRefund(false);
     } finally {
       setSubmittingRefund(false);
     }
   };
 
-  const statusPill = (s: string) => {
-    if (s === 'completed') return 'bg-[#ECFDF5] text-[#047857]';
-    if (s === 'refunded' || s === 'partially_refunded') return 'bg-[#FEF3C7] text-[#92400E]';
-    if (s === 'failed' || s === 'rejected') return 'bg-[#FEF2F2] text-[#B91C1C]';
-    return 'bg-[#F1F5F9] text-[#475569]';
-  };
-
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-[16px] font-semibold text-[#0F172A]">Payment ledger</h2>
-          <p className="text-[13px] text-[#64748B]">Search customers, issue refunds, and export CSV.</p>
-        </div>
-        <button
-          type="button"
-          disabled={exporting}
-          onClick={handleExport}
-          className="min-h-[44px] px-3.5 rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] text-[#0F6B70] text-[13px] font-semibold shrink-0"
-        >
-          {exporting ? 'Exporting...' : 'Export CSV'}
-        </button>
+      <div className="px-0.5">
+        <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)]">Activity</h1>
+        <p className="text-[13px] text-[var(--pp-ink-muted)] mt-0.5">
+          Every {mode === 'test' ? 'test' : 'live'} payment, receipt, and recorded refund.
+        </p>
       </div>
 
-      {/* Search & Filter Controls */}
-      <div className="flex gap-2">
+      {/* Search */}
+      <div>
         <input
           type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search customer, item, or ID"
-          className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] bg-white text-[14px]"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search item, ID, or customer..."
+          aria-label="Search activity"
+          className="w-full min-h-[44px] px-3.5 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[15px] text-[var(--pp-ink-primary)] placeholder:text-[var(--pp-ink-muted)]"
         />
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          aria-label="Filter by status"
-          className="min-h-[44px] px-2.5 rounded-xl border border-[#CBD5E1] bg-white text-[13px] shrink-0"
-        >
-          <option value="all">All</option>
-          <option value="completed">Completed</option>
-          <option value="partially_refunded">Partial refund</option>
-          <option value="refunded">Refunded</option>
-          <option value="failed">Failed</option>
-          <option value="pending">Pending</option>
-        </select>
       </div>
 
-      {loading && <LoadingSkeleton variant="list" />}
-      {!loading && error && <ErrorState message={error} onRetry={load} />}
-      {!loading && !error && entries.length === 0 && (
+      {/* Status Filter Chips (all >=44px, single scrollable row, zero overflow) */}
+      <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1" role="tablist" aria-label="Filter by status">
+        {FILTERS.map((f) => {
+          const active = statusFilter === f.key;
+          return (
+            <button
+              key={f.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setStatusFilter(f.key)}
+              className={`min-h-[44px] px-3.5 rounded-full text-[13px] font-semibold shrink-0 transition ${
+                active
+                  ? 'bg-[var(--pp-accent-teal)] text-white'
+                  : 'bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-secondary)]'
+              }`}
+            >
+              {f.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1px Inset Grouped Activity List */}
+      {loading ? (
+        <LoadingSkeleton variant="list" />
+      ) : error ? (
+        <ErrorState title="Could not load activity" message={error} onRetry={load} />
+      ) : entries.length === 0 ? (
         <EmptyState
           icon={<ReceiptIcon className="w-6 h-6" />}
-          title="No payments found"
+          title="No matching payments"
           description={
-            query || statusFilter !== 'all'
-              ? 'Try clearing your search filter to see all charges.'
-              : 'Completed and pending Pi charges will appear here with shareable receipt links.'
+            statusFilter === 'all'
+              ? 'Payments made through your links, POS, or API appear here automatically.'
+              : 'No payments match this filter right now.'
           }
-          actionLabel={query || statusFilter !== 'all' ? 'Clear filters' : undefined}
-          onAction={
-            query || statusFilter !== 'all'
-              ? () => {
-                  setQuery('');
-                  setStatusFilter('all');
-                }
-              : undefined
-          }
+          actionLabel={statusFilter !== 'all' ? 'Show all payments' : undefined}
+          onAction={statusFilter !== 'all' ? () => setStatusFilter('all') : undefined}
         />
-      )}
-
-      {!loading && !error && entries.length > 0 && (
-        <div className="space-y-3">
+      ) : (
+        <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
           {entries.map((entry) => {
-            const remainingUsd = Math.max(0, Math.round((entry.usd_amount - entry.refunded_usd) * 100) / 100);
-            const canRefund = (entry.status === 'completed' || entry.status === 'partially_refunded') && remainingUsd > 0;
-            const isRefunding = refundingId === entry.id;
-
+            const st = statusInfo(entry.status);
             return (
-              <article key={entry.id} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[15px] font-semibold text-[#0F172A] truncate">
-                      {entry.product_ref ?? 'Pi Checkout Payment'}
-                    </p>
-                    <p className="text-[13px] text-[#475569] truncate">
-                      {entry.customerHandle} · {new Date(entry.created_at).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-[15px] font-bold text-[#0F172A]">${entry.usd_amount.toFixed(2)}</p>
-                    <p className="text-[12px] text-[#64748B]">
-                      {(entry.pi_amount_paid ?? entry.pi_amount_quoted).toFixed(4)} Pi
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`px-2.5 py-0.5 rounded-full text-[12px] font-semibold capitalize ${statusPill(entry.status)}`}>
-                    {entry.status.replace('_', ' ')}
-                  </span>
-                  {entry.refunded_usd > 0 && (
-                    <span className="text-[12px] text-[#92400E]">
-                      ${entry.refunded_usd.toFixed(2)} recorded refund
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => setSelected(entry)}
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition"
+              >
+                <div className="min-w-0">
+                  <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">
+                    {entry.product_ref || 'Payment'}
+                  </p>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${st.cls}`}>
+                      {st.label}
                     </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 pt-1">
-                  <a
-                    href={entry.receiptPath}
-                    className="min-h-[40px] px-3 leading-[40px] rounded-xl bg-[#F5EFE6] text-[#0F6B70] text-[13px] font-semibold"
-                  >
-                    View receipt
-                  </a>
-                  {canRefund && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRefundingId(isRefunding ? null : entry.id);
-                        setRefundType('partial');
-                        setRefundAmount(remainingUsd.toFixed(2));
-                      }}
-                      className="min-h-[40px] px-3 rounded-xl bg-[#F1F5F9] text-[#0F172A] text-[13px] font-semibold"
-                    >
-                      {isRefunding ? 'Close' : 'Refund'}
-                    </button>
-                  )}
-                </div>
-
-                {isRefunding && (
-                  <div className="pt-3 mt-2 border-t border-[#F1F5F9] space-y-2.5">
-                    <p className="text-[12px] text-[#64748B]">
-                      Refunds are marked <strong>Recorded</strong> (manual Pi payout required). Full refunds revoke entitlement.
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setRefundType('partial')}
-                        className={`min-h-[40px] rounded-xl text-[13px] font-semibold border ${
-                          refundType === 'partial'
-                            ? 'bg-[#0F6B70] text-white border-[#0F6B70]'
-                            : 'bg-white text-[#475569] border-[#CBD5E1]'
-                        }`}
-                      >
-                        Partial USD
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRefundType('full')}
-                        className={`min-h-[40px] rounded-xl text-[13px] font-semibold border ${
-                          refundType === 'full'
-                            ? 'bg-[#0F6B70] text-white border-[#0F6B70]'
-                            : 'bg-white text-[#475569] border-[#CBD5E1]'
-                        }`}
-                      >
-                        Full (${remainingUsd.toFixed(2)})
-                      </button>
-                    </div>
-                    {refundType === 'partial' && (
-                      <input
-                        type="number"
-                        step="0.01"
-                        max={remainingUsd}
-                        min="0.01"
-                        value={refundAmount}
-                        onChange={(e) => setRefundAmount(e.target.value)}
-                        placeholder="Refund amount in USD"
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
-                      />
-                    )}
-                    <input
-                      type="text"
-                      value={refundReason}
-                      onChange={(e) => setRefundReason(e.target.value)}
-                      placeholder="Reason (optional)"
-                      className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
-                    />
-                    <button
-                      type="button"
-                      disabled={submittingRefund}
-                      onClick={() => handleRefundSubmit(entry)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[14px] font-semibold"
-                    >
-                      {submittingRefund
-                        ? 'Recording refund...'
-                        : refundType === 'full'
-                          ? `Record full $${remainingUsd.toFixed(2)} refund`
-                          : `Record $${parseFloat(refundAmount || '0').toFixed(2)} refund`}
-                    </button>
+                    <span className="text-[12px] text-[var(--pp-ink-muted)] truncate">{fmtDate(entry.created_at)}</span>
                   </div>
-                )}
-              </article>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] tabular-nums">
+                      {fmtPi(entry.pi_amount_paid ?? entry.pi_amount_quoted)} Pi
+                    </p>
+                    <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
+                      ≈ ${entry.usd_amount.toFixed(2)}
+                    </p>
+                  </div>
+                  <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)]" />
+                </div>
+              </button>
             );
           })}
-        </div>
+        </section>
       )}
+
+      {/* Payment Detail Slide-Up Sheet */}
+      <BottomSheet
+        open={!!selected && !refundOpen}
+        onClose={() => setSelected(null)}
+        title={selected?.product_ref || 'Payment details'}
+        subtitle={selected ? fmtDate(selected.created_at) : undefined}
+      >
+        {selected && (() => {
+          const st = statusInfo(selected.status);
+          const canRefund = selected.status === 'completed' && selected.usd_amount - selected.refunded_usd > 0.005;
+          return (
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+                <span className={`inline-block px-2.5 py-1 rounded-full text-[12px] font-semibold ${st.cls}`}>
+                  {st.label}
+                </span>
+                <p className="text-[26px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
+                  {fmtPi(selected.pi_amount_paid ?? selected.pi_amount_quoted)} Pi
+                </p>
+                <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
+                  ≈ ${selected.usd_amount.toFixed(2)} USD · 1 Pi = ${selected.pi_usd_rate.toFixed(4)}
+                </p>
+                <p className="text-[13px] text-[var(--pp-ink-secondary)] pt-1">{st.explain}</p>
+              </div>
+
+              <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] text-[13px]">
+                <div className="px-4 py-3 flex justify-between gap-2">
+                  <span className="text-[var(--pp-ink-muted)]">Payment ID</span>
+                  <span className="font-mono text-[var(--pp-ink-primary)] truncate">{selected.id}</span>
+                </div>
+                {selected.refunded_usd > 0 && (
+                  <div className="px-4 py-3 flex justify-between gap-2 tabular-nums">
+                    <span className="text-[var(--pp-ink-muted)]">Recorded refunds</span>
+                    <span className="font-semibold text-[var(--pp-ink-primary)]">${selected.refunded_usd.toFixed(2)} USD</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <a
+                  href={`/receipt/${selected.id}`}
+                  className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold flex items-center justify-center"
+                >
+                  Open receipt
+                </a>
+                {canRefund && (
+                  <button
+                    type="button"
+                    onClick={() => openRefundFlow(selected)}
+                    className="w-full min-h-[44px] px-4 rounded-xl text-[14px] font-semibold text-[var(--pp-status-failed-ink)]"
+                  >
+                    Record refund
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </BottomSheet>
+
+      {/* Refund Input Sheet */}
+      <BottomSheet
+        open={refundOpen && !!selected}
+        onClose={() => setRefundOpen(false)}
+        title="Record refund"
+        subtitle={selected ? `Max $${Math.max(0, selected.usd_amount - selected.refunded_usd).toFixed(2)} USD` : undefined}
+      >
+        <div className="space-y-3">
+          <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+            PegPay is non-custodial. Recording a refund updates your ledger and customer receipt after you send Pi back from your Pi Wallet.
+          </p>
+          <label className="block">
+            <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Refund amount (USD)</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              value={refundUsd}
+              onChange={(e) => setRefundUsd(e.target.value)}
+              className="mt-1 w-full min-h-[48px] px-3.5 rounded-xl border border-[#CBD5E1] text-[16px] font-semibold tabular-nums bg-white"
+            />
+          </label>
+          <label className="block">
+            <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Reason</span>
+            <input
+              type="text"
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+              className="mt-1 w-full min-h-[44px] px-3.5 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+            />
+          </label>
+          <FieldError message={refundError} />
+          <button
+            type="button"
+            onClick={validateAndAskRefund}
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold"
+          >
+            Review refund
+          </button>
+        </div>
+      </BottomSheet>
+
+      {/* Refund Confirmation Sheet */}
+      <ConfirmSheet
+        open={confirmRefund}
+        onClose={() => setConfirmRefund(false)}
+        title="Confirm refund record?"
+        description={`Record a $${(Number(refundUsd) || 0).toFixed(2)} USD refund on "${selected?.product_ref || 'this payment'}". Full refunds revoke entitlement automatically.`}
+        confirmLabel="Record refund"
+        destructive
+        busy={submittingRefund}
+        onConfirm={executeRefund}
+      />
     </div>
   );
 };

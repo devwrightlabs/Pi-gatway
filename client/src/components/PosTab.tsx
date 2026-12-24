@@ -173,7 +173,7 @@ export const PosTab: React.FC<{
           <h2 className="text-[16px] font-semibold text-[#0F172A]">POS QR Terminal</h2>
           <p className="text-[13px] text-[#64748B]">Counter &amp; tablet checkout with live Pi pricing.</p>
         </div>
-        <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${mode === 'live' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#F5EFE6] text-[#0F6B70]'}`}>
+        <span className={`px-2.5 py-1 rounded-full text-[12px] font-semibold ${mode === 'live' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#F5EFE6] text-[#0F6B70]'}`}>
           {mode === 'live' ? 'LIVE POS' : 'TEST POS'}
         </span>
       </div>
@@ -268,7 +268,7 @@ export const PosTab: React.FC<{
       ) : (
         <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-4">
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-4 py-4 text-center">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">Charge amount (USD)</p>
+            <p className="text-[12px] font-semibold uppercase tracking-wider text-[#64748B]">Charge amount (USD)</p>
             <p className="text-[36px] font-bold text-[#0F172A] tracking-tight tabular-nums mt-0.5">
               ${amountStr || '0'}
             </p>
@@ -333,7 +333,7 @@ export const PosTab: React.FC<{
                     <p className="text-[12px] text-[#64748B] truncate">{p.note || 'POS Counter Sale'}</p>
                   </div>
                   <span
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
+                    className={`px-2.5 py-1 rounded-full text-[12px] font-semibold shrink-0 ${
                       p.status === 'completed' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#F5EFE6] text-[#0F6B70]'
                     }`}
                   >

@@ -272,6 +272,52 @@ router.get(
 );
 
 /**
+ * GET /v1/dashboard/quote-preview?usd=12.50
+ * Server-computed integer-stroops quote preview (no client-side float math).
+ */
+router.get(
+  '/v1/dashboard/quote-preview',
+  asyncHandler(async (req, res) => {
+    const rawUsd = String(req.query['usd'] ?? '').trim();
+    const usdAmount = Number(rawUsd);
+    if (!rawUsd || !isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
+      res.status(400).json({ error: { code: 'INVALID_AMOUNT', message: 'Enter a valid USD amount greater than 0.' } });
+      return;
+    }
+    const svc = getPriceService();
+    try {
+      const price = await svc.getPrice();
+      const base = computePiDenomination(usdAmount, price.piUsdRate, 0);
+      const protectedDenom = computePiDenomination(usdAmount, price.piUsdRate, 0.02);
+      const protectionStroops = protectedDenom.stroops > base.stroops ? protectedDenom.stroops - base.stroops : 0n;
+      const networkFeeStroops = 100_000n; // 0.01 Pi
+      const totalStroops = protectedDenom.stroops + networkFeeStroops;
+      res.json({
+        usdAmount: Math.round(usdAmount * 100) / 100,
+        usdCents: Math.round(usdAmount * 100),
+        piUsdRate: price.piUsdRate,
+        source: price.source,
+        isLive: true,
+        bufferPercent: 2,
+        basePi: base.piAmount,
+        baseStroops: base.stroops.toString(),
+        protectionPi: Number(protectionStroops) / 10_000_000,
+        protectionStroops: protectionStroops.toString(),
+        networkFeePi: 0.01,
+        networkFeeStroops: networkFeeStroops.toString(),
+        totalPi: Number(totalStroops) / 10_000_000,
+        totalStroops: totalStroops.toString(),
+        lockSeconds: 600,
+      });
+    } catch {
+      res.status(503).json({
+        error: { code: 'PRICE_FEED_UNAVAILABLE', message: 'Live Pi price feed is temporarily unavailable.' },
+      });
+    }
+  }),
+);
+
+/**
  * GET /v1/pricing
  * Public Pro plan quote. The plan is denominated and billed in Pi.
  */

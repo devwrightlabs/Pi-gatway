@@ -1922,6 +1922,39 @@ export default {
       return json({ success: true }, 200, { "Set-Cookie": clearSessionCookie() });
     }
 
+    // ── Dashboard Quote Preview (server integer stroops, no client float math) ─
+    if (method === "GET" && path === "/v1/dashboard/quote-preview") {
+      const rawUsd = (url.searchParams.get("usd") || "").trim();
+      const usdAmount = Number(rawUsd);
+      if (!rawUsd || !isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
+        return err("INVALID_AMOUNT", "Enter a valid USD amount greater than 0.", 400);
+      }
+      const p = await getPiUsdPrice(env);
+      if (!p) return err("PRICE_FEED_UNAVAILABLE", "Live Pi price feed is temporarily unavailable.", 503);
+      const base = quoteUsdInPi(usdAmount, p.piUsdRate, 0);
+      const protectedDenom = quoteUsdInPi(usdAmount, p.piUsdRate, 0.02);
+      const protectionStroops = protectedDenom.stroops > base.stroops ? protectedDenom.stroops - base.stroops : 0n;
+      const networkFeeStroops = 100_000n;
+      const totalStroops = protectedDenom.stroops + networkFeeStroops;
+      return json({
+        usdAmount: Math.round(usdAmount * 100) / 100,
+        usdCents: Math.round(usdAmount * 100),
+        piUsdRate: p.piUsdRate,
+        source: p.source,
+        isLive: true,
+        bufferPercent: 2,
+        basePi: base.piAmount,
+        baseStroops: base.stroops.toString(),
+        protectionPi: Number(protectionStroops) / 10_000_000,
+        protectionStroops: protectionStroops.toString(),
+        networkFeePi: 0.01,
+        networkFeeStroops: networkFeeStroops.toString(),
+        totalPi: Number(totalStroops) / 10_000_000,
+        totalStroops: totalStroops.toString(),
+        lockSeconds: 600,
+      });
+    }
+
     // ── Dashboard Price (public) ──────────────────────────────────────────────
     if (method === "GET" && path === "/v1/dashboard/price") {
       const p = await getPiUsdPrice(env);

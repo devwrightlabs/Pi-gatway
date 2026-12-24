@@ -138,6 +138,27 @@ export interface PriceResult {
 
 export const getPrice = () => apiFetch<PriceResult>('/dashboard/price');
 
+export interface QuotePreviewResult {
+  usdAmount: number;
+  usdCents: number;
+  piUsdRate: number;
+  source: string;
+  isLive: boolean;
+  bufferPercent: number;
+  basePi: number;
+  baseStroops: string;
+  protectionPi: number;
+  protectionStroops: string;
+  networkFeePi: number;
+  networkFeeStroops: string;
+  totalPi: number;
+  totalStroops: string;
+  lockSeconds: number;
+}
+
+export const getQuotePreview = (usdAmount: number) =>
+  apiFetch<QuotePreviewResult>(`/dashboard/quote-preview?usd=${encodeURIComponent(String(usdAmount))}`);
+
 export const getProPlanPricing = () =>
   apiFetch<{ platformFeePercent: number; quoteBufferPercent: number; proPlan: ProPlanQuote }>('/pricing');
 

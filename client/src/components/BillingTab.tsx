@@ -159,7 +159,7 @@ export const BillingTab: React.FC<{
         <button
           type="button"
           onClick={() => (section === 'subscriptions' ? setShowSubForm((v) => !v) : setShowInvForm((v) => !v))}
-          className="min-h-[40px] px-3.5 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold shrink-0"
+          className="min-h-[44px] px-3.5 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold shrink-0"
         >
           + New
         </button>
@@ -170,14 +170,14 @@ export const BillingTab: React.FC<{
         <button
           type="button"
           onClick={() => setSection('subscriptions')}
-          className={`min-h-[40px] rounded-xl text-[13px] font-semibold ${section === 'subscriptions' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
+          className={`min-h-[44px] rounded-xl text-[13px] font-semibold ${section === 'subscriptions' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
         >
           Subscriptions ({subs.length})
         </button>
         <button
           type="button"
           onClick={() => setSection('invoices')}
-          className={`min-h-[40px] rounded-xl text-[13px] font-semibold ${section === 'invoices' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
+          className={`min-h-[44px] rounded-xl text-[13px] font-semibold ${section === 'invoices' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
         >
           Invoices ({invoices.length})
         </button>
@@ -194,12 +194,12 @@ export const BillingTab: React.FC<{
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[12px] font-semibold text-[#0F172A]">Simulated PiRC2 Adapter Active</p>
-              <p className="text-[11px] text-[#64748B] truncate">Mainnet hook parked ({mainnetFlag})</p>
+              <p className="text-[12px] text-[#64748B] truncate">Mainnet hook parked ({mainnetFlag})</p>
             </div>
             <button
               type="button"
               onClick={handleRunDue}
-              className="px-3 min-h-[34px] rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] shrink-0"
+              className="px-3 min-h-[44px] rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] shrink-0"
             >
               Run Due
             </button>
@@ -277,7 +277,7 @@ export const BillingTab: React.FC<{
                     </p>
                   </div>
                   <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                    className={`px-2.5 py-0.5 rounded-full text-[12px] font-semibold shrink-0 ${
                       s.status === 'active'
                         ? 'bg-[#ECFDF5] text-[#047857]'
                         : s.status === 'paused'
@@ -295,7 +295,7 @@ export const BillingTab: React.FC<{
                       <button
                         type="button"
                         onClick={() => handleRenewNow(s.id)}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
                       >
                         Run Renewal Now
                       </button>
@@ -306,7 +306,7 @@ export const BillingTab: React.FC<{
                           onToast('Subscription paused');
                           await load();
                         }}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#475569]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#475569]"
                       >
                         Pause
                       </button>
@@ -320,7 +320,7 @@ export const BillingTab: React.FC<{
                         onToast('Subscription resumed');
                         await load();
                       }}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
+                      className="min-h-[44px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
                     >
                       Resume
                     </button>
@@ -333,7 +333,7 @@ export const BillingTab: React.FC<{
                         onToast('Subscription cancelled');
                         await load();
                       }}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
+                      className="min-h-[44px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
                     >
                       Cancel
                     </button>
@@ -343,7 +343,7 @@ export const BillingTab: React.FC<{
                 {s.renewals && s.renewals.length > 0 && (
                   <div className="pt-1 border-t border-[#F1F5F9] space-y-1">
                     {s.renewals.slice(0, 3).map((r) => (
-                      <div key={r.id} className="flex items-center justify-between text-[11px] text-[#475569]">
+                      <div key={r.id} className="flex items-center justify-between text-[12px] text-[#475569]">
                         <span>
                           ${r.usd_amount.toFixed(2)} ({r.pi_amount.toFixed(2)} π) · {r.adapter}
                         </span>
@@ -433,7 +433,7 @@ export const BillingTab: React.FC<{
                       {inv.customer_handle} · ${inv.usd_amount.toFixed(2)} · {inv.interval}
                     </p>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">
+                  <span className="px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">
                     {inv.status}
                   </span>
                 </div>
@@ -444,7 +444,7 @@ export const BillingTab: React.FC<{
                       navigator.clipboard?.writeText(`${origin}/invoice/${inv.id}`);
                       onToast('Invoice link copied');
                     }}
-                    className="min-h-[34px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#0F172A] inline-flex items-center gap-1"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#0F172A] inline-flex items-center gap-1"
                   >
                     <CopyIcon className="w-3.5 h-3.5" /> Copy Link
                   </button>
@@ -457,7 +457,7 @@ export const BillingTab: React.FC<{
                           onToast('Reminder logged');
                           await load();
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#F5EFE6] text-[12px] font-semibold text-[#0F6B70]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#F5EFE6] text-[12px] font-semibold text-[#0F6B70]"
                       >
                         Remind ({inv.reminder_count})
                       </button>
@@ -468,7 +468,7 @@ export const BillingTab: React.FC<{
                           onToast('Invoice cancelled');
                           await load();
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
                       >
                         Cancel
                       </button>
