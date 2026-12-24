@@ -3,6 +3,7 @@ import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
 import { authenticateWithPi, authenticateWithPiOnPageLoad, isPiSdkLoaded, recordSignInExchange } from './utils/piPayments';
 import { PiDebugPage } from './components/PiDebugPage';
 import { SupportPage } from './components/SupportPage';
+import { LandingQuotePreview } from './components/LandingQuotePreview';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
@@ -256,37 +257,8 @@ const MerchantShell: React.FC = () => {
               </p>
             </div>
 
-            {/* Miniature Buyer Checkout Proof Card (reconciled 2-decimal math at 1 Pi = $0.0503) */}
-            <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">Artisan Coffee Box · $24.00 USD</p>
-                  <p className="text-[24px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5">486.68 Pi</p>
-                  <p className="text-[12px] text-[var(--pp-ink-secondary)] tabular-nums">1 Pi = $0.0503 · Gate.io · OKX · Bitget</p>
-                </div>
-                <span className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[var(--pp-accent-teal)] border border-[var(--pp-bg-warm-border)] shrink-0">
-                  Rate locked 1:30
-                </span>
-              </div>
-              <div className="h-px bg-[var(--pp-bg-warm-border)]" />
-              <div className="space-y-1.5 text-[13px] text-[var(--pp-ink-secondary)]">
-                <div className="flex justify-between">
-                  <span>Item price ($24.00 USD)</span>
-                  <span className="font-semibold text-[var(--pp-ink-primary)] tabular-nums">477.14 Pi</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Price protection (2%)</span>
-                  <span className="font-semibold text-[var(--pp-ink-primary)] tabular-nums">+9.54 Pi</span>
-                </div>
-                <div className="flex justify-between pt-1.5 border-t border-[var(--pp-bg-warm-border)] text-[14px]">
-                  <span className="font-semibold text-[var(--pp-ink-primary)]">Total</span>
-                  <span className="font-bold text-[var(--pp-ink-primary)] tabular-nums">486.68 Pi</span>
-                </div>
-                <p className="text-[12px] text-[var(--pp-ink-muted)] pt-0.5">
-                  Network fee (~0.01 Pi) · Paid separately to Pi Network
-                </p>
-              </div>
-            </section>
+            {/* Live quote preview with custom USD amount (reconciled 2-decimal math) */}
+            <LandingQuotePreview />
 
             {/* Upfront pricing & fee disclosure */}
             <section aria-labelledby="pricing-heading">

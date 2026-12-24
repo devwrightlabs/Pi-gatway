@@ -95,7 +95,7 @@ export const PricingCard: React.FC = () => {
   const proLabel = useProPlanLabel();
   const studioLabel = useStudioPlanLabel();
   return (
-    <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
+    <section aria-label="Pricing and fees" data-pricing-card className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 pt-3 pb-5 my-3 divide-y divide-[#E6DAC8] overflow-visible">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
         <span className="text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#64748B]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
         <span className="font-semibold text-[#0F172A] whitespace-nowrap">Free</span>
@@ -108,7 +108,7 @@ export const PricingCard: React.FC = () => {
         <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#64748B]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
         <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap" data-studio-pi>{studioLabel}</span>
       </div>
-      <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
+      <div data-quote-protection-row className="flex items-start justify-between gap-3 pt-2 pb-1 text-[14px] leading-snug">
         <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
         <span className="font-semibold text-[#0F172A] whitespace-nowrap">+2%</span>
       </div>
