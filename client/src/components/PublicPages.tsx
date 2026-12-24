@@ -463,21 +463,21 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
           )}
           {!loading && !error && data && (
             <>
-              <div className="space-y-4">
-                {/* Verified Merchant Trust Shield */}
-                <div className="rounded-xl bg-[#E6F4F4] border border-[var(--pp-accent-teal)]/25 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <p className="text-[12px] font-semibold text-[var(--pp-accent-teal)]">
+              <div className="space-y-3">
+                {/* Verified Merchant Trust Shield + Test Mode, merged into one compact strip */}
+                <div
+                  data-checkout-trust-strip
+                  className={`rounded-xl border px-3 py-1.5 ${data.checkout.mode === 'test' ? 'bg-[#FEF3C7] border-[#F59E0B]/40' : 'bg-[#E6F4F4] border-[var(--pp-accent-teal)]/25'}`}
+                >
+                  <p className="text-[12px] leading-snug font-semibold text-[var(--pp-accent-teal)]">
                     Verified merchant · Official Pi Wallet checkout · Zero hidden fees
                   </p>
-                </div>
-
-                {data.checkout.mode === 'test' && (
-                  <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/40 px-3.5 py-2.5">
-                    <p className="text-[12px] font-semibold text-[#92400E]">
+                  {data.checkout.mode === 'test' && (
+                    <p className="text-[12px] leading-snug font-semibold text-[#92400E]">
                       Pi Sandbox Test Mode (Test-Pi on sandbox.minepi.com — no Mainnet Pi moves)
                     </p>
-                  </div>
-                )}
+                  )}
+                </div>
 
                 {quoteExpired && (
                   <div className="rounded-2xl bg-[#FEF3C7] border border-[#F59E0B]/40 p-4 space-y-2.5">

@@ -17,12 +17,17 @@ import { createQuote } from '../../src/pegging/quotes';
 import { createCharge, approveCharge, completeCharge } from '../../src/payment/service';
 import { setPiClient, MockPiClient } from '../../src/payment/pi-client';
 import { v4 as uuidv4 } from 'uuid';
+import { getConfig } from '../../src/config';
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
 
 describe('Phase 9: PegPay Cycle 2 PaaS, Encrypted Key Vault, 90s TTL & Gap Scanner Fixes', () => {
   let app: ReturnType<typeof createApp>;
   let merchantId: string;
   let sessionToken: string;
   let pubKey: string;
+  let secretKey: string;
   let mockPi: MockPiClient;
 
   beforeEach(() => {
@@ -40,6 +45,7 @@ describe('Phase 9: PegPay Cycle 2 PaaS, Encrypted Key Vault, 90s TTL & Gap Scann
     });
     merchantId = created.merchant.id;
     pubKey = created.keys.publicKey;
+    secretKey = created.keys.secretKey;
     const sess = createSession('uid_cycle2', 'cycle2studio', merchantId, 'free');
     sessionToken = `ppsg_${sess.id}`;
   });
@@ -51,17 +57,17 @@ describe('Phase 9: PegPay Cycle 2 PaaS, Encrypted Key Vault, 90s TTL & Gap Scann
   describe('1. Per-Merchant AES-256-GCM Pi API Key Vault', () => {
     test('encrypts and decrypts round-trip and detects tampering', () => {
       const secret = 'pi_dev_secret_key_abcdef1234567890';
-      const enc = encryptPiApiKey(secret, 'vault-master-test-key');
+      const enc = encryptPiApiKey(secret, 'merchant-roundtrip', undefined, 'vault-master-test-key');
       expect(enc.startsWith('v1:')).toBe(true);
       expect(enc).not.toContain(secret);
-      expect(decryptPiApiKey(enc, 'vault-master-test-key')).toBe(secret);
+      expect(decryptPiApiKey(enc, 'merchant-roundtrip', undefined, 'vault-master-test-key')).toBe(secret);
 
       // Tamper ciphertext -> must throw
       const parts = enc.split(':');
       const tampered = `${parts[0]}:${parts[1]}:${parts[2].slice(0, -4)}AAAA`;
-      expect(() => decryptPiApiKey(tampered, 'vault-master-test-key')).toThrow();
+      expect(() => decryptPiApiKey(tampered, 'merchant-roundtrip', undefined, 'vault-master-test-key')).toThrow();
       // Wrong key -> must throw
-      expect(() => decryptPiApiKey(enc, 'wrong-master-key')).toThrow();
+      expect(() => decryptPiApiKey(enc, 'merchant-roundtrip', undefined, 'wrong-master-key')).toThrow();
     });
 
     test('isolates test vs live keys, falls back to platform env.PI_API_KEY, and never leaks plaintext via API', async () => {
@@ -288,6 +294,216 @@ describe('Phase 9: PegPay Cycle 2 PaaS, Encrypted Key Vault, 90s TTL & Gap Scann
       expect(rec.status).toBe(200);
       expect(rec.body.receipt.status).toBe('expired');
       expect(rec.body.receipt.itemTitle).toBe('Artisan Coffee Box');
+    });
+  });
+
+  describe('4. CTO/Legal one-way-door fixes: live custody fail-closed, AAD binding, rotation, vault key required', () => {
+    const savedEnv: Record<string, string | undefined> = {};
+    const ENV_KEYS = ['PI_API_KEY', 'PEGPAY_VAULT_KEY', 'PEGPAY_VAULT_KEY_PREV', 'PEGPAY_PLATFORM_MERCHANT_ID', 'NODE_ENV'];
+    beforeEach(() => {
+      for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+    });
+    afterEach(() => {
+      for (const k of ENV_KEYS) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+    });
+
+    function seedPi(piPaymentId: string, amount: number, chargeId: string) {
+      mockPi.seedPayment({
+        identifier: piPaymentId,
+        user_uid: 'uid_buyer',
+        amount,
+        memo: 'custody test',
+        metadata: { chargeId },
+        status: { developer_approved: false, transaction_verified: false, developer_completed: false, cancelled: false, user_cancelled: false },
+        transaction: null,
+      });
+    }
+
+    test('(a) third-party live charge without vaulted live key fails closed with 422 MERCHANT_PI_KEY_REQUIRED and ZERO Pi API calls, even when PI_API_KEY is set', async () => {
+      const platformKey = getConfig().PI_API_KEY;
+      expect(platformKey).toBeTruthy();
+      delete process.env['PEGPAY_PLATFORM_MERCHANT_ID'];
+      const db = getDb();
+      expect(resolveMerchantPiApiKey(db, merchantId, 'live')).toEqual({ apiKey: null, source: 'none', mode: 'live' });
+      // test mode still falls back to platform PI_API_KEY (Sandbox)
+      expect(resolveMerchantPiApiKey(db, merchantId, 'test')).toEqual({ apiKey: platformKey, source: 'platform_env', mode: 'test' });
+
+      const quote = await createQuote({ merchantId, usdAmount: 10 });
+      const charge = await createCharge({ merchantId, quoteId: quote.id, idempotencyKey: uuidv4(), mode: 'live' });
+      const piPaymentId = `pi_pay_${uuidv4().slice(0, 8)}`;
+      seedPi(piPaymentId, charge.piAmountQuoted, charge.id);
+      mockPi.callCount = 0;
+
+      const approve = await request(app)
+        .post(`/v1/charges/${charge.id}/approve`)
+        .set('Authorization', `Bearer ${secretKey}`)
+        .send({ piPaymentId });
+      expect(approve.status).toBe(422);
+      expect(approve.body.error.code).toBe('MERCHANT_PI_KEY_REQUIRED');
+      expect(approve.body.error.message).toBe('Merchant must connect a live Pi Developer Portal API key in Developers before accepting live Pi payments.');
+
+      await expect(approveCharge({ chargeId: charge.id, merchantId, piPaymentId })).rejects.toMatchObject({ code: 'MERCHANT_PI_KEY_REQUIRED' });
+
+      // Recovery path also fails closed
+      const rec = await request(app).post('/v1/public/pi/incomplete-payment').send({ paymentId: piPaymentId, chargeId: charge.id });
+      expect(rec.status).toBe(422);
+      expect(rec.body.error.code).toBe('MERCHANT_PI_KEY_REQUIRED');
+
+      // Verify endpoint for live mode
+      const verify = await request(app).post('/v1/dashboard/pi-app/verify').set('Authorization', `Bearer ${sessionToken}`).send({ mode: 'live' });
+      expect(verify.status).toBe(422);
+      expect(verify.body.error.code).toBe('MERCHANT_PI_KEY_REQUIRED');
+
+      expect(mockPi.callCount).toBe(0);
+      const row = db.prepare('SELECT status FROM charges WHERE id=?').get(charge.id) as { status: string };
+      expect(row.status).toBe('pending');
+    });
+
+    test('(a2) live platform fallback succeeds ONLY for explicitly configured PEGPAY_PLATFORM_MERCHANT_ID; vaulted live key always works', async () => {
+      const platformKey2 = getConfig().PI_API_KEY;
+      const db = getDb();
+      process.env['PEGPAY_PLATFORM_MERCHANT_ID'] = 'some-other-merchant';
+      expect(resolveMerchantPiApiKey(db, merchantId, 'live').source).toBe('none');
+      process.env['PEGPAY_PLATFORM_MERCHANT_ID'] = merchantId;
+      expect(resolveMerchantPiApiKey(db, merchantId, 'live')).toEqual({ apiKey: platformKey2, source: 'platform_env', mode: 'live' });
+
+      // Platform workspace live charge approves using platform key
+      let quote = await createQuote({ merchantId, usdAmount: 10 });
+      let charge = await createCharge({ merchantId, quoteId: quote.id, idempotencyKey: uuidv4(), mode: 'live' });
+      let piPaymentId = `pi_pay_${uuidv4().slice(0, 8)}`;
+      seedPi(piPaymentId, charge.piAmountQuoted, charge.id);
+      let res = await request(app).post(`/v1/charges/${charge.id}/approve`).set('Authorization', `Bearer ${secretKey}`).send({ piPaymentId });
+      expect(res.status).toBe(200);
+      expect(mockPi.lastApiKeyUsed).toBe(platformKey2);
+
+      // Third-party merchant with its own vaulted live key uses that key
+      delete process.env['PEGPAY_PLATFORM_MERCHANT_ID'];
+      const liveSecret = 'pi_mainnet_key_merchant_own_55667788';
+      saveMerchantPiAppConfig(db, merchantId, { mode: 'live', piApiKey: liveSecret });
+      expect(resolveMerchantPiApiKey(db, merchantId, 'live')).toEqual({ apiKey: liveSecret, source: 'merchant_vault', mode: 'live' });
+      quote = await createQuote({ merchantId, usdAmount: 11 });
+      charge = await createCharge({ merchantId, quoteId: quote.id, idempotencyKey: uuidv4(), mode: 'live' });
+      piPaymentId = `pi_pay_${uuidv4().slice(0, 8)}`;
+      seedPi(piPaymentId, charge.piAmountQuoted, charge.id);
+      res = await request(app).post(`/v1/charges/${charge.id}/approve`).set('Authorization', `Bearer ${secretKey}`).send({ piPaymentId });
+      expect(res.status).toBe(200);
+      expect(mockPi.lastApiKeyUsed).toBe(liveSecret);
+      const done = await request(app)
+        .post(`/v1/charges/${charge.id}/complete`)
+        .set('Authorization', `Bearer ${secretKey}`)
+        .send({ piPaymentId, txid: 'tx_live_vault', paidPiAmount: charge.piAmountQuoted });
+      expect(done.status).toBe(200);
+      expect(mockPi.lastApiKeyUsed).toBe(liveSecret);
+    });
+
+    test('(b) POST /v1/charges/:id/approve and /complete use the merchant vaulted key (test mode vault key too)', async () => {
+      const db = getDb();
+      const testSecret = 'pi_sandbox_key_merchant_vault_1122';
+      saveMerchantPiAppConfig(db, merchantId, { mode: 'test', piApiKey: testSecret });
+      const quote = await createQuote({ merchantId, usdAmount: 9 });
+      const charge = await createCharge({ merchantId, quoteId: quote.id, idempotencyKey: uuidv4(), mode: 'test' });
+      const piPaymentId = `pi_pay_${uuidv4().slice(0, 8)}`;
+      seedPi(piPaymentId, charge.piAmountQuoted, charge.id);
+      const res = await request(app).post(`/v1/charges/${charge.id}/approve`).set('Authorization', `Bearer ${secretKey}`).send({ piPaymentId });
+      expect(res.status).toBe(200);
+      expect(mockPi.lastApiKeyUsed).toBe(testSecret);
+    });
+
+    test('(b2) cloudflare/worker.js: every merchant-charge verifyPiNetworkApi call passes an apiKeyOverride (no silent env.PI_API_KEY fallback)', () => {
+      const src = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/worker.js'), 'utf8');
+      const lines = src.split('\n');
+      const missing: string[] = [];
+      lines.forEach((line, i) => {
+        if (!line.includes('verifyPiNetworkApi(') || line.includes('async function verifyPiNetworkApi')) return;
+        // Pro upgrade payments (PegPay's own subscription billing) legitimately use the platform key.
+        const ctx = lines.slice(Math.max(0, i - 40), i + 1).join('\n');
+        const isProUpgrade = /handleWorkerProUpgradeConfirm|pro_upgrade|upgrade && upgrade/.test(ctx) && !/__recKey|__resolvedKey|__routeKey/.test(line);
+        const hasOverride = /__resolvedKey|__routeKey|__recKey/.test(lines.slice(i, i + 6).join('\n'));
+        if (!hasOverride && !isProUpgrade) missing.push(`${i + 1}: ${line.trim()}`);
+      });
+      expect(missing).toEqual([]);
+      expect(src).toContain('allowPlatformFallback ? env.PI_API_KEY : ""');
+      // Live-mode fail closed before Pi API calls in approve/complete cores
+      const coreChecks = src.match(/const __resolvedKey = await workerRequireChargePiApiKey\(env, merchantId, charge\.mode\);\n\s*if \(__resolvedKey\.error\) return \{ error: __resolvedKey\.error \};/g) || [];
+      expect(coreChecks.length).toBe(2);
+      expect(src).not.toContain('pegpay-dev-local-vault-key');
+    });
+
+    test('(c) cross-tenant AAD swap fails decryption (Node)', () => {
+      const enc = encryptPiApiKey('pi_secret_for_merchant_a_0001', 'merchant-A', 'live');
+      expect(decryptPiApiKey(enc, 'merchant-A', 'live')).toBe('pi_secret_for_merchant_a_0001');
+      expect(() => decryptPiApiKey(enc, 'merchant-B', 'live')).toThrow();
+      expect(() => decryptPiApiKey(enc, 'merchant-A', 'test')).toThrow();
+    });
+
+    test('(c2) key rotation: PEGPAY_VAULT_KEY=K2 + PEGPAY_VAULT_KEY_PREV=K1 still decrypts K1 ciphertext; new encryptions use K2', () => {
+      process.env['PEGPAY_VAULT_KEY'] = 'rotation-key-K1';
+      delete process.env['PEGPAY_VAULT_KEY_PREV'];
+      const encK1 = encryptPiApiKey('pi_key_rotated_abcdef', 'merchant-R', 'test');
+      process.env['PEGPAY_VAULT_KEY'] = 'rotation-key-K2';
+      process.env['PEGPAY_VAULT_KEY_PREV'] = 'rotation-key-K1';
+      expect(decryptPiApiKey(encK1, 'merchant-R', 'test')).toBe('pi_key_rotated_abcdef');
+      const encK2 = encryptPiApiKey('pi_key_new_123456', 'merchant-R', 'test');
+      // Without K2 as current or prev, K2 ciphertext cannot be read with K1 only
+      process.env['PEGPAY_VAULT_KEY'] = 'rotation-key-K1';
+      delete process.env['PEGPAY_VAULT_KEY_PREV'];
+      expect(() => decryptPiApiKey(encK2, 'merchant-R', 'test')).toThrow();
+      expect(decryptPiApiKey(encK1, 'merchant-R', 'test')).toBe('pi_key_rotated_abcdef');
+      // Previous key still enforces AAD
+      process.env['PEGPAY_VAULT_KEY'] = 'rotation-key-K2';
+      process.env['PEGPAY_VAULT_KEY_PREV'] = 'rotation-key-K1';
+      expect(() => decryptPiApiKey(encK1, 'merchant-OTHER', 'test')).toThrow();
+    });
+
+    test('(c3) missing PEGPAY_VAULT_KEY fails closed in NODE_ENV=production and development; API returns 503 VAULT_KEY_UNCONFIGURED', async () => {
+      delete process.env['PEGPAY_VAULT_KEY'];
+      process.env['SESSION_SECRET'] = process.env['SESSION_SECRET'] || 'some-session-secret';
+      process.env['PI_API_KEY'] = 'some-pi-key';
+      for (const envName of ['production', 'development']) {
+        process.env['NODE_ENV'] = envName;
+        expect(() => encryptPiApiKey('pi_x_1234567890', merchantId, 'test')).toThrow(/VAULT_KEY_UNCONFIGURED/);
+        expect(() => decryptPiApiKey('v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAAAA', merchantId, 'test')).toThrow(/VAULT_KEY_UNCONFIGURED/);
+      }
+      process.env['NODE_ENV'] = 'production';
+      const put = await request(app)
+        .put('/v1/dashboard/pi-app')
+        .set('Authorization', `Bearer ${sessionToken}`)
+        .send({ mode: 'test', piApiKey: 'pi_sandbox_key_prod_missing_vault' });
+      expect(put.status).toBe(503);
+      expect(put.body.error.code).toBe('VAULT_KEY_UNCONFIGURED');
+    });
+
+    async function loadWorkerVault() {
+      const src = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/worker.js'), 'utf8');
+      const a = src.indexOf('function workerVaultError(');
+      const b = src.indexOf('let _workerVaultColsChecked = false;');
+      const code = src.slice(a, b) + '\n;({ workerEncryptPiApiKey, workerDecryptPiApiKey, workerVaultKeyMaterial });';
+      const context = vm.createContext({ crypto: globalThis.crypto, TextEncoder, TextDecoder, btoa, atob, Uint8Array, Error, String });
+      return vm.runInContext(code, context) as {
+        workerEncryptPiApiKey: (env: Record<string, string>, pt: string, merchantId: string, mode?: string) => Promise<string>;
+        workerDecryptPiApiKey: (env: Record<string, string>, enc: string, merchantId: string, mode?: string) => Promise<string>;
+      };
+    }
+
+    test('(c4) Worker vault: fail closed without PEGPAY_VAULT_KEY unless PEGPAY_ALLOW_DEV_VAULT=true, AAD swap rejected, rotation works', async () => {
+      const w = await loadWorkerVault();
+      await expect(w.workerEncryptPiApiKey({}, 'pi_abc_123456', 'm1', 'live')).rejects.toMatchObject({ vaultCode: 'VAULT_KEY_UNCONFIGURED', vaultStatus: 503 });
+      await expect(w.workerEncryptPiApiKey({ SESSION_SECRET: 'ss', PI_API_KEY: 'pk' }, 'pi_abc_123456', 'm1', 'live')).rejects.toMatchObject({ vaultCode: 'VAULT_KEY_UNCONFIGURED' });
+      await expect(w.workerEncryptPiApiKey({ PEGPAY_ALLOW_DEV_VAULT: 'true' }, 'pi_abc_123456', 'm1', 'live')).resolves.toMatch(/^v1:/);
+
+      const k1 = { PEGPAY_VAULT_KEY: 'worker-K1' };
+      const enc = await w.workerEncryptPiApiKey(k1, 'pi_worker_secret_0001', 'merchant-A', 'live');
+      expect(await w.workerDecryptPiApiKey(k1, enc, 'merchant-A', 'live')).toBe('pi_worker_secret_0001');
+      await expect(w.workerDecryptPiApiKey(k1, enc, 'merchant-B', 'live')).rejects.toBeTruthy();
+
+      const rotated = { PEGPAY_VAULT_KEY: 'worker-K2', PEGPAY_VAULT_KEY_PREV: 'worker-K1' };
+      expect(await w.workerDecryptPiApiKey(rotated, enc, 'merchant-A', 'live')).toBe('pi_worker_secret_0001');
+      const enc2 = await w.workerEncryptPiApiKey(rotated, 'pi_worker_secret_0002', 'merchant-A', 'live');
+      await expect(w.workerDecryptPiApiKey(k1, enc2, 'merchant-A', 'live')).rejects.toBeTruthy();
+      expect(await w.workerDecryptPiApiKey({ PEGPAY_VAULT_KEY: 'worker-K2' }, enc2, 'merchant-A', 'live')).toBe('pi_worker_secret_0002');
     });
   });
 });

@@ -27,7 +27,7 @@ const PAGE_CSS = [
   ".wrap{width:100%;max-width:430px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));min-height:100vh;display:flex;flex-direction:column}",
   "header.top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px}",
   "a.brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:17px;color:#0F172A;text-decoration:none;min-height:44px}",
-  ".mark{width:30px;height:30px;border-radius:50%;background:#0F6B70;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
+  ".mark{width:30px;height:30px;border-radius:8px;object-fit:cover;background:#084C4E;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
   "a.back{display:inline-flex;align-items:center;min-height:44px;font-size:16px;font-weight:600;color:#0F172A;text-decoration:none}",
   "main{flex:1;padding:16px 0 24px}",
   "h1{font-size:26px;line-height:1.2;letter-spacing:-0.01em;margin:0 0 8px}",
@@ -64,7 +64,7 @@ const PAGE_CSS = [
 export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string): string {
   const header = headerBack
     ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
-    : '<a class="brand" href="/"><span class="mark" aria-hidden="true">π</span>PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
+    : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
   const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
   return [
     '<!doctype html>',

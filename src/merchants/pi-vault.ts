@@ -9,47 +9,99 @@ const AUTH_TAG_BYTES = 16;
 
 export type PiKeyMode = 'test' | 'live';
 
-/**
- * Derive a 32-byte AES-256 key for the merchant Pi API Key Vault.
- * Uses PEGPAY_VAULT_KEY when set; otherwise falls back to a deterministic
- * SHA-256 derivation from SESSION_SECRET / PI_API_KEY for local dev & tests.
- */
-export function deriveVaultKeyBytes(secretOverride?: string): Buffer {
-  const explicit = (secretOverride ?? process.env['PEGPAY_VAULT_KEY'] ?? '').trim();
-  if (explicit) {
-    return crypto.createHash('sha256').update(`pegpay-vault-key-v1:${explicit}`).digest();
+export class VaultKeyUnconfiguredError extends Error {
+  public readonly code = 'VAULT_KEY_UNCONFIGURED';
+  constructor() {
+    super('VAULT_KEY_UNCONFIGURED: PEGPAY_VAULT_KEY is not configured; the merchant Pi API key vault fails closed.');
+    this.name = 'VaultKeyUnconfiguredError';
   }
-  const fallback =
-    (process.env['SESSION_SECRET'] ?? '').trim() ||
-    (process.env['PI_API_KEY'] ?? '').trim() ||
-    'pegpay-dev-local-vault-key';
-  return crypto.createHash('sha256').update(`pegpay-vault-fallback-v1:${fallback}`).digest();
+}
+
+export class MerchantPiKeyRequiredError extends Error {
+  public readonly code = 'MERCHANT_PI_KEY_REQUIRED';
+  public readonly statusCode = 422;
+  constructor() {
+    super('Merchant must connect a live Pi Developer Portal API key in Developers before accepting live Pi payments.');
+    this.name = 'MerchantPiKeyRequiredError';
+  }
+}
+
+function vaultKeyBytesFromSecret(secret: string): Buffer {
+  return crypto.createHash('sha256').update(`pegpay-vault-key-v1:${secret}`).digest();
 }
 
 /**
- * Encrypt a plaintext Pi API key with AES-256-GCM (random 12-byte IV).
+ * Vault key material.
+ * - Current key: PEGPAY_VAULT_KEY (required outside NODE_ENV=test).
+ * - Previous key (rotation only): PEGPAY_VAULT_KEY_PREV, used for decrypt fallback.
+ * - Deterministic dev fallback ONLY when NODE_ENV === 'test' (never in production/development).
+ * - secretOverride is honored only under NODE_ENV === 'test'.
+ */
+export function vaultKeyMaterial(secretOverride?: string): { current: Buffer; previous: Buffer | null } {
+  const isTest = process.env['NODE_ENV'] === 'test';
+  if (secretOverride && secretOverride.trim() && isTest) {
+    return { current: vaultKeyBytesFromSecret(secretOverride.trim()), previous: null };
+  }
+  const explicit = (process.env['PEGPAY_VAULT_KEY'] ?? '').trim();
+  const prev = (process.env['PEGPAY_VAULT_KEY_PREV'] ?? '').trim();
+  if (explicit) {
+    return { current: vaultKeyBytesFromSecret(explicit), previous: prev ? vaultKeyBytesFromSecret(prev) : null };
+  }
+  if (isTest) {
+    return { current: crypto.createHash('sha256').update('pegpay-vault-test-only-key-v1').digest(), previous: prev ? vaultKeyBytesFromSecret(prev) : null };
+  }
+  throw new VaultKeyUnconfiguredError();
+}
+
+/** Back-compat helper: returns the current vault key bytes (throws VAULT_KEY_UNCONFIGURED when unconfigured). */
+export function deriveVaultKeyBytes(secretOverride?: string): Buffer {
+  return vaultKeyMaterial(secretOverride).current;
+}
+
+function vaultAad(merchantId: string, mode?: PiKeyMode): Buffer {
+  if (!merchantId || typeof merchantId !== 'string' || !merchantId.trim()) {
+    throw new Error('merchantId is required to encrypt or decrypt a merchant Pi API key');
+  }
+  const aad = mode ? `pegpay:pi-key:${merchantId}:${mode}` : `pegpay:pi-key:${merchantId}`;
+  return Buffer.from(aad, 'utf8');
+}
+
+/**
+ * Encrypt a plaintext Pi API key with AES-256-GCM (random 12-byte IV), bound to merchantId (+ mode) as AAD.
+ * Always encrypts with the current PEGPAY_VAULT_KEY.
  * Wire format: `v1:<iv_b64>:<ct_with_auth_tag_b64>` (compatible with Web Crypto AES-GCM).
  */
-export function encryptPiApiKey(plaintext: string, secretOverride?: string): string {
+export function encryptPiApiKey(plaintext: string, merchantId: string, mode?: PiKeyMode, secretOverride?: string): string {
   const clean = plaintext.trim();
   if (!clean) throw new Error('Pi API key cannot be empty');
-  const key = deriveVaultKeyBytes(secretOverride);
+  const aad = vaultAad(merchantId, mode);
+  const key = vaultKeyMaterial(secretOverride).current;
   const iv = crypto.randomBytes(IV_BYTES);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(aad);
   const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   const combined = Buffer.concat([encrypted, tag]);
   return `${VAULT_PREFIX}:${iv.toString('base64')}:${combined.toString('base64')}`;
 }
 
+function decryptWithKey(key: Buffer, iv: Buffer, ciphertext: Buffer, authTag: Buffer, aad: Buffer): string {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
 /**
- * Decrypt an AES-256-GCM encrypted Pi API key.
- * Throws on invalid format, wrong key, or tampered IV/ciphertext/auth tag.
+ * Decrypt an AES-256-GCM encrypted Pi API key bound to merchantId (+ mode) AAD.
+ * Tries PEGPAY_VAULT_KEY first, then PEGPAY_VAULT_KEY_PREV (rotation).
+ * Throws on invalid format, wrong key, wrong merchant/mode AAD, or tampering.
  */
-export function decryptPiApiKey(encoded: string, secretOverride?: string): string {
+export function decryptPiApiKey(encoded: string, merchantId: string, mode?: PiKeyMode, secretOverride?: string): string {
   if (!encoded || typeof encoded !== 'string') {
     throw new Error('Encrypted Pi API key is missing');
   }
+  const aad = vaultAad(merchantId, mode);
   const parts = encoded.split(':');
   if (parts.length !== 3 || parts[0] !== VAULT_PREFIX) {
     throw new Error('Invalid encrypted Pi API key format');
@@ -61,10 +113,14 @@ export function decryptPiApiKey(encoded: string, secretOverride?: string): strin
   }
   const ciphertext = combined.subarray(0, combined.length - AUTH_TAG_BYTES);
   const authTag = combined.subarray(combined.length - AUTH_TAG_BYTES);
-  const key = deriveVaultKeyBytes(secretOverride);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(authTag);
-  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  const keys = vaultKeyMaterial(secretOverride);
+  let plaintext: string;
+  try {
+    plaintext = decryptWithKey(keys.current, iv, ciphertext, authTag, aad);
+  } catch (err) {
+    if (!keys.previous) throw err;
+    plaintext = decryptWithKey(keys.previous, iv, ciphertext, authTag, aad);
+  }
   if (!plaintext) throw new Error('Decrypted Pi API key is empty');
   return plaintext;
 }
@@ -257,7 +313,7 @@ export function saveMerchantPiAppConfig(
 
   if (input.piApiKey !== undefined && input.piApiKey.trim() !== '') {
     const mode: PiKeyMode = input.mode ?? 'test';
-    const enc = encryptPiApiKey(input.piApiKey);
+    const enc = encryptPiApiKey(input.piApiKey, merchantId, mode);
     const last4 = extractLast4(input.piApiKey);
     if (mode === 'live') {
       sets.push('pi_api_key_live_enc=?', 'pi_api_key_live_last4=?', 'pi_api_key_updated_at=?');
@@ -298,10 +354,11 @@ export interface ResolvedPiApiKey {
 
 /**
  * Resolve the Pi API key for a merchant in the requested mode ('test' | 'live').
- * Priority:
- *   1. Merchant's own AES-256-GCM encrypted key for that exact mode (decrypted in memory only).
- *   2. Platform fallback env.PI_API_KEY (for PegPay's own workspace).
- *   3. null (caller fails closed with PiApiUnconfiguredError).
+ * - Merchant's own AES-256-GCM encrypted key for that exact mode (decrypted in memory only).
+ * - mode === 'test': platform env PI_API_KEY fallback (Sandbox only).
+ * - mode === 'live': FAIL CLOSED (source 'none') unless this merchant IS the explicitly
+ *   configured PEGPAY_PLATFORM_MERCHANT_ID (PegPay's own workspace). Never routes third-party
+ *   Mainnet Pi through PegPay's own app wallet.
  */
 export function resolveMerchantPiApiKey(
   db: Db,
@@ -314,14 +371,31 @@ export function resolveMerchantPiApiKey(
 
   const enc = mode === 'test' ? row?.pi_api_key_test_enc : row?.pi_api_key_live_enc;
   if (enc) {
-    const plaintext = decryptPiApiKey(enc);
+    const plaintext = decryptPiApiKey(enc, merchantId, mode);
     return { apiKey: plaintext, source: 'merchant_vault', mode };
   }
 
   const platformKey = getConfig().PI_API_KEY?.trim();
-  if (platformKey) {
-    return { apiKey: platformKey, source: 'platform_env', mode };
+  if (mode === 'test') {
+    if (platformKey) return { apiKey: platformKey, source: 'platform_env', mode };
+    return { apiKey: null, source: 'none', mode };
   }
 
+  const platformMerchantId = (process.env['PEGPAY_PLATFORM_MERCHANT_ID'] ?? '').trim();
+  if (platformMerchantId && platformMerchantId === merchantId && platformKey) {
+    return { apiKey: platformKey, source: 'platform_env', mode };
+  }
   return { apiKey: null, source: 'none', mode };
+}
+
+/**
+ * Resolve the key for a merchant charge settlement call. Throws MerchantPiKeyRequiredError (HTTP 422)
+ * when live-mode resolution is 'none' — callers MUST invoke this BEFORE any Pi Network API call.
+ */
+export function requireMerchantPiApiKeyForCharge(db: Db, merchantId: string, mode: PiKeyMode): string | undefined {
+  const resolved = resolveMerchantPiApiKey(db, merchantId, mode);
+  if (mode === 'live' && (resolved.source === 'none' || !resolved.apiKey)) {
+    throw new MerchantPiKeyRequiredError();
+  }
+  return resolved.apiKey ?? undefined;
 }

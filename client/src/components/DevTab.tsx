@@ -297,7 +297,7 @@ export const DevTab: React.FC<{
     }> = [
       {
         key: 'embed',
-        label: 'Add a Pay with Pi button in 30 seconds',
+        label: 'Embed Pay with Pi button',
         status: links.length > 0 ? 'Live preview · /sdk/v1/pegpay.js one-tap copy' : 'Preview & copy 1-line pegpay.js embed',
         icon: <CodeIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
       },

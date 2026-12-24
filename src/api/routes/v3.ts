@@ -17,6 +17,7 @@ import {
   clearMerchantPiApiKey,
   getMerchantPiAppStatus,
   resolveMerchantPiApiKey,
+  VaultKeyUnconfiguredError,
   saveMerchantPiAppConfig,
   type PiKeyMode,
 } from '../../merchants/pi-vault';
@@ -1241,6 +1242,7 @@ v3Router.put(
       });
       res.json({ piApp });
     } catch (err) {
+      if (err instanceof VaultKeyUnconfiguredError) throw err;
       res.status(400).json({
         error: {
           code: 'INVALID_PI_APP_CONFIG',
@@ -1280,6 +1282,15 @@ v3Router.post(
     const mode: PiKeyMode = body.mode === 'live' ? 'live' : 'test';
     const status = getMerchantPiAppStatus(getDb(), merchantId);
     const resolved = resolveMerchantPiApiKey(getDb(), merchantId, mode);
+    if (mode === 'live' && (resolved.source === 'none' || !resolved.apiKey)) {
+      res.status(422).json({
+        error: {
+          code: 'MERCHANT_PI_KEY_REQUIRED',
+          message: 'Merchant must connect a live Pi Developer Portal API key in Developers before accepting live Pi payments.',
+        },
+      });
+      return;
+    }
     if (!resolved.apiKey) {
       res.status(200).json({
         verified: false,

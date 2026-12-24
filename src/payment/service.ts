@@ -4,7 +4,7 @@ import { consumeQuote } from '../pegging/quotes';
 import { QuoteExpiredError } from '../pegging/types';
 import { proportionalRefundPi, sumUsdCentsExact, centsToUsd, usdToCents } from '../pegging/compute';
 import { getPiClient } from './pi-client';
-import { resolveMerchantPiApiKey, type PiKeyMode } from '../merchants/pi-vault';
+import { requireMerchantPiApiKeyForCharge, type PiKeyMode } from '../merchants/pi-vault';
 import {
   Charge,
   ChargeStatus,
@@ -140,10 +140,10 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
     if (q && q.expires_at < nowMs()) throw new QuoteExpiredError(existing.quote_id);
   }
 
-  // Resolve merchant's encrypted Pi API key for this charge's mode (fallback: env.PI_API_KEY)
+  // Resolve merchant's Pi API key for this charge's mode (live fails closed without a vaulted key)
   const chargeMode: PiKeyMode = ((existing as unknown as { mode?: string }).mode === 'test') ? 'test' : 'live';
-  const resolvedKey = resolveMerchantPiApiKey(db, input.merchantId, chargeMode);
-  const apiKeyOverride = resolvedKey.apiKey ?? undefined;
+  // Fail closed (HTTP 422 MERCHANT_PI_KEY_REQUIRED) BEFORE any Pi Network API call.
+  const apiKeyOverride = requireMerchantPiApiKeyForCharge(db, input.merchantId, chargeMode);
 
   // Verify payment with Pi Network API and enforce strict amount check (fail closed)
   const piClient = getPiClient();
@@ -232,10 +232,10 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
     );
   }
 
-  // Resolve merchant's encrypted Pi API key for this charge's mode (fallback: env.PI_API_KEY)
+  // Resolve merchant's Pi API key for this charge's mode (live fails closed without a vaulted key)
   const chargeMode: PiKeyMode = ((preRow as unknown as { mode?: string }).mode === 'test') ? 'test' : 'live';
-  const resolvedKey = resolveMerchantPiApiKey(db, input.merchantId, chargeMode);
-  const apiKeyOverride = resolvedKey.apiKey ?? undefined;
+  // Fail closed (HTTP 422 MERCHANT_PI_KEY_REQUIRED) BEFORE any Pi Network API call.
+  const apiKeyOverride = requireMerchantPiApiKeyForCharge(db, input.merchantId, chargeMode);
 
   // Verify with Pi Network API (fail closed) and cross-check verified on-chain amount
   const piClient = getPiClient();

@@ -372,7 +372,7 @@ const PAGE_CSS = [
     ".wrap{width:100%;max-width:430px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));min-height:100vh;display:flex;flex-direction:column}",
     "header.top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px}",
     "a.brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:17px;color:#0F172A;text-decoration:none;min-height:44px}",
-    ".mark{width:30px;height:30px;border-radius:50%;background:#0F6B70;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
+    ".mark{width:30px;height:30px;border-radius:8px;object-fit:cover;background:#084C4E;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
     "a.back{display:inline-flex;align-items:center;min-height:44px;font-size:16px;font-weight:600;color:#0F172A;text-decoration:none}",
     "main{flex:1;padding:16px 0 24px}",
     "h1{font-size:26px;line-height:1.2;letter-spacing:-0.01em;margin:0 0 8px}",
@@ -408,7 +408,7 @@ const PAGE_CSS = [
 function renderPublicShell(title, bodyHtml, headerBack) {
     const header = headerBack
         ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
-        : '<a class="brand" href="/"><span class="mark" aria-hidden="true">π</span>PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
+        : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
     const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
     return [
         '<!doctype html>',
@@ -890,13 +890,44 @@ function extractCustomerHandle(metadataJson) {
 
 
 // ── Per-Merchant Encrypted Pi API Key Vault (Web Crypto AES-256-GCM) ─────────
-async function workerDeriveVaultKey(env) {
-  const explicit = String(env.PEGPAY_VAULT_KEY || "").trim();
-  const seed = explicit
-    ? "pegpay-vault-key-v1:" + explicit
-    : "pegpay-vault-fallback-v1:" + (String(env.SESSION_SECRET || "").trim() || String(env.PI_API_KEY || "").trim() || "pegpay-dev-local-vault-key");
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed));
+function workerVaultError(code, message, status) {
+  const e = new Error(message);
+  e.vaultCode = code;
+  e.vaultStatus = status;
+  return e;
+}
+
+function workerVaultErrorResponse(e) {
+  if (e && e.vaultCode === "VAULT_KEY_UNCONFIGURED") return errJson("VAULT_KEY_UNCONFIGURED", e.message, 503);
+  if (e && e.vaultCode === "MERCHANT_PI_KEY_REQUIRED") return errJson("MERCHANT_PI_KEY_REQUIRED", e.message, 422);
+  return null;
+}
+
+async function workerImportVaultKey(secret) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("pegpay-vault-key-v1:" + secret));
   return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+// Fail closed: PEGPAY_VAULT_KEY is required. A dev fallback exists ONLY when PEGPAY_ALLOW_DEV_VAULT === "true".
+async function workerVaultKeyMaterial(env) {
+  const explicit = String(env.PEGPAY_VAULT_KEY || "").trim();
+  const prev = String(env.PEGPAY_VAULT_KEY_PREV || "").trim();
+  if (explicit) {
+    return { current: await workerImportVaultKey(explicit), previous: prev ? await workerImportVaultKey(prev) : null };
+  }
+  if (String(env.PEGPAY_ALLOW_DEV_VAULT || "") === "true") {
+    return { current: await workerImportVaultKey("pegpay-dev-vault-allowed"), previous: prev ? await workerImportVaultKey(prev) : null };
+  }
+  throw workerVaultError("VAULT_KEY_UNCONFIGURED", "VAULT_KEY_UNCONFIGURED: PEGPAY_VAULT_KEY is not configured; the merchant Pi API key vault fails closed.", 503);
+}
+
+async function workerDeriveVaultKey(env) {
+  return (await workerVaultKeyMaterial(env)).current;
+}
+
+function workerVaultAad(merchantId, mode) {
+  if (!merchantId || !String(merchantId).trim()) throw new Error("merchantId is required to encrypt or decrypt a merchant Pi API key");
+  return new TextEncoder().encode(mode ? "pegpay:pi-key:" + merchantId + ":" + mode : "pegpay:pi-key:" + merchantId);
 }
 
 function workerBytesToB64(bytes) {
@@ -912,23 +943,31 @@ function workerB64ToBytes(b64) {
   return out;
 }
 
-async function workerEncryptPiApiKey(env, plaintext) {
+async function workerEncryptPiApiKey(env, plaintext, merchantId, mode) {
   const clean = String(plaintext || "").trim();
   if (!clean) throw new Error("Pi API key cannot be empty");
+  const additionalData = workerVaultAad(merchantId, mode);
   const key = await workerDeriveVaultKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(clean));
+  const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, key, new TextEncoder().encode(clean));
   return "v1:" + workerBytesToB64(iv) + ":" + workerBytesToB64(new Uint8Array(ctBuf));
 }
 
-async function workerDecryptPiApiKey(env, encoded) {
+async function workerDecryptPiApiKey(env, encoded, merchantId, mode) {
   const parts = String(encoded || "").split(":");
   if (parts.length !== 3 || parts[0] !== "v1") throw new Error("Invalid encrypted Pi API key format");
   const iv = workerB64ToBytes(parts[1]);
   const ct = workerB64ToBytes(parts[2]);
   if (iv.length !== 12 || ct.length <= 16) throw new Error("Invalid encrypted Pi API key payload");
-  const key = await workerDeriveVaultKey(env);
-  const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+  const additionalData = workerVaultAad(merchantId, mode);
+  const keys = await workerVaultKeyMaterial(env);
+  let ptBuf;
+  try {
+    ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData }, keys.current, ct);
+  } catch (err) {
+    if (!keys.previous) throw err;
+    ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData }, keys.previous, ct);
+  }
   return new TextDecoder().decode(ptBuf);
 }
 
@@ -1018,11 +1057,39 @@ async function workerResolveMerchantPiApiKey(env, merchantId, mode = "live") {
   const row = await env.DB.prepare("SELECT pi_api_key_test_enc, pi_api_key_live_enc FROM merchants WHERE id = ?").bind(merchantId).first();
   const enc = mode === "test" ? row?.pi_api_key_test_enc : row?.pi_api_key_live_enc;
   if (enc) {
-    return { apiKey: await workerDecryptPiApiKey(env, enc), source: "merchant_vault", mode };
+    return { apiKey: await workerDecryptPiApiKey(env, enc, merchantId, mode), source: "merchant_vault", mode };
   }
   const fallback = String(env.PI_API_KEY || "").trim();
-  if (fallback) return { apiKey: fallback, source: "platform_env", mode };
+  if (mode === "test") {
+    if (fallback) return { apiKey: fallback, source: "platform_env", mode };
+    return { apiKey: null, source: "none", mode };
+  }
+  // Live mode fails closed unless this merchant IS the explicitly configured platform workspace.
+  const platformMerchantId = String(env.PEGPAY_PLATFORM_MERCHANT_ID || "").trim();
+  if (platformMerchantId && platformMerchantId === merchantId && fallback) {
+    return { apiKey: fallback, source: "platform_env", mode };
+  }
   return { apiKey: null, source: "none", mode };
+}
+
+const WORKER_MERCHANT_PI_KEY_REQUIRED_MESSAGE = "Merchant must connect a live Pi Developer Portal API key in Developers before accepting live Pi payments.";
+
+// Resolve the merchant key for a charge settlement call. Returns { error } (422) for live mode with source 'none'.
+// Callers MUST check .error BEFORE any Pi Network API call.
+async function workerRequireChargePiApiKey(env, merchantId, chargeMode) {
+  const mode = chargeMode === "test" ? "test" : "live";
+  let resolved;
+  try {
+    resolved = await workerResolveMerchantPiApiKey(env, merchantId, mode);
+  } catch (e) {
+    const r = workerVaultErrorResponse(e);
+    if (r) return { error: r };
+    throw e;
+  }
+  if (mode === "live" && (resolved.source === "none" || !resolved.apiKey)) {
+    return { error: errJson("MERCHANT_PI_KEY_REQUIRED", WORKER_MERCHANT_PI_KEY_REQUIRED_MESSAGE, 422) };
+  }
+  return { apiKey: resolved.apiKey || undefined, source: resolved.source };
 }
 
 function workerComputeEffectiveStatus(status, createdAt, quoteExpiresAt) {
@@ -1056,8 +1123,8 @@ const WORKER_SAAS_TIERS = [
   { id: "studio", name: "Studio", priceLabel: "$49/mo", usdValue: 49, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Multi-app workspaces (5+ apps) & team seats", "x402 AI-agent micro-payment middleware", "Higher rate limits & priority webhook SLA"] },
 ];
 
-async function verifyPiNetworkApi(env, apiPath, method = "GET", body = undefined, apiKeyOverride = undefined) {
-  const apiKey = String(apiKeyOverride || env.PI_API_KEY || "").trim();
+async function verifyPiNetworkApi(env, apiPath, method = "GET", body = undefined, apiKeyOverride = undefined, allowPlatformFallback = true) {
+  const apiKey = String(apiKeyOverride || (allowPlatformFallback ? env.PI_API_KEY : "") || "").trim();
   if (!apiKey) {
     return {
       error: errJson(
@@ -1509,14 +1576,16 @@ async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
     }
   }
   const piPaymentId = String(body.piPaymentId);
-  const __resolvedKey = await workerResolveMerchantPiApiKey(env, merchantId, charge.mode === "test" ? "test" : "live");
-  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined);
+  const __resolvedKey = await workerRequireChargePiApiKey(env, merchantId, charge.mode);
+  if (__resolvedKey.error) return { error: __resolvedKey.error };
+  const __chargeIsTest = charge.mode === "test";
+  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined, __chargeIsTest);
   if (getCheck.error) return { error: getCheck.error };
   const verifiedAmount = Number(getCheck.payment?.amount);
   if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
     return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + verifiedAmount + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422) };
   }
-  const approveCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST", undefined, __resolvedKey.apiKey || undefined);
+  const approveCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST", undefined, __resolvedKey.apiKey || undefined, __chargeIsTest);
   if (approveCheck.error) return { error: approveCheck.error };
   const now = Date.now();
   await env.DB.prepare("UPDATE charges SET status = 'approved', pi_payment_id = ?, approved_at = ? WHERE id = ? AND status = 'pending'").bind(piPaymentId, now, charge.id).run();
@@ -1559,8 +1628,10 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
   if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
     return { error: errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422) };
   }
-  const __resolvedKey = await workerResolveMerchantPiApiKey(env, merchantId, charge.mode === "test" ? "test" : "live");
-  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined);
+  const __resolvedKey = await workerRequireChargePiApiKey(env, merchantId, charge.mode);
+  if (__resolvedKey.error) return { error: __resolvedKey.error };
+  const __chargeIsTest = charge.mode === "test";
+  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined, __chargeIsTest);
   if (getCheck.error) return { error: getCheck.error };
   const verifiedAmount = Number(getCheck.payment?.amount);
   if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
@@ -1570,7 +1641,7 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
   if (remoteTxid && remoteTxid !== txid) {
     return { error: errJson("PAYMENT_VERIFICATION_FAILED", "txid does not match Pi Network transaction", 422) };
   }
-  const completeCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid }, __resolvedKey.apiKey || undefined);
+  const completeCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid }, __resolvedKey.apiKey || undefined, __chargeIsTest);
   if (completeCheck.error) return { error: completeCheck.error };
   const effectivePaidPi = Math.min(paidPi, verifiedAmount);
   const now = Date.now();
@@ -1722,9 +1793,26 @@ async function handleWorkerIncompletePayment(request, env) {
   let txid = src.txid || src.transaction?.txid || body.txid || null;
   txid = txid ? String(txid).trim() : null;
 
-  if (!piApiConfigured(env)) return piApiUnconfiguredJson({ identifier, resolved: false });
+  // Locate the merchant charge locally first so recovery uses the merchant's own Pi API key.
+  let charge = null;
+  try {
+    charge = await env.DB.prepare("SELECT * FROM charges WHERE pi_payment_id = ? LIMIT 1").bind(identifier).first();
+    const bodyChargeId = src.chargeId || body.chargeId || (src.metadata && src.metadata.chargeId) || null;
+    if (!charge && bodyChargeId) {
+      charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ? LIMIT 1").bind(String(bodyChargeId)).first();
+    }
+  } catch { charge = null; }
 
-  const got = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier), "GET");
+  let __recKey = { apiKey: undefined, isTest: true };
+  if (charge) {
+    const rk = await workerRequireChargePiApiKey(env, charge.merchant_id, charge.mode);
+    if (rk.error) return rk.error;
+    __recKey = { apiKey: rk.apiKey, isTest: charge.mode === "test" };
+  } else if (!piApiConfigured(env)) {
+    return piApiUnconfiguredJson({ identifier, resolved: false });
+  }
+
+  const got = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier), "GET", undefined, __recKey.apiKey, __recKey.isTest);
   if (got.error) return got.error;
   const payment = got.payment || {};
   const st = payment.status || {};
@@ -1743,13 +1831,16 @@ async function handleWorkerIncompletePayment(request, env) {
   }
 
   // Match the payment to a PegPay record using server-side data only.
-  let charge = null;
   try {
-    charge = await env.DB.prepare("SELECT * FROM charges WHERE pi_payment_id = ? LIMIT 1").bind(identifier).first();
     if (!charge && meta.chargeId) {
       charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ? LIMIT 1").bind(String(meta.chargeId)).first();
+      if (charge) {
+        const rk = await workerRequireChargePiApiKey(env, charge.merchant_id, charge.mode);
+        if (rk.error) return rk.error;
+        __recKey = { apiKey: rk.apiKey, isTest: charge.mode === "test" };
+      }
     }
-  } catch { charge = null; }
+  } catch { /* keep charge as resolved above */ }
   let upgrade = null;
   if (!charge && meta.type === "pipeg_pro_upgrade") {
     try {
@@ -1761,7 +1852,9 @@ async function handleWorkerIncompletePayment(request, env) {
   if (!txid) {
     // Buyer never submitted the blockchain transaction: approve only if it matches a known record.
     if ((charge || upgrade) && !st.developer_approved) {
-      const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST");
+      const ap = charge
+        ? await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST", undefined, __recKey.apiKey, __recKey.isTest)
+        : await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST");
       if (ap.error) return ap.error;
     }
     return json({ ok: true, identifier, resolved: false, status: "awaiting_transaction", message: "No blockchain transaction yet for this Pi payment; it cannot be completed until the buyer submits it." });
@@ -1770,7 +1863,7 @@ async function handleWorkerIncompletePayment(request, env) {
   if (charge) {
     if (charge.status === "completed") {
       // Recorded locally but Pi still lists it as incomplete: finish it on Pi.
-      const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid });
+      const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid }, __recKey.apiKey, __recKey.isTest);
       if (c.error) return c.error;
       return json({ ok: true, identifier, resolved: true, status: "completed", chargeId: charge.id });
     }
@@ -1782,10 +1875,10 @@ async function handleWorkerIncompletePayment(request, env) {
       return json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount is less than quoted amount", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422);
     }
     if (!st.developer_approved) {
-      const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST");
+      const ap = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST", undefined, __recKey.apiKey, __recKey.isTest);
       if (ap.error) return ap.error;
     }
-    const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid });
+    const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid }, __recKey.apiKey, __recKey.isTest);
     if (c.error) return c.error;
     const now = Date.now();
     await env.DB.prepare("UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, approved_at = COALESCE(approved_at, ?), completed_at = ? WHERE id = ? AND status IN ('pending','approved')")
@@ -2718,9 +2811,13 @@ export default {
         }
       }
 
+      // Resolve merchant Pi API key (live fails closed with 422 BEFORE any Pi Network API call)
+      const __routeKey = await workerRequireChargePiApiKey(env, auth.merchant.id, charge.mode);
+      if (__routeKey.error) return __routeKey.error;
+
       // Verify payment with real Pi Network Platform API (fail closed)
       const piPaymentId = String(body.piPaymentId);
-      const getCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}`, "GET");
+      const getCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}`, "GET", undefined, __routeKey.apiKey, charge.mode === "test");
       if (getCheck.error) return getCheck.error;
 
       const verifiedAmount = Number(getCheck.payment?.amount);
@@ -2738,7 +2835,7 @@ export default {
         );
       }
 
-      const approveCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}/approve`, "POST");
+      const approveCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}/approve`, "POST", undefined, __routeKey.apiKey, charge.mode === "test");
       if (approveCheck.error) return approveCheck.error;
 
       const now = Date.now();
@@ -2789,8 +2886,12 @@ export default {
         return errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422);
       }
 
+      // Resolve merchant Pi API key (live fails closed with 422 BEFORE any Pi Network API call)
+      const __routeKey = await workerRequireChargePiApiKey(env, auth.merchant.id, charge.mode);
+      if (__routeKey.error) return __routeKey.error;
+
       // Verify payment & txid with real Pi Network Platform API (fail closed)
-      const getCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}`, "GET");
+      const getCheck = await verifyPiNetworkApi(env, `/v2/payments/${encodeURIComponent(piPaymentId)}`, "GET", undefined, __routeKey.apiKey, charge.mode === "test");
       if (getCheck.error) return getCheck.error;
 
       const verifiedAmount = Number(getCheck.payment?.amount);
@@ -2817,7 +2918,9 @@ export default {
         env,
         `/v2/payments/${encodeURIComponent(piPaymentId)}/complete`,
         "POST",
-        { txid }
+        { txid },
+        __routeKey.apiKey,
+        charge.mode === "test"
       );
       if (completeCheck.error) return completeCheck.error;
 
@@ -3166,7 +3269,7 @@ export default {
         }
         if (typeof body.piApiKey === "string" && body.piApiKey.trim()) {
           const mode = body.mode === "live" ? "live" : "test";
-          const enc = await workerEncryptPiApiKey(env, body.piApiKey);
+          const enc = await workerEncryptPiApiKey(env, body.piApiKey, s.session.merchant_id, mode);
           const clean = body.piApiKey.trim();
           const last4 = clean.length <= 4 ? clean : clean.slice(-4);
           if (mode === "live") {
@@ -3184,6 +3287,8 @@ export default {
         const piApp = await workerGetMerchantPiAppStatus(env, s.session.merchant_id);
         return json({ piApp });
       } catch (e) {
+        const vr = workerVaultErrorResponse(e);
+        if (vr) return vr;
         return errJson("INVALID_PI_APP_CONFIG", e instanceof Error ? e.message : "Invalid Pi App configuration", 400);
       }
     }
@@ -3208,7 +3313,17 @@ export default {
       const body = (await parseBody(request)) || {};
       const mode = body.mode === "live" ? "live" : "test";
       const piApp = await workerGetMerchantPiAppStatus(env, s.session.merchant_id);
-      const resolved = await workerResolveMerchantPiApiKey(env, s.session.merchant_id, mode);
+      let resolved;
+      try {
+        resolved = await workerResolveMerchantPiApiKey(env, s.session.merchant_id, mode);
+      } catch (e) {
+        const vr = workerVaultErrorResponse(e);
+        if (vr) return vr;
+        throw e;
+      }
+      if (mode === "live" && (resolved.source === "none" || !resolved.apiKey)) {
+        return errJson("MERCHANT_PI_KEY_REQUIRED", WORKER_MERCHANT_PI_KEY_REQUIRED_MESSAGE, 422);
+      }
       if (!resolved.apiKey) {
         return json({ verified: false, mode, source: "none", message: `No ${mode} Pi API key is configured.`, piApp });
       }

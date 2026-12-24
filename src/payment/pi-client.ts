@@ -79,6 +79,7 @@ export class PiNetworkClient implements PiPaymentClient {
 export class MockPiClient implements PiPaymentClient {
   private payments = new Map<string, PiPaymentRecord>();
   public lastApiKeyUsed: string | undefined = undefined;
+  public callCount = 0;
 
   seedPayment(record: PiPaymentRecord): void {
     this.payments.set(record.identifier, record);
@@ -86,6 +87,7 @@ export class MockPiClient implements PiPaymentClient {
 
   async approvePayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
     this.lastApiKeyUsed = apiKeyOverride;
+    this.callCount += 1;
     const p = this.payments.get(paymentId);
     if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     const updated = {
@@ -98,6 +100,7 @@ export class MockPiClient implements PiPaymentClient {
 
   async completePayment(paymentId: string, txid: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
     this.lastApiKeyUsed = apiKeyOverride;
+    this.callCount += 1;
     const p = this.payments.get(paymentId);
     if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     const updated = {
@@ -111,6 +114,7 @@ export class MockPiClient implements PiPaymentClient {
 
   async getPayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
     this.lastApiKeyUsed = apiKeyOverride;
+    this.callCount += 1;
     const p = this.payments.get(paymentId);
     if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     return p;

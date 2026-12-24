@@ -19,6 +19,7 @@ import {
   InvalidApiKeyError,
 } from '../merchants/types';
 import { logger } from '../logger';
+import { MerchantPiKeyRequiredError, VaultKeyUnconfiguredError } from '../merchants/pi-vault';
 
 export class ApiError extends Error {
   constructor(
@@ -74,6 +75,14 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
         paidPi: err.paidPi,
       },
     });
+    return;
+  }
+  if (err instanceof MerchantPiKeyRequiredError) {
+    res.status(422).json(errorEnvelope('MERCHANT_PI_KEY_REQUIRED', err.message));
+    return;
+  }
+  if (err instanceof VaultKeyUnconfiguredError) {
+    res.status(503).json(errorEnvelope('VAULT_KEY_UNCONFIGURED', err.message));
     return;
   }
   if (err instanceof PiApiUnconfiguredError) {
