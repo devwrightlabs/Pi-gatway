@@ -2193,10 +2193,10 @@ export default {
       const rawUsd = (url.searchParams.get("usd") || "").trim();
       const usdAmount = Number(rawUsd);
       if (!rawUsd || !isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
-        return err("INVALID_AMOUNT", "Enter a valid USD amount greater than 0.", 400);
+        return errJson("INVALID_AMOUNT", "Enter a valid USD amount greater than 0.", 400);
       }
       const p = await getPiUsdPrice(env);
-      if (!p) return err("PRICE_FEED_UNAVAILABLE", "Live Pi price feed is temporarily unavailable.", 503);
+      if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feed is temporarily unavailable.", 503);
       const base = quoteUsdInPi(usdAmount, p.piUsdRate, 0);
       const protectedDenom = quoteUsdInPi(usdAmount, p.piUsdRate, 0.02);
       const protectionStroops = protectedDenom.stroops > base.stroops ? protectedDenom.stroops - base.stroops : 0n;
@@ -3929,7 +3929,10 @@ export default {
     if (method === "GET" || method === "HEAD") {
       const exact = ASSETS[path];
       if (exact) {
-        return new Response(method === "HEAD" ? null : exact.body, {
+        // Binary assets (.png/.ico/.woff2) are stored base64-encoded in assets.js; decode to raw bytes.
+        const isBinaryAsset = /^(image\/(png|x-icon|vnd\.microsoft\.icon)|font\/woff2?|application\/octet-stream)/.test(exact.contentType);
+        const exactBody = isBinaryAsset ? workerB64ToBytes(exact.body) : exact.body;
+        return new Response(method === "HEAD" ? null : exactBody, {
           status: 200,
           headers: {
             "Content-Type": exact.contentType,
