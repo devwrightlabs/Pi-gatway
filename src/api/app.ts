@@ -16,13 +16,14 @@ import { featuresRouter } from './routes/features';
 import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
 import { offlineReceiptsRouter } from './routes/offline-receipts';
+import { supportRouter } from '../support/routes';
 import { PEGPAY_SW_JS } from '../offline/service-worker';
 
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self' https://sdk.minepi.com",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  "img-src 'self' data: https:",
   "connect-src 'self' https://socialchain.app",
   "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com",
 ].join('; ');
@@ -30,6 +31,9 @@ export const CONTENT_SECURITY_POLICY = [
 export function createApp() {
   const app = express();
 
+  // Support Hub accepts size-validated screenshots (<= 250KB base64); all other routes keep strict 64KB limit
+  app.use('/v1/support', express.json({ limit: '512kb' }));
+  app.use('/api/v1/support', express.json({ limit: '512kb' }));
   // Body parsing: strict 64KB limit to reject oversized / hostile payloads
   app.use(express.json({ limit: '64kb' }));
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
@@ -58,7 +62,7 @@ export function createApp() {
       const origin = req.headers.origin;
       res.setHeader('Access-Control-Allow-Origin', origin && (origin.startsWith('https://') || origin.startsWith('http://localhost')) ? origin : '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Support-Admin-Token');
       res.setHeader('Vary', 'Origin');
       res.status(204).end();
       return;
@@ -91,6 +95,19 @@ export function createApp() {
   app.use(featuresRouter);
   app.use(v3Router);
   app.use(offlineReceiptsRouter);
+  app.use(supportRouter);
+
+  // Serve real WooCommerce PHP plugin file directly for download
+  app.get('/downloads/pegpay-woocommerce.php', (_req, res) => {
+    const pluginPath = path.resolve(__dirname, '../../integrations/woocommerce/pipeg-woocommerce-gateway.php');
+    if (!fs.existsSync(pluginPath)) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'WooCommerce plugin file not found' } });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/x-httpd-php; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="pegpay-woocommerce.php"');
+    res.send(fs.readFileSync(pluginPath, 'utf-8'));
+  });
 
   // Serve the React dashboard (client/dist). Only known SPA routes get index.html;
   // unknown non-API paths return a real HTTP 404 with the styled "Page not found" view.

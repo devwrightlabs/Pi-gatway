@@ -128,17 +128,17 @@ export const DOCS_BODY = [
   '  <h2>1. Get your API keys</h2>',
   '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
   '  <h2>2. Browser SDK — <code>/sdk/v1/pegpay.js</code></h2>',
-  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
+  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js"&gt;&lt;/script&gt;',
   '&lt;script&gt;',
-  "  PiPeg.init({ publishableKey: 'pk_test_...' });",
-  '  PiPeg.pay({',
+  "  PegPay.init({ publishableKey: 'pk_test_...' });",
+  '  PegPay.pay({',
   '    usdAmount: 10,',
   "    memo: 'Order #1234',",
   "    onSuccess: function (res) { console.log('paid', res); },",
   "    onCancel: function () { console.log('cancelled'); }",
   '  });',
   '&lt;/script&gt;</pre>',
-  "  <p class=\"muted\"><code>PiPeg.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/pipeg-embed.js</code> is an alias of the same SDK.</p>",
+  "  <p class=\"muted\"><code>PegPay.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/sdk/v1/pipeg.js</code> and <code>window.PiPeg</code> remain supported as backward-compatible aliases.</p>",
   '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
@@ -274,6 +274,7 @@ function normalizePath(pathname: string): string {
 
 /** Paths that the React SPA renders (served index.html with HTTP 200). */
 export function isSpaRoute(pathname: string): boolean {
+  if (pathname === '/support' || pathname === '/support/') return true;
   const p = normalizePath(pathname);
   if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug') return true;
   return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);

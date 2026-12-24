@@ -13,6 +13,8 @@ import {
   cancelSubscription,
   type Invoice,
   type SubscriptionItem,
+  getMerchantBranding,
+  updateMerchantBranding,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
@@ -22,10 +24,16 @@ import { ProUpgradeCard } from './ProUpgradeCard';
 export const BillingTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
-  tier?: 'free' | 'pro';
+  tier?: 'free' | 'pro' | 'studio';
   onUpgraded?: () => void;
 }> = ({ mode, onToast, tier = 'free', onUpgraded }) => {
-  const [section, setSection] = useState<'subscriptions' | 'invoices'>('subscriptions');
+  const [section, setSection] = useState<'subscriptions' | 'invoices' | 'branding'>('subscriptions');
+  const [brandLogo, setBrandLogo] = useState('');
+  const [brandAccent, setBrandAccent] = useState('#0F6B70');
+  const [brandThankYou, setBrandThankYou] = useState('');
+  const [brandSaving, setBrandSaving] = useState(false);
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [lastReminder, setLastReminder] = useState<{ invoiceId: string; shareUrl: string; shareText: string } | null>(null);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [subs, setSubs] = useState<SubscriptionItem[]>([]);
   const [mainnetFlag, setMainnetFlag] = useState<string>('PI_MAINNET_PIRC2_ENABLED');
@@ -54,7 +62,16 @@ export const BillingTab: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [invRes, subRes] = await Promise.all([listInvoices(mode), listSubscriptions()]);
+      const [invRes, subRes, brandRes] = await Promise.all([
+        listInvoices(mode),
+        listSubscriptions(),
+        getMerchantBranding().catch(() => null),
+      ]);
+      if (brandRes?.branding) {
+        setBrandLogo(brandRes.branding.logoUrl ?? '');
+        setBrandAccent(brandRes.branding.accentColor ?? '#0F6B70');
+        setBrandThankYou(brandRes.branding.thankYou ?? '');
+      }
       setInvoices(invRes.invoices);
       setSubs(subRes.subscriptions);
       if (subRes.mainnetHook?.featureFlag) setMainnetFlag(subRes.mainnetHook.featureFlag);
@@ -167,7 +184,7 @@ export const BillingTab: React.FC<{
       </div>
 
       {/* Section toggle */}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={() => setSection('subscriptions')}
@@ -181,6 +198,17 @@ export const BillingTab: React.FC<{
           className={`min-h-[44px] rounded-xl text-[13px] font-semibold ${section === 'invoices' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
         >
           Invoices ({invoices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('branding')}
+          className={`min-h-[44px] rounded-xl text-[13px] font-semibold transition ${
+            section === 'branding'
+              ? 'bg-[var(--pp-accent-teal)] text-white'
+              : 'bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-secondary)]'
+          }`}
+        >
+          Branding
         </button>
       </div>
 
@@ -479,6 +507,118 @@ export const BillingTab: React.FC<{
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {lastReminder && (
+        <div className="rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[14px] font-semibold text-[#065F46]">Shareable reminder ready</p>
+            <button
+              type="button"
+              onClick={() => setLastReminder(null)}
+              className="min-h-[44px] px-2 text-[12px] font-semibold text-[#047857]"
+            >
+              Dismiss
+            </button>
+          </div>
+          <p className="text-[13px] text-[#065F46] bg-white/80 rounded-xl p-2.5 border border-[#A7F3D0]">
+            {lastReminder.shareText}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(lastReminder.shareText);
+                onToast('Reminder message copied');
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold"
+            >
+              Copy message
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(lastReminder.shareUrl);
+                onToast('Invoice link copied');
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-white border border-[#A7F3D0] text-[#065F46] text-[13px] font-semibold"
+            >
+              Copy invoice link
+            </button>
+          </div>
+        </div>
+      )}
+
+      {section === 'branding' && (
+        <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Branded Checkout &amp; Receipts</h3>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Show your store logo, brand color, and thank-you note on buyer checkout links and receipts.
+            </p>
+          </div>
+          {tier === 'free' && (
+            <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/40 px-3 py-2.5 text-[13px] text-[#92400E]">
+              Upgrade to <strong>PegPay Pro</strong> or <strong>Studio</strong> above to publish custom checkout &amp; receipt branding.
+            </div>
+          )}
+          <div className="space-y-2.5">
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--pp-ink-primary)] mb-1">Store logo URL (https://)</label>
+              <input
+                type="url"
+                value={brandLogo}
+                onChange={(e) => setBrandLogo(e.target.value)}
+                placeholder="https://example.com/logo.png"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--pp-ink-primary)] mb-1">Brand accent color (#RRGGBB)</label>
+              <input
+                type="text"
+                value={brandAccent}
+                onChange={(e) => setBrandAccent(e.target.value)}
+                placeholder="#0F6B70"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--pp-ink-primary)] mb-1">Custom thank-you message</label>
+              <textarea
+                rows={2}
+                value={brandThankYou}
+                onChange={(e) => setBrandThankYou(e.target.value)}
+                placeholder="Thank you for supporting our Pi store!"
+                className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+            </div>
+            {brandError && <p className="text-[13px] text-[#DC2626]">{brandError}</p>}
+            <button
+              type="button"
+              disabled={brandSaving || tier === 'free'}
+              onClick={async () => {
+                setBrandSaving(true);
+                setBrandError(null);
+                try {
+                  await updateMerchantBranding({
+                    logoUrl: brandLogo.trim() || null,
+                    accentColor: brandAccent.trim() || null,
+                    thankYou: brandThankYou.trim() || null,
+                  });
+                  onToast('Checkout & receipt branding saved');
+                } catch (e) {
+                  setBrandError(e instanceof Error ? e.message : 'Could not save branding');
+                } finally {
+                  setBrandSaving(false);
+                }
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-50"
+            >
+              {brandSaving ? 'Saving…' : 'Save branding'}
+            </button>
+          </div>
         </div>
       )}
     </div>

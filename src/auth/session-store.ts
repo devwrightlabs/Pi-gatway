@@ -29,7 +29,7 @@ export function ensureSessionSchema(): void {
 
 // ── CRUD ──────────────────────────────────────────────────────────────────────
 
-export function createSession(piUid: string, piUsername: string, merchantId: string | null, tier: 'free' | 'pro' = 'free'): Session {
+export function createSession(piUid: string, piUsername: string, merchantId: string | null, tier: 'free' | 'pro' | 'studio' = 'free'): Session {
   ensureSessionSchema();
   const db = getDb();
   const id = uuidv4();
@@ -62,7 +62,7 @@ export function getSessionByPiUid(piUid: string): Session | null {
   return row ? rowToSession(row) : null;
 }
 
-export function updateSessionTier(sessionId: string, tier: 'free' | 'pro'): Session | null {
+export function updateSessionTier(sessionId: string, tier: 'free' | 'pro' | 'studio'): Session | null {
   ensureSessionSchema();
   const db = getDb();
   db.prepare(`UPDATE pi_sessions SET tier=? WHERE id=?`).run(tier, sessionId);
@@ -77,10 +77,10 @@ export function linkSessionToMerchant(sessionId: string, merchantId: string): vo
 }
 
 /** Upgrade all live sessions for a Pi UID to pro tier. */
-export function upgradeSessionsForUid(piUid: string): void {
+export function upgradeSessionsForUid(piUid: string, tier: 'pro' | 'studio' = 'pro'): void {
   ensureSessionSchema();
   const db = getDb();
-  db.prepare(`UPDATE pi_sessions SET tier='pro' WHERE pi_uid=? AND expires_at > ?`).run(piUid, nowMs());
+  db.prepare(`UPDATE pi_sessions SET tier=? WHERE pi_uid=? AND expires_at > ?`).run(tier, piUid, nowMs());
 }
 
 export function deleteSession(sessionId: string): void {
@@ -107,7 +107,7 @@ function rowToSession(row: DbSession): Session {
     merchantId: row.merchant_id,
     piUid: row.pi_uid,
     piUsername: row.pi_username,
-    tier: row.tier as 'free' | 'pro',
+    tier: (row.tier === 'studio' ? 'studio' : row.tier === 'pro' ? 'pro' : 'free') as 'free' | 'pro' | 'studio',
     createdAt: row.created_at,
     expiresAt: row.expires_at,
   };

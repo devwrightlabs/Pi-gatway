@@ -5,6 +5,8 @@ import { QuoteExpiredError } from '../pegging/types';
 import { proportionalRefundPi, sumUsdCentsExact, centsToUsd, usdToCents } from '../pegging/compute';
 import { getPiClient } from './pi-client';
 import { requireMerchantPiApiKeyForCharge, type PiKeyMode } from '../merchants/pi-vault';
+import { currentUtcMonthStartMs, getEffectiveTier, TIER_LIMITS } from '../billing/pro-plan';
+import { ApiError } from '../api/errors';
 import {
   Charge,
   ChargeStatus,
@@ -50,6 +52,33 @@ export async function createCharge(input: CreateChargeInput): Promise<Charge> {
     }
     // Same key but different quote — unresolvable conflict
     throw new DuplicateChargeError(existing.id);
+  }
+
+  // Enforce Starter 25 Live checkouts/month cap (Test Mode is always unlimited)
+  const chargeMode = input.mode === 'live' ? 'live' : 'test';
+  if (chargeMode === 'live') {
+    const mRow = db
+      .prepare('SELECT subscription_tier, tier_expires_at FROM merchants WHERE id=?')
+      .get(input.merchantId) as { subscription_tier: string | null; tier_expires_at: number | null } | undefined;
+    const eff = getEffectiveTier(mRow?.subscription_tier ?? 'free', mRow?.tier_expires_at ?? null);
+    const liveLimit = TIER_LIMITS[eff.tier].liveCheckoutsPerMonth;
+    if (liveLimit !== null) {
+      const used = Number(
+        (
+          db
+            .prepare(`SELECT COUNT(*) AS cnt FROM charges WHERE merchant_id=? AND mode='live' AND created_at >= ?`)
+            .get(input.merchantId, currentUtcMonthStartMs()) as { cnt: number } | undefined
+        )?.cnt ?? 0,
+      );
+      if (used >= liveLimit) {
+        throw new ApiError(
+          402,
+          'TIER_LIMIT_REACHED',
+          `Starter plan includes up to ${liveLimit} Live checkouts per month (${used}/${liveLimit} used). Upgrade to Pro for unlimited Live checkouts.`,
+          { limit: liveLimit, used, upgradeUrl: '/pricing' },
+        );
+      }
+    }
   }
 
   // Consume the quote atomically — throws if expired/consumed/not found

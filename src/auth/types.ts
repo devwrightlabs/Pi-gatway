@@ -17,7 +17,7 @@ export interface Session {
   merchantId: string | null;  // null until linked to a merchant account
   piUid: string;
   piUsername: string;
-  tier: 'free' | 'pro';
+  tier: 'free' | 'pro' | 'studio';
   createdAt: number;
   expiresAt: number;
 }

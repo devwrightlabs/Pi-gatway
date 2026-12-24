@@ -813,10 +813,17 @@ export const DevTab: React.FC<{
               Accept USD-pegged Pi payments directly in WordPress WooCommerce checkout.
             </p>
             <ol className="list-decimal list-inside text-[13px] text-[var(--pp-ink-secondary)] space-y-1">
-              <li>Upload the PegPay WooCommerce plugin ZIP in Plugins → Add New.</li>
-              <li>Paste your PegPay publishable and secret keys in WooCommerce → Payments.</li>
+              <li>Download <code>pegpay-woocommerce.php</code> below and upload it into <code>wp-content/plugins/pegpay-woocommerce/</code>.</li>
+              <li>Activate PegPay in WordPress → Plugins, then paste your publishable and secret keys in WooCommerce → Payments.</li>
               <li>Add your webhook endpoint for automatic order confirmation.</li>
             </ol>
+            <a
+              href="/downloads/pegpay-woocommerce.php"
+              download="pegpay-woocommerce.php"
+              className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold mt-1"
+            >
+              Download pegpay-woocommerce.php
+            </a>
           </div>
           <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-2">
             <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">Shopify</h2>

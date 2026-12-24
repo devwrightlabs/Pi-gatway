@@ -41,7 +41,7 @@ export function requireSession(req: Request, res: Response, next: NextFunction):
 
 /** Require Pro tier — must come after requireSession. */
 export function requirePro(req: Request, res: Response, next: NextFunction): void {
-  if (!req.pipegSession || req.pipegSession.tier !== 'pro') {
+  if (!req.pipegSession || (req.pipegSession.tier !== 'pro' && req.pipegSession.tier !== 'studio')) {
     res.status(403).json({
       error: {
         code: 'PRO_REQUIRED',

@@ -425,8 +425,11 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
               </button>
             </div>
             <div className="text-center pt-1">
-              <a href="/refund" className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[var(--pp-ink-secondary)] hover:text-[var(--pp-accent-teal)]">
-                Need help with this payment? · Refund policy
+              <a
+                href={`/support?category=payment_issue${confirmedReceipt.paymentId ? `&chargeId=${encodeURIComponent(confirmedReceipt.paymentId)}` : ''}`}
+                className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[var(--pp-accent-teal)]"
+              >
+                Need help with this payment?
               </a>
             </div>
           </div>
@@ -441,8 +444,15 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
         {/* Merchant-only header (NO back-link to merchant landing) */}
         <header className="flex items-center justify-between min-h-[56px] py-2 mb-2">
-          <span className="text-[16px] font-semibold text-[var(--pp-ink-primary)] truncate">
-            {data ? `Pay ${data.checkout.displayName}` : 'PegPay Checkout'}
+          <span className="inline-flex items-center gap-2 text-[16px] font-semibold text-[var(--pp-ink-primary)] truncate">
+            {(data as { branding?: { logoUrl?: string | null } } | null)?.branding?.logoUrl && (
+              <img
+                src={(data as { branding?: { logoUrl?: string | null } }).branding!.logoUrl!}
+                alt={data?.checkout.displayName ?? 'Store logo'}
+                className="w-7 h-7 rounded-lg object-cover shrink-0 border border-[#E2E8F0]"
+              />
+            )}
+            <span className="truncate">{data ? `Pay ${data.checkout.displayName}` : 'PegPay Checkout'}</span>
           </span>
           {data?.checkout.mode === 'test' && (
             <span className="px-2.5 py-1 rounded-full text-[12px] font-semibold bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)] shrink-0">
@@ -491,6 +501,14 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                     >
                       Refresh quote
                     </button>
+                    <div className="text-center">
+                      <a
+                        href={`/support?category=payment_issue&error=QUOTE_EXPIRED`}
+                        className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#92400E] underline"
+                      >
+                        Need help?
+                      </a>
+                    </div>
                   </div>
                 )}
 
@@ -962,6 +980,11 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                   <ShareIcon className="w-4 h-4" />
                   Share receipt
                 </button>
+                {(data.receipt as { branding?: { thankYou?: string | null } }).branding?.thankYou && (
+                  <div className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-4 py-3 text-[13px] text-[#0F172A]">
+                    {(data.receipt as { branding?: { thankYou?: string | null } }).branding!.thankYou}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
@@ -996,8 +1019,11 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                   </a>
                 </div>
                 <div className="text-center pt-1">
-                  <a href="/refund" className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
-                    Need help with this payment? · Refund policy
+                  <a
+                    href={`/support?category=payment_issue&chargeId=${encodeURIComponent(data.receipt.id)}`}
+                    className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#0F6B70]"
+                  >
+                    Need help with this payment?
                   </a>
                 </div>
               </div>

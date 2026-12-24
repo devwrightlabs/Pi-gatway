@@ -23,6 +23,7 @@ import {
 } from '../../merchants/pi-vault';
 import { dispatchMerchantAlert, formatDiscordPaymentAlert, formatTelegramPaymentAlert } from '../../alerts/service';
 import { validateWebhookUrl } from '../../webhooks/ssrf';
+import { alertChannelVaultAad, decryptVaultSecret, encryptVaultSecret, isEncryptedVaultValue, maskTelegramTarget } from '../../merchants/pi-vault';
 import { enqueueWebhook } from '../../webhooks/delivery';
 import {
   getRenewalAdapter,
@@ -910,6 +911,23 @@ const alertChannelSchema = z.object({
   target: z.string().trim().min(1).max(500),
 });
 
+function formatAlertChannelForResponse(
+  merchantId: string,
+  row: { id: string; type: string; label: string; target: string; enabled: number; created_at: number; updated_at: number },
+) {
+  if (row.type !== 'telegram') return row;
+  let masked = '••••';
+  try {
+    const raw = isEncryptedVaultValue(row.target)
+      ? decryptVaultSecret(row.target, alertChannelVaultAad(merchantId, 'telegram'))
+      : row.target;
+    masked = maskTelegramTarget(raw);
+  } catch {
+    masked = '•••• (encrypted)';
+  }
+  return { ...row, target: masked, targetMasked: true };
+}
+
 v3Router.get(
   '/v1/dashboard/alerts/channels',
   requireSession,
@@ -917,9 +935,10 @@ v3Router.get(
     const merchantId = getMerchantIdOrFail(req, res);
     if (!merchantId) return;
     const db = getDb();
-    const channels = db
+    const rows = db
       .prepare(`SELECT id, type, label, target, enabled, created_at, updated_at FROM alert_channels WHERE merchant_id=? ORDER BY created_at DESC`)
-      .all(merchantId);
+      .all(merchantId) as Array<{ id: string; type: string; label: string; target: string; enabled: number; created_at: number; updated_at: number }>;
+    const channels = rows.map((r) => formatAlertChannelForResponse(merchantId, r));
     res.json({ channels });
   }),
 );
@@ -947,16 +966,40 @@ v3Router.post(
       }
     }
 
+    let storedTarget = body.target;
+    let responseTarget = body.target;
+    if (body.type === 'telegram') {
+      try {
+        storedTarget = encryptVaultSecret(body.target, alertChannelVaultAad(merchantId, 'telegram'));
+      } catch (err) {
+        if (err instanceof VaultKeyUnconfiguredError) {
+          res.status(503).json({ error: { code: err.code, message: err.message } });
+          return;
+        }
+        throw err;
+      }
+      responseTarget = maskTelegramTarget(body.target);
+    }
+
     const db = getDb();
     const id = uuidv4();
     const now = nowMs();
     db.prepare(
       `INSERT INTO alert_channels (id, merchant_id, type, label, target, enabled, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-    ).run(id, merchantId, body.type, body.label, body.target, now, now);
+    ).run(id, merchantId, body.type, body.label, storedTarget, now, now);
 
     res.status(201).json({
-      channel: { id, type: body.type, label: body.label, target: body.target, enabled: 1, created_at: now, updated_at: now },
+      channel: {
+        id,
+        type: body.type,
+        label: body.label,
+        target: responseTarget,
+        ...(body.type === 'telegram' ? { targetMasked: true } : {}),
+        enabled: 1,
+        created_at: now,
+        updated_at: now,
+      },
     });
   }),
 );

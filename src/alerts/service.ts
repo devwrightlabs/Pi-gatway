@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, nowMs } from '../db';
 import { validateWebhookUrl } from '../webhooks/ssrf';
+import { alertChannelVaultAad, decryptVaultSecret, isEncryptedVaultValue } from '../merchants/pi-vault';
 
 export type AlertEventType =
   | 'charge.completed'
@@ -154,20 +155,30 @@ export async function dispatchMerchantAlert(
       url = ch.target;
       payload = discordPreview;
     } else if (ch.type === 'telegram') {
+      // Decrypt bot token in-memory only at send time (never store plaintext token in DB or logs)
+      let resolvedTarget = ch.target;
+      if (isEncryptedVaultValue(ch.target)) {
+        try {
+          resolvedTarget = decryptVaultSecret(ch.target, alertChannelVaultAad(merchantId, 'telegram'));
+        } catch {
+          channelResults.push({ channelId: ch.id, type: 'telegram', status: 'decrypt_failed' });
+          continue;
+        }
+      }
       // target format: "<botToken>:<chatId>" or full https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>
-      if (ch.target.startsWith('https://api.telegram.org/')) {
-        url = ch.target;
-        const parsed = new URL(ch.target);
+      if (resolvedTarget.startsWith('https://api.telegram.org/')) {
+        url = resolvedTarget;
+        const parsed = new URL(resolvedTarget);
         const chatId = parsed.searchParams.get('chat_id') ?? '';
         payload = formatTelegramPaymentAlert(event, chatId);
       } else {
-        const lastColon = ch.target.lastIndexOf(':');
+        const lastColon = resolvedTarget.lastIndexOf(':');
         if (lastColon === -1) {
           channelResults.push({ channelId: ch.id, type: 'telegram', status: 'invalid_target' });
           continue;
         }
-        const botToken = ch.target.slice(0, lastColon);
-        const chatId = ch.target.slice(lastColon + 1);
+        const botToken = resolvedTarget.slice(0, lastColon);
+        const chatId = resolvedTarget.slice(lastColon + 1);
         url = `https://api.telegram.org/bot${botToken}/sendMessage`;
         payload = formatTelegramPaymentAlert(event, chatId);
       }

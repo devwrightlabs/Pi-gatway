@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { confirmProUpgrade, startProUpgrade, PRO_PLAN_SUBTITLE } from '../api';
+import { confirmPlanUpgrade, initiatePlanUpgrade, PRO_PLAN_SUBTITLE } from '../api';
 import { useProPlanLabel } from './SitePages';
 import { initPiSdk } from '../utils/piPayments';
 
@@ -11,21 +11,24 @@ type PiPaymentCallbacks = {
 };
 
 export const ProUpgradeCard: React.FC<{
-  tier: 'free' | 'pro';
+  tier: 'free' | 'pro' | 'studio';
+  daysRemaining?: number | null;
   onToast: (msg: string) => void;
   onUpgraded: () => void;
-}> = ({ tier, onToast, onUpgraded }) => {
+}> = ({ tier, daysRemaining = null, onToast, onUpgraded }) => {
   const proLabel = useProPlanLabel();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  const handleUpgrade = async () => {
+  const handleUpgrade = async (plan: 'pro' | 'studio', renew = false) => {
     setBusy(true);
     setNote(null);
+    const label = plan === 'studio' ? 'Studio' : 'Pro';
     try {
-      const res = await startProUpgrade();
+      const res = await initiatePlanUpgrade(plan, renew);
+      const piAmt = res.piAmount ?? 0;
       if (res.mock && res.success) {
-        onToast(`Pro is active — paid ${res.piAmount.toFixed(2)} π`);
+        onToast(`${label} is active — paid ${piAmt.toFixed(2)} Pi`);
         onUpgraded();
         setBusy(false);
         return;
@@ -36,83 +39,131 @@ export const ProUpgradeCard: React.FC<{
           createPayment: (payment: { amount: number; memo: string; metadata: Record<string, string> }, callbacks: PiPaymentCallbacks) => void;
         };
       }).Pi;
-      if (!piSdk?.createPayment) {
-        setNote(`Quote locked at ${res.piAmount.toFixed(2)} π (${res.stroops} stroops). Open PegPay in the Pi Browser to pay in Pi.`);
+      if (!piSdk?.createPayment || !res.paymentDescriptor) {
+        setNote(`Quote locked at ${piAmt.toFixed(2)} Pi. Open PegPay in Pi Browser to pay ${label} in Pi.`);
         setBusy(false);
         return;
       }
-      setNote('Confirm the Pro payment in your Pi Wallet.');
+      setNote(`Confirm the ${label} payment in your Pi Wallet.`);
       await initPiSdk();
       piSdk.createPayment(
         {
           amount: res.paymentDescriptor.amount,
           memo: res.paymentDescriptor.memo,
           metadata: {
-            type: res.paymentDescriptor.metadata.type,
+            type: 'pipeg_pro_upgrade',
+            plan,
             currency: 'PI',
-            quoteId: res.paymentDescriptor.metadata.quoteId,
           },
         },
         {
           onReadyForServerApproval: (paymentId) => {
-            void confirmProUpgrade({ piPaymentId: paymentId }).catch((err: unknown) => {
+            void confirmPlanUpgrade(paymentId, plan).catch((err: unknown) => {
               setNote(err instanceof Error ? err.message : 'Pi approval failed. You were not charged.');
               setBusy(false);
             });
           },
           onReadyForServerCompletion: (paymentId, txid) => {
-            void confirmProUpgrade({ piPaymentId: paymentId, txid })
+            void confirmPlanUpgrade(paymentId, plan, txid)
               .then(() => {
-                onToast(`Pro is active — paid ${res.piAmount.toFixed(2)} π`);
+                onToast(`${label} is active — paid ${piAmt.toFixed(2)} Pi`);
                 onUpgraded();
                 setBusy(false);
               })
               .catch((err: unknown) => {
-                setNote(err instanceof Error ? err.message : 'Pi payment could not be confirmed.');
+                setNote(err instanceof Error ? err.message : 'Could not confirm upgrade.');
                 setBusy(false);
               });
           },
           onCancel: () => {
-            setNote('Payment cancelled. You were not charged.');
+            setNote('Cancelled in Pi Wallet. You were not charged.');
             setBusy(false);
           },
-          onError: () => {
-            setNote('Payment did not go through. You were not charged.');
+          onError: (err) => {
+            setNote(err.message || 'Pi Wallet could not complete the payment.');
             setBusy(false);
           },
         },
       );
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : 'Could not start the Pi upgrade.');
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : 'Could not start plan upgrade.');
       setBusy(false);
     }
   };
 
-  return (
-    <section aria-label="Upgrade to Pro" className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[12px] font-medium text-[#64748B]">PegPay Pro</p>
-          <p className="text-[18px] font-bold text-[#0F172A] leading-tight">{proLabel}</p>
-          <p className="text-[13px] text-[#475569] mt-1">{PRO_PLAN_SUBTITLE}</p>
+  if (tier === 'studio') {
+    return (
+      <div className="rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] p-4 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[15px] font-bold text-[#065F46]">PegPay Studio active</p>
+            <p className="text-[13px] text-[#047857]">0% transaction fee · Unlimited Live checkouts · Multi-app &amp; x402</p>
+          </div>
+          {daysRemaining != null && (
+            <span className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[#065F46]">
+              {daysRemaining}d left
+            </span>
+          )}
         </div>
-        <span className={`px-2.5 py-1 rounded-full text-[12px] font-semibold shrink-0 ${tier === 'pro' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#F5EFE6] text-[#0F6B70]'}`}>
-          {tier === 'pro' ? 'Pro' : 'Free'}
-        </span>
-      </div>
-      {tier === 'pro' ? (
-        <p className="text-[13px] text-[#475569]">Your merchant account is on Pro. Renewals are billed in Pi.</p>
-      ) : (
         <button
           type="button"
           disabled={busy}
-          onClick={() => { void handleUpgrade(); }}
-          className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[15px] font-semibold disabled:opacity-60"
+          onClick={() => void handleUpgrade('studio', true)}
+          className="min-h-[44px] px-4 rounded-xl bg-white border border-[#A7F3D0] text-[#065F46] text-[13px] font-semibold"
         >
-          {busy ? 'Opening Pi Wallet...' : 'Upgrade — pay in Pi'}
+          {busy ? 'Opening Pi Wallet…' : 'Renew Studio (+30 days in Pi)'}
         </button>
-      )}
-      {note && <p role="status" className="text-[13px] text-[#475569]">{note}</p>}
-    </section>
+        {note && <p className="text-[12px] text-[#065F46]">{note}</p>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[15px] font-bold text-[#0F172A]">
+            {tier === 'pro' ? 'PegPay Pro active' : 'Upgrade your PegPay plan'}
+          </p>
+          <p className="text-[13px] text-[#475569]">
+            {tier === 'pro'
+              ? `Unlimited Live checkouts, branding & CSV export${daysRemaining != null ? ` · ${daysRemaining}d left` : ''}`
+              : `0% PegPay transaction fee · ${PRO_PLAN_SUBTITLE}`}
+          </p>
+        </div>
+        <span className="text-[13px] font-bold text-[#0F6B70] whitespace-nowrap">{proLabel}</span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2">
+        {tier === 'free' ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleUpgrade('pro', false)}
+            className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F6B70] text-white text-[14px] font-semibold disabled:opacity-60"
+          >
+            {busy ? 'Opening Pi Wallet…' : 'Upgrade to Pro ($14.99/mo in Pi)'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleUpgrade('pro', true)}
+            className="w-full min-h-[44px] px-4 rounded-xl bg-white border border-[#CBD5E1] text-[#0F172A] text-[13px] font-semibold disabled:opacity-60"
+          >
+            {busy ? 'Opening Pi Wallet…' : 'Renew Pro (+30 days in Pi)'}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleUpgrade('studio', false)}
+          className="w-full min-h-[44px] px-4 rounded-xl bg-white border border-[#0F6B70] text-[#0F6B70] text-[14px] font-semibold disabled:opacity-60"
+        >
+          {busy ? 'Opening Pi Wallet…' : 'Upgrade to Studio ($49/mo in Pi · Multi-app + x402)'}
+        </button>
+      </div>
+      {note && <p className="text-[12px] text-[#475569]">{note}</p>}
+    </div>
   );
 };

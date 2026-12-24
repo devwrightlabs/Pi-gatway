@@ -125,6 +125,99 @@ export function decryptPiApiKey(encoded: string, merchantId: string, mode?: PiKe
   return plaintext;
 }
 
+
+export function isEncryptedVaultValue(value: string | null | undefined): boolean {
+  if (!value || typeof value !== 'string') return false;
+  const parts = value.split(':');
+  return parts.length === 3 && parts[0] === VAULT_PREFIX;
+}
+
+export function alertChannelVaultAad(merchantId: string, channelType = 'telegram'): string {
+  if (!merchantId || !merchantId.trim()) {
+    throw new Error('merchantId is required for alert channel vault AAD');
+  }
+  return `pegpay:alert-channel:${merchantId}:${channelType}`;
+}
+
+/**
+ * Encrypt any merchant secret (e.g., Telegram bot token) with AES-256-GCM bound to explicit AAD.
+ * Fails closed with VaultKeyUnconfiguredError if PEGPAY_VAULT_KEY is unset outside NODE_ENV=test.
+ */
+export function encryptVaultSecret(plaintext: string, aad: string, secretOverride?: string): string {
+  const clean = plaintext.trim();
+  if (!clean) throw new Error('Secret cannot be empty');
+  if (!aad || !aad.trim()) throw new Error('AAD is required to encrypt a secret');
+  const key = vaultKeyMaterial(secretOverride).current;
+  const iv = crypto.randomBytes(IV_BYTES);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
+  const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const combined = Buffer.concat([encrypted, tag]);
+  return `${VAULT_PREFIX}:${iv.toString('base64')}:${combined.toString('base64')}`;
+}
+
+/**
+ * Decrypt an AES-256-GCM encrypted secret bound to explicit AAD.
+ * Tries PEGPAY_VAULT_KEY first, then PEGPAY_VAULT_KEY_PREV (key rotation).
+ */
+export function decryptVaultSecret(encoded: string, aad: string, secretOverride?: string): string {
+  if (!encoded || typeof encoded !== 'string') throw new Error('Encrypted secret is missing');
+  if (!aad || !aad.trim()) throw new Error('AAD is required to decrypt a secret');
+  const parts = encoded.split(':');
+  if (parts.length !== 3 || parts[0] !== VAULT_PREFIX) {
+    throw new Error('Invalid encrypted secret format');
+  }
+  const iv = Buffer.from(parts[1], 'base64');
+  const combined = Buffer.from(parts[2], 'base64');
+  if (iv.length !== IV_BYTES || combined.length <= AUTH_TAG_BYTES) {
+    throw new Error('Invalid encrypted secret payload');
+  }
+  const ciphertext = combined.subarray(0, combined.length - AUTH_TAG_BYTES);
+  const authTag = combined.subarray(combined.length - AUTH_TAG_BYTES);
+  const keys = vaultKeyMaterial(secretOverride);
+  const aadBuf = Buffer.from(aad, 'utf8');
+  let plaintext: string;
+  try {
+    plaintext = decryptWithKey(keys.current, iv, ciphertext, authTag, aadBuf);
+  } catch (err) {
+    if (!keys.previous) throw err;
+    plaintext = decryptWithKey(keys.previous, iv, ciphertext, authTag, aadBuf);
+  }
+  if (!plaintext) throw new Error('Decrypted secret is empty');
+  return plaintext;
+}
+
+/**
+ * Produce a safe masked preview of a Telegram alert target so bot tokens are NEVER returned in API responses.
+ * Supports "<botToken>:<chatId>" and "https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>".
+ */
+export function maskTelegramTarget(rawTarget: string): string {
+  const clean = (rawTarget ?? '').trim();
+  if (!clean) return '••••';
+  if (clean.startsWith('https://api.telegram.org/')) {
+    try {
+      const u = new URL(clean);
+      const m = u.pathname.match(/^\/bot([^/]+)(\/.*)?$/);
+      const tok = m?.[1] ?? '';
+      const last4 = tok.length > 4 ? tok.slice(-4) : tok;
+      const chatId = u.searchParams.get('chat_id') ?? '';
+      return chatId ? `••••${last4}:${chatId}` : `••••${last4}`;
+    } catch {
+      return '••••';
+    }
+  }
+  const lastColon = clean.lastIndexOf(':');
+  if (lastColon > 0) {
+    const botToken = clean.slice(0, lastColon);
+    const chatId = clean.slice(lastColon + 1);
+    const last4 = botToken.length > 4 ? botToken.slice(-4) : botToken;
+    return `••••${last4}:${chatId}`;
+  }
+  const last4 = clean.length > 4 ? clean.slice(-4) : clean;
+  return `••••${last4}`;
+}
+
 export function extractLast4(key: string): string {
   const clean = key.trim();
   if (clean.length <= 4) return clean;

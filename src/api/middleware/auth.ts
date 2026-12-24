@@ -63,8 +63,9 @@ export function requirePublicOrSecretAuth(req: Request, res: Response, next: Nex
     return;
   }
   try {
-    const { merchant } = resolveApiKey(rawKey, 'secret');
+    const { merchant, keyRecord } = resolveApiKey(rawKey, 'secret');
     req.merchantId = merchant.id;
+    (req as Request & { apiKeyEnv?: 'test' | 'live' }).apiKeyEnv = keyEnvOf(keyRecord, rawKey);
     next();
     return;
   } catch (err) {

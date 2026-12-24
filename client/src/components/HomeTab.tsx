@@ -86,7 +86,7 @@ export const HomeTab: React.FC<{
   onOpenCreateLink: () => void;
   onOpenBilling: () => void;
   onFilterActivity: (status: string) => void;
-  tier?: 'free' | 'pro';
+  tier?: 'free' | 'pro' | 'studio';
   piApp?: MerchantPiAppStatus | null;
   onUpgraded?: () => void;
 }> = ({

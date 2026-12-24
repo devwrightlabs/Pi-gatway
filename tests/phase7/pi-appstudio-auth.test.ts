@@ -7,7 +7,7 @@ import { APP_STUDIO_LOGIN_URL } from '../../src/auth/pi-verify';
 import type { Db } from '../../src/db';
 
 const EXPECTED_CSP =
-  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
+  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
 
 describe('Phase 7b — Pi App Studio Pi Auth (sole sign-in), session cookie, CSP headers', () => {
   let app: ReturnType<typeof createApp>;

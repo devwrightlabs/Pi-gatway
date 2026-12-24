@@ -5,7 +5,7 @@ const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
 // Pi App Studio Pi Auth spec: framing controlled only via CSP frame-ancestors (no X-Frame-Options).
 const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
+  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
 const SESSION_COOKIE_NAME = "pipeg_session";
 
 function sessionCookie(token) {
@@ -470,17 +470,17 @@ const DOCS_BODY = [
   '  <h2>1. Get your API keys</h2>',
   '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
   '  <h2>2. Browser SDK — <code>/sdk/v1/pegpay.js</code></h2>',
-  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
+  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js"&gt;&lt;/script&gt;',
   '&lt;script&gt;',
-  "  PiPeg.init({ publishableKey: 'pk_test_...' });",
-  '  PiPeg.pay({',
+  "  PegPay.init({ publishableKey: 'pk_test_...' });",
+  '  PegPay.pay({',
   '    usdAmount: 10,',
   "    memo: 'Order #1234',",
   "    onSuccess: function (res) { console.log('paid', res); },",
   "    onCancel: function () { console.log('cancelled'); }",
   '  });',
   '&lt;/script&gt;</pre>',
-  "  <p class=\"muted\"><code>PiPeg.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/pipeg-embed.js</code> is an alias of the same SDK.</p>",
+  "  <p class=\"muted\"><code>PegPay.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/sdk/v1/pipeg.js</code> and <code>window.PiPeg</code> remain supported as backward-compatible aliases.</p>",
   '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
@@ -605,6 +605,7 @@ function normalizePath(pathname) {
 }
 /** Paths that the React SPA renders (served index.html with HTTP 200). */
 function isSpaRoute(pathname) {
+  if (pathname === "/support" || pathname === "/support/") return true;
     const p = normalizePath(pathname);
     if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug')
         return true;
@@ -971,6 +972,220 @@ async function workerDecryptPiApiKey(env, encoded, merchantId, mode) {
   return new TextDecoder().decode(ptBuf);
 }
 
+
+function workerIsEncryptedVaultValue(value) {
+  if (!value || typeof value !== "string") return false;
+  const parts = value.split(":");
+  return parts.length === 3 && parts[0] === "v1";
+}
+
+function workerAlertChannelVaultAad(merchantId, channelType = "telegram") {
+  if (!merchantId || !String(merchantId).trim()) throw new Error("merchantId is required for alert channel AAD");
+  return new TextEncoder().encode("pegpay:alert-channel:" + merchantId + ":" + channelType);
+}
+
+async function workerEncryptSecret(env, plaintext, aadBytes) {
+  const clean = String(plaintext || "").trim();
+  if (!clean) throw new Error("Secret cannot be empty");
+  const key = await workerDeriveVaultKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aadBytes }, key, new TextEncoder().encode(clean));
+  return "v1:" + workerBytesToB64(iv) + ":" + workerBytesToB64(new Uint8Array(ctBuf));
+}
+
+async function workerDecryptSecret(env, encoded, aadBytes) {
+  const parts = String(encoded || "").split(":");
+  if (parts.length !== 3 || parts[0] !== "v1") throw new Error("Invalid encrypted secret format");
+  const iv = workerB64ToBytes(parts[1]);
+  const ct = workerB64ToBytes(parts[2]);
+  if (iv.length !== 12 || ct.length <= 16) throw new Error("Invalid encrypted secret payload");
+  const keys = await workerVaultKeyMaterial(env);
+  let ptBuf;
+  try {
+    ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aadBytes }, keys.current, ct);
+  } catch (err) {
+    if (!keys.previous) throw err;
+    ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aadBytes }, keys.previous, ct);
+  }
+  return new TextDecoder().decode(ptBuf);
+}
+
+function workerMaskTelegramTarget(rawTarget) {
+  const clean = String(rawTarget || "").trim();
+  if (!clean) return "••••";
+  if (clean.startsWith("https://api.telegram.org/")) {
+    try {
+      const u = new URL(clean);
+      const m = u.pathname.match(/^\/bot([^/]+)(\/.*)?$/);
+      const tok = m && m[1] ? m[1] : "";
+      const last4 = tok.length > 4 ? tok.slice(-4) : tok;
+      const chatId = u.searchParams.get("chat_id") || "";
+      return chatId ? "••••" + last4 + ":" + chatId : "••••" + last4;
+    } catch {
+      return "••••";
+    }
+  }
+  const lastColon = clean.lastIndexOf(":");
+  if (lastColon > 0) {
+    const botToken = clean.slice(0, lastColon);
+    const chatId = clean.slice(lastColon + 1);
+    const last4 = botToken.length > 4 ? botToken.slice(-4) : botToken;
+    return "••••" + last4 + ":" + chatId;
+  }
+  const last4 = clean.length > 4 ? clean.slice(-4) : clean;
+  return "••••" + last4;
+}
+
+const WORKER_PLAN_CYCLE_MS = 30 * 24 * 60 * 60 * 1000;
+const WORKER_STUDIO_PLAN_USD_VALUE = 49;
+const WORKER_TIER_LIMITS = {
+  free: { name: "Starter", rpm: 60, liveCheckoutsPerMonth: 25, maxWebhooks: 1, branding: false, accountingExport: false, invoiceReminders: false, x402: false, multiApp: false, prioritySupport: false },
+  pro: { name: "Pro", rpm: 300, liveCheckoutsPerMonth: null, maxWebhooks: 10, branding: true, accountingExport: true, invoiceReminders: true, x402: false, multiApp: false, prioritySupport: false },
+  studio: { name: "Studio", rpm: 1000, liveCheckoutsPerMonth: null, maxWebhooks: 50, branding: true, accountingExport: true, invoiceReminders: true, x402: true, multiApp: true, prioritySupport: true },
+};
+
+function workerGetEffectiveTier(rawTier, tierExpiresAt, now = Date.now()) {
+  const normalized = rawTier === "studio" ? "studio" : rawTier === "pro" ? "pro" : "free";
+  if (normalized === "free") return { tier: "free", isExpired: false, daysRemaining: null, tierExpiresAt: null };
+  if (typeof tierExpiresAt === "number" && tierExpiresAt > 0) {
+    if (tierExpiresAt <= now) return { tier: "free", isExpired: true, daysRemaining: 0, tierExpiresAt };
+    return { tier: normalized, isExpired: false, daysRemaining: Math.max(1, Math.ceil((tierExpiresAt - now) / (24 * 60 * 60 * 1000))), tierExpiresAt };
+  }
+  return { tier: normalized, isExpired: false, daysRemaining: null, tierExpiresAt: null };
+}
+
+function workerIsPaidTier(tier) {
+  return tier === "pro" || tier === "studio";
+}
+
+function workerStudioPlanPayload(piUsdRate, source) {
+  const base = {
+    usdValue: WORKER_STUDIO_PLAN_USD_VALUE,
+    currency: "PI",
+    paidIn: "PI",
+    interval: "month",
+    buffer: 0,
+    subtitle: "$49 USD value · paid in Pi",
+    fallbackLabel: "Live Pi rate ($49 value / mo)",
+  };
+  if (!piUsdRate || !isFinite(piUsdRate) || piUsdRate <= 0) {
+    return { ...base, piAmount: null, stroops: null, piUsdRate: null, source: null, display: base.fallbackLabel };
+  }
+  const denom = computePiDenominationWorker(WORKER_STUDIO_PLAN_USD_VALUE, piUsdRate, 0);
+  const fixed = denom.piAmount >= 100 ? denom.piAmount.toFixed(0) : denom.piAmount.toFixed(2);
+  return { ...base, piAmount: denom.piAmount, stroops: String(denom.stroops), piUsdRate, source, display: "~" + fixed + " Pi / mo" };
+}
+
+async function workerGetMerchantBrandingIfEntitled(env, merchantId) {
+  if (!merchantId) return { isPaid: false, effective: workerGetEffectiveTier("free", null), branding: { logoUrl: null, accentColor: null, thankYou: null } };
+  await ensureWorkerMerchantVaultColumns(env);
+  const row = await env.DB.prepare("SELECT subscription_tier, tier_expires_at, brand_logo_url, brand_accent_color, brand_thank_you FROM merchants WHERE id = ?").bind(merchantId).first();
+  const effective = workerGetEffectiveTier(row?.subscription_tier || "free", row?.tier_expires_at ? Number(row.tier_expires_at) : null);
+  const isPaid = workerIsPaidTier(effective.tier);
+  return {
+    isPaid,
+    effective,
+    branding: isPaid
+      ? { logoUrl: row?.brand_logo_url || null, accentColor: row?.brand_accent_color || null, thankYou: row?.brand_thank_you || null }
+      : { logoUrl: null, accentColor: null, thankYou: null },
+  };
+}
+
+async function workerCheckLiveCheckoutLimit(env, merchantId, mode) {
+  if (mode !== "live") return null;
+  await ensureWorkerMerchantVaultColumns(env);
+  const row = await env.DB.prepare("SELECT subscription_tier, tier_expires_at FROM merchants WHERE id = ?").bind(merchantId).first();
+  const eff = workerGetEffectiveTier(row?.subscription_tier || "free", row?.tier_expires_at ? Number(row.tier_expires_at) : null);
+  const limit = WORKER_TIER_LIMITS[eff.tier].liveCheckoutsPerMonth;
+  if (limit == null) return null;
+  const now = new Date();
+  const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const cntRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM charges WHERE merchant_id = ? AND mode = 'live' AND created_at >= ?").bind(merchantId, monthStart).first();
+  const used = Number(cntRow?.cnt ?? 0);
+  if (used >= limit) {
+    return errJson("TIER_LIMIT_REACHED", "Starter plan includes up to " + limit + " Live checkouts per month (" + used + "/" + limit + " used). Upgrade to Pro for unlimited Live checkouts.", 402);
+  }
+  return null;
+}
+
+function workerValidateBrandingInput(input) {
+  let logoUrl = null;
+  if (input && input.logoUrl != null && String(input.logoUrl).trim() !== "") {
+    const raw = String(input.logoUrl).trim();
+    if (raw.length > 500) throw new Error("Brand logo URL must be 500 characters or fewer");
+    let parsed;
+    try { parsed = new URL(raw); } catch { throw new Error("Brand logo URL must be a valid https:// URL"); }
+    if (parsed.protocol !== "https:") throw new Error("Brand logo URL must start with https://");
+    logoUrl = parsed.toString();
+  }
+  let accentColor = null;
+  if (input && input.accentColor != null && String(input.accentColor).trim() !== "") {
+    const raw = String(input.accentColor).trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(raw)) throw new Error("Brand accent color must be a 6-digit hex color (e.g. #0F6B70)");
+    accentColor = raw.toUpperCase();
+  }
+  let thankYou = null;
+  if (input && input.thankYou != null && String(input.thankYou).trim() !== "") {
+    const raw = String(input.thankYou).trim();
+    if (raw.length > 240) throw new Error("Custom thank-you message must be 240 characters or fewer");
+    thankYou = raw;
+  }
+  return { logoUrl, accentColor, thankYou };
+}
+
+let _workerSupportTablesReady = false;
+async function ensureSupportWorkerTables(env) {
+  if (_workerSupportTablesReady) return;
+  const stmts = [
+    "CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, app TEXT NOT NULL DEFAULT 'pegpay', merchant_id TEXT, pi_uid TEXT, pi_username TEXT, category TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, linked_charge_id TEXT, context_json TEXT, status TEXT NOT NULL DEFAULT 'open', priority TEXT NOT NULL DEFAULT 'normal', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_support_tickets_app_status ON support_tickets(app, status, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS ticket_messages (id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, author_role TEXT NOT NULL, body TEXT NOT NULL, attachment_data TEXT, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_ticket_messages_ticket ON ticket_messages(ticket_id, created_at ASC)",
+    "CREATE TABLE IF NOT EXISTS feedback_posts (id TEXT PRIMARY KEY, app TEXT NOT NULL DEFAULT 'pegpay', title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'planned', created_by TEXT, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS feedback_votes (post_id TEXT NOT NULL, voter_key TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(post_id, voter_key))",
+  ];
+  for (const sql of stmts) {
+    try { await env.DB.prepare(sql).run(); } catch {}
+  }
+  _workerSupportTablesReady = true;
+}
+
+function workerConstantTimeEqual(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
+function workerValidateSupportAttachment(raw) {
+  if (raw == null || raw === "") return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, error: "Attachment must be a base64 data URL string" };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  const match = trimmed.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) return { ok: false, error: "Attachment must be a base64 PNG, JPEG, or WebP data URL" };
+  const b64 = match[2].replace(/\s+/g, "");
+  const approxBytes = Math.floor((b64.length * 3) / 4);
+  if (approxBytes > 250 * 1024) return { ok: false, error: "Screenshot attachment exceeds 250KB limit" };
+  return { ok: true, value: "data:" + match[1] + ";base64," + b64 };
+}
+
+function workerRequireSupportAdmin(request, env) {
+  const configured = String(env.SUPPORT_ADMIN_TOKEN || "").trim();
+  if (!configured) {
+    return errJson("SUPPORT_ADMIN_UNCONFIGURED", "SUPPORT_ADMIN_TOKEN is not configured; admin support triage fails closed.", 503);
+  }
+  const auth = request.headers.get("Authorization") || "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const headerTok = (request.headers.get("X-Support-Admin-Token") || "").trim();
+  const supplied = bearer || headerTok;
+  if (!supplied) return errJson("UNAUTHORIZED", "Missing support admin token", 401);
+  if (!workerConstantTimeEqual(supplied, configured)) return errJson("FORBIDDEN", "Invalid support admin token", 403);
+  return null;
+}
+
 let _workerVaultColsChecked = false;
 async function ensureWorkerMerchantVaultColumns(env) {
   if (_workerVaultColsChecked) return;
@@ -982,6 +1197,10 @@ async function ensureWorkerMerchantVaultColumns(env) {
     ["pi_api_key_live_last4", "TEXT"],
     ["pi_api_key_updated_at", "INTEGER"],
     ["allowed_origins", "TEXT"],
+    ["tier_expires_at", "INTEGER"],
+    ["brand_logo_url", "TEXT"],
+    ["brand_accent_color", "TEXT"],
+    ["brand_thank_you", "TEXT"],
   ];
   for (const [col, type] of cols) {
     try { await env.DB.prepare(`ALTER TABLE merchants ADD COLUMN ${col} ${type}`).run(); } catch {}
@@ -1477,7 +1696,16 @@ async function dispatchWorkerMerchantAlert(env, merchantId, event) {
           payload = discordPreview;
         }
       } else if (ch.type === "telegram") {
-        const target = String(ch.target || "");
+        let target = String(ch.target || "");
+        if (workerIsEncryptedVaultValue(target)) {
+          try {
+            target = await workerDecryptSecret(env, target, workerAlertChannelVaultAad(merchantId, "telegram"));
+          } catch {
+            deliveryStatus = "failed";
+            lastError = "decrypt_failed";
+            target = "";
+          }
+        }
         const lastColon = target.lastIndexOf(":");
         const botToken = lastColon > 0 ? target.slice(0, lastColon) : "";
         const chatId = lastColon > 0 ? target.slice(lastColon + 1) : "";
@@ -2139,7 +2367,7 @@ export default {
         const now = Date.now();
         const mid = crypto.randomUUID();
         await env.DB.prepare(
-          "INSERT INTO merchants (id, name, pi_payee_username, rate_limit_tier, fee_model, fee_rate, status, created_at, updated_at) VALUES (?, ?, ?, 'standard', 'percentage', 0.01, 'active', ?, ?)"
+          "INSERT INTO merchants (id, name, pi_payee_username, rate_limit_tier, fee_model, fee_rate, status, created_at, updated_at) VALUES (?, ?, ?, 'standard', 'percentage', 0, 'active', ?, ?)"
         ).bind(mid, `${piUsername}'s PegPay Account`, piUsername, now, now).run();
         issuedKeys = await generateKeyPair(env, mid);
         isNewMerchant = true;
@@ -2256,6 +2484,7 @@ export default {
         quoteBufferPercent: 2,
         quoteLockSeconds: Math.round(QUOTE_TTL_MS / 1000),
         proPlan: proPlanPayload(p ? p.piUsdRate : null, p ? p.source : null),
+        studioPlan: workerStudioPlanPayload(p ? p.piUsdRate : null, p ? p.source : null),
         tiers: WORKER_SAAS_TIERS,
       });
     }
@@ -2265,13 +2494,30 @@ export default {
       const auth = await requireSession(request, env);
       if (auth.error) return auth.error;
       const { session } = auth;
+      await ensureWorkerMerchantVaultColumns(env);
       const merchant = session.merchant_id
         ? await env.DB.prepare("SELECT * FROM merchants WHERE id = ?").bind(session.merchant_id).first()
         : null;
       const piApp = session.merchant_id ? await workerGetMerchantPiAppStatus(env, session.merchant_id) : null;
+      const eff = workerGetEffectiveTier(merchant?.subscription_tier || session.tier, merchant?.tier_expires_at ? Number(merchant.tier_expires_at) : null);
+      const nowD = new Date();
+      const mStart = Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth(), 1);
+      const liveCntRow = session.merchant_id
+        ? await env.DB.prepare("SELECT COUNT(*) AS cnt FROM charges WHERE merchant_id = ? AND mode = 'live' AND created_at >= ?").bind(session.merchant_id, mStart).first()
+        : null;
       return json({
         piUsername: session.pi_username,
-        tier: session.tier,
+        tier: eff.tier,
+        tierExpiresAt: eff.tierExpiresAt,
+        daysRemaining: eff.daysRemaining,
+        isExpired: eff.isExpired,
+        limits: WORKER_TIER_LIMITS[eff.tier],
+        liveCheckoutsThisMonth: Number(liveCntRow?.cnt ?? 0),
+        branding: {
+          logoUrl: merchant?.brand_logo_url || null,
+          accentColor: merchant?.brand_accent_color || null,
+          thankYou: merchant?.brand_thank_you || null,
+        },
         expiresAt: session.expires_at,
         piApp,
         merchant: merchant
@@ -2417,7 +2663,7 @@ export default {
           chargeCount: Number(agg?.charge_count ?? 0),
           volumeUsd: volUsd,
           volumePi: round6(Number(agg?.volume_pi ?? 0)),
-          feeUsd: round2(volUsd * 0.01),
+          feeUsd: 0,
           cycleStart,
           cycleEnd,
         },
@@ -2443,10 +2689,18 @@ export default {
     if (method === "POST" && path === "/v1/dashboard/upgrade") {
       const auth = await requireSession(request, env);
       if (auth.error) return auth.error;
-      if (auth.session.tier === "pro") return json({ success: false, message: "Already on Pro tier" });
+      const body = (await parseBody(request)) || {};
+      const requestedPlan = body.plan === "studio" ? "studio" : "pro";
+      const isRenew = Boolean(body.renew);
+      const { effective } = await workerGetMerchantBrandingIfEntitled(env, auth.session.merchant_id);
+      if (!isRenew && effective.tier === requestedPlan && !effective.isExpired) {
+        return json({ success: false, message: "Already on " + (requestedPlan === "studio" ? "Studio" : "Pro") + " tier" });
+      }
       const p = await getPiUsdPrice(env);
       if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable.", 503);
-      const quoted = quoteUsdInPi(PRO_PLAN_USD_VALUE, p.piUsdRate, 0);
+      const planUsd = requestedPlan === "studio" ? WORKER_STUDIO_PLAN_USD_VALUE : PRO_PLAN_USD_VALUE;
+      const planLabel = requestedPlan === "studio" ? "Studio" : "Pro";
+      const quoted = quoteUsdInPi(planUsd, p.piUsdRate, 0);
       const now = Date.now();
       const quoteId = crypto.randomUUID();
       let quoteSaved = false;
@@ -2454,17 +2708,18 @@ export default {
         try {
           await env.DB.prepare(
             "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)"
-          ).bind(quoteId, auth.session.merchant_id, null, PRO_PLAN_USD_VALUE, quoted.piAmount, p.piUsdRate, 0, p.source, now + QUOTE_TTL_MS, now).run();
+          ).bind(quoteId, auth.session.merchant_id, null, planUsd, quoted.piAmount, p.piUsdRate, 0, p.source, now + QUOTE_TTL_MS, now).run();
           quoteSaved = true;
-        } catch { /* quote still returned; persistence is best-effort when D1 is unavailable */ }
+        } catch { /* best-effort */ }
       }
       const stroops = quoted.stroops.toString();
       const quote = {
         id: quoteSaved ? quoteId : null,
+        plan: requestedPlan,
         piAmount: quoted.piAmount,
         stroops,
         currency: "PI",
-        usdValue: PRO_PLAN_USD_VALUE,
+        usdValue: planUsd,
         buffer: 0,
         piUsdRate: p.piUsdRate,
         expiresAt: now + QUOTE_TTL_MS,
@@ -2472,17 +2727,18 @@ export default {
       return json({
         success: false,
         mock: false,
-        message: "Live Pi Network SDK checkout is required to complete Pro upgrades in production.",
+        plan: requestedPlan,
+        message: "Live Pi Network SDK checkout is required to complete " + planLabel + " upgrades in production.",
         piAmount: quoted.piAmount,
         stroops,
         currency: "PI",
-        usdValue: PRO_PLAN_USD_VALUE,
-        usdAmount: PRO_PLAN_USD_VALUE,
+        usdValue: planUsd,
+        usdAmount: planUsd,
         quote,
         paymentDescriptor: {
           amount: quoted.piAmount,
-          memo: "PegPay Pro subscription",
-          metadata: { type: "pipeg_pro_upgrade", currency: "PI", quoteId: quote.id },
+          memo: "PegPay " + planLabel + " subscription (30 days)",
+          metadata: { type: "pipeg_pro_upgrade", plan: requestedPlan, currency: "PI", quoteId: quote.id },
         },
       });
     }
@@ -3161,7 +3417,11 @@ export default {
       const now = Date.now();
       await env.DB.prepare("UPDATE invoices SET reminder_sent_at = ?, reminder_count = reminder_count + 1, updated_at = ? WHERE id = ?").bind(now, now, existing.id).run();
       const updated = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(existing.id).first();
-      return json({ invoice: updated, reminderRecorded: true });
+      const sharePath = "/invoice/" + existing.id;
+      const shareUrl = url.origin + sharePath;
+      const dueLabel = new Date(existing.due_date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+      const shareText = "Hi " + existing.customer_handle + ' — quick reminder for "' + existing.title + '" ($' + Number(existing.usd_amount).toFixed(2) + " USD, due " + dueLabel + "). Pay securely in Pi with a 90s locked rate: " + shareUrl;
+      return json({ invoice: { ...updated, last_reminded_at: now }, reminderRecorded: true, reminderCount: Number(existing.reminder_count || 0) + 1, lastRemindedAt: now, sharePath, shareUrl, shareText });
     }
 
     const invPatchMatch = path.match(/^\/v1\/dashboard\/invoices\/([^/]+)$/);
@@ -3568,11 +3828,54 @@ export default {
         return true;
       });
       if (path.endsWith(".csv")) {
-        const lines = ["charge_id,created_at_iso,mode,status,customer,product_ref,usd_amount,pi_amount_quoted,pi_amount_paid,pi_usd_rate,refunded_usd,refunded_pi,pi_payment_id,receipt_path"];
-        for (const r of filtered) {
-          lines.push([r.id, new Date(r.created_at).toISOString(), r.mode, r.status, extractCustomerHandle(r.metadata), r.product_ref || "", Number(r.usd_amount).toFixed(2), Number(r.pi_amount_quoted).toFixed(6), r.pi_amount_paid != null ? Number(r.pi_amount_paid).toFixed(6) : "", Number(r.pi_usd_rate).toFixed(6), Number(r.refunded_usd).toFixed(2), Number(r.refunded_pi).toFixed(6), r.pi_payment_id || "", `/receipt/${r.id}`].map(escapeCsvCell).join(","));
+        const fromParam = (url.searchParams.get("from") || "").trim();
+        const toParam = (url.searchParams.get("to") || "").trim();
+        const ent = await workerGetMerchantBrandingIfEntitled(env, s.session.merchant_id);
+        if (!ent.isPaid && (modeF !== "test" || Boolean(fromParam) || Boolean(toParam))) {
+          return errJson("TIER_UPGRADE_REQUIRED", "Live accounting CSV export with date filters & monthly totals requires PegPay Pro or Studio.", 402);
         }
-        return new Response(lines.join("\r\n") + "\r\n", { status: 200, headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="pipeg-ledger.csv"', "X-Content-Type-Options": "nosniff" } });
+        let fromMs = null;
+        let toMs = null;
+        if (fromParam) {
+          const p = Date.parse(fromParam.length === 10 ? fromParam + "T00:00:00.000Z" : fromParam);
+          if (isNaN(p)) return errJson("INVALID_DATE", "Invalid from date (use YYYY-MM-DD)", 400);
+          fromMs = p;
+        }
+        if (toParam) {
+          const p = Date.parse(toParam.length === 10 ? toParam + "T23:59:59.999Z" : toParam);
+          if (isNaN(p)) return errJson("INVALID_DATE", "Invalid to date (use YYYY-MM-DD)", 400);
+          toMs = p;
+        }
+        const ranged = filtered.filter((r) => {
+          if (fromMs !== null && Number(r.created_at) < fromMs) return false;
+          if (toMs !== null && Number(r.created_at) > toMs) return false;
+          return true;
+        });
+        const lines = ["charge_id,created_at_iso,mode,status,customer,item_title,product_ref,usd_amount,pi_amount_quoted,pi_amount_paid,pi_usd_rate,refunded_usd,refunded_pi,txid,pi_payment_id,receipt_path"];
+        const monthly = new Map();
+        for (const r of ranged) {
+          let txid = "";
+          if (r.metadata) { try { const md = JSON.parse(r.metadata); if (typeof md.txid === "string") txid = md.txid; } catch {} }
+          const iso = new Date(r.created_at).toISOString();
+          const mKey = iso.slice(0, 7);
+          if (r.status === "completed" || r.status === "partially_refunded" || r.status === "refunded") {
+            const b = monthly.get(mKey) || { count: 0, usd: 0, piPaid: 0, refundedUsd: 0 };
+            b.count += 1;
+            b.usd += Number(r.usd_amount);
+            b.piPaid += Number(r.pi_amount_paid ?? r.pi_amount_quoted);
+            b.refundedUsd += Number(r.refunded_usd);
+            monthly.set(mKey, b);
+          }
+          lines.push([r.id, iso, r.mode, r.status, extractCustomerHandle(r.metadata), r.itemTitle || "", r.product_ref || "", Number(r.usd_amount).toFixed(2), Number(r.pi_amount_quoted).toFixed(6), r.pi_amount_paid != null ? Number(r.pi_amount_paid).toFixed(6) : "", Number(r.pi_usd_rate).toFixed(6), Number(r.refunded_usd).toFixed(2), Number(r.refunded_pi).toFixed(6), txid, r.pi_payment_id || "", `/receipt/${r.id}`].map(escapeCsvCell).join(","));
+        }
+        if (monthly.size > 0) {
+          lines.push("");
+          lines.push("MONTHLY_SUMMARY,month,completed_charges,gross_usd,gross_pi_paid,refunded_usd,net_usd");
+          for (const [mKey, b] of Array.from(monthly.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+            lines.push(["SUMMARY", mKey, String(b.count), b.usd.toFixed(2), b.piPaid.toFixed(6), b.refundedUsd.toFixed(2), Math.max(0, b.usd - b.refundedUsd).toFixed(2)].map(escapeCsvCell).join(","));
+          }
+        }
+        return new Response(lines.join("\r\n") + "\r\n", { status: 200, headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="pegpay-ledger.csv"', "X-Content-Type-Options": "nosniff" } });
       }
       const entries = filtered.map((r) => ({ ...r, customerHandle: extractCustomerHandle(r.metadata), receiptPath: `/receipt/${r.id}` }));
       return json({ entries, total: entries.length });
@@ -3757,7 +4060,7 @@ export default {
     if (path === "/v1/x402/demo" && method === "GET") {
       const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
       if (auth.error) return auth.error;
-      const proof = (request.headers.get("X-Payment-Proof") || "").trim();
+      const proof = (request.headers.get("X-Payment-Proof, X-Support-Admin-Token") || "").trim();
       if (proof) {
         const ch = await env.DB.prepare("SELECT id, status, entitlement_granted, usd_amount, pi_amount_paid FROM charges WHERE id = ? AND merchant_id = ?").bind(proof, auth.merchant.id).first();
         if (ch && ch.status === "completed" && Number(ch.entitlement_granted) === 1) {
@@ -3788,8 +4091,25 @@ export default {
       const s = await requireSession(request, env);
       if (s.error) return s.error;
       await ensureV3WorkerTables(env);
-      const rows = await env.DB.prepare("SELECT * FROM alert_channels WHERE merchant_id = ? ORDER BY created_at DESC").bind(s.session.merchant_id).all();
-      return json({ channels: rows.results ?? [] });
+      const rows = (await env.DB.prepare("SELECT * FROM alert_channels WHERE merchant_id = ? ORDER BY created_at DESC").bind(s.session.merchant_id).all()).results ?? [];
+      const channels = [];
+      for (const r of rows) {
+        if (r.type === "telegram") {
+          let masked = "••••";
+          try {
+            const raw = workerIsEncryptedVaultValue(r.target)
+              ? await workerDecryptSecret(env, r.target, workerAlertChannelVaultAad(s.session.merchant_id, "telegram"))
+              : r.target;
+            masked = workerMaskTelegramTarget(raw);
+          } catch {
+            masked = "•••• (encrypted)";
+          }
+          channels.push({ ...r, target: masked, targetMasked: true });
+        } else {
+          channels.push(r);
+        }
+      }
+      return json({ channels });
     }
     if (path === "/v1/dashboard/alerts/channels" && method === "POST") {
       const s = await requireSession(request, env);
@@ -3803,11 +4123,22 @@ export default {
         const ssrf = validateWorkerWebhookUrl(body.target);
         if (!ssrf.ok) return errJson("INVALID_WEBHOOK_URL", ssrf.reason, 400);
       }
+      let storedTarget = String(body.target).slice(0, 500);
+      let responseTarget = storedTarget;
+      if (body.type === "telegram") {
+        try {
+          storedTarget = await workerEncryptSecret(env, storedTarget, workerAlertChannelVaultAad(s.session.merchant_id, "telegram"));
+        } catch (err) {
+          if (err && err.code === "VAULT_KEY_UNCONFIGURED") return errJson("VAULT_KEY_UNCONFIGURED", err.message, 503);
+          return errJson("VAULT_ERROR", err instanceof Error ? err.message : "Could not encrypt Telegram token", 500);
+        }
+        responseTarget = workerMaskTelegramTarget(body.target);
+      }
       const id = crypto.randomUUID();
       const now = Date.now();
       await env.DB.prepare("INSERT INTO alert_channels (id, merchant_id, type, label, target, enabled, created_at, updated_at) VALUES (?,?,?,?,?,1,?,?)")
-        .bind(id, s.session.merchant_id, body.type, String(body.label).slice(0, 80), String(body.target).slice(0, 500), now, now).run();
-      return json({ channel: { id, type: body.type, label: body.label, target: body.target, enabled: 1, created_at: now } }, 201);
+        .bind(id, s.session.merchant_id, body.type, String(body.label).slice(0, 80), storedTarget, now, now).run();
+      return json({ channel: { id, type: body.type, label: body.label, target: responseTarget, ...(body.type === "telegram" ? { targetMasked: true } : {}), enabled: 1, created_at: now } }, 201);
     }
     if (path === "/v1/dashboard/alerts/test" && method === "POST") {
       const s = await requireSession(request, env);

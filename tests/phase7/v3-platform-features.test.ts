@@ -664,7 +664,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
 
     it('/docs documents /sdk/v1/pipeg.js, POST /v1/quotes, POST /v1/charges and whsec_ webhook verification', async () => {
       for (const body of [(await request(app).get('/docs')).text, workerRes['/docs'].body]) {
-        for (const s of ['/sdk/v1/pipeg.js', 'PiPeg.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PiPeg-Signature']) {
+        for (const s of ['/sdk/v1/pipeg.js', 'PegPay.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PiPeg-Signature']) {
           expect(body).toContain(s);
         }
       }
@@ -696,7 +696,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       if (fs.existsSync(clientDist)) {
         const assetsDir = path.join(clientDist, 'assets');
         const js = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n');
-        for (const s of ['Pricing & fees, upfront', 'Free / Starter', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
+        for (const s of ['Pricing & fees, upfront', 'Starter', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
         expect(js).not.toContain('$9.99/mo');
         const workerAssets = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/assets.js'), 'utf8');
         expect(workerAssets).toContain('Pricing & fees, upfront');

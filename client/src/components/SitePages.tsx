@@ -14,13 +14,14 @@ const FOOTER_LINKS: Array<[string, string]> = [
   ['/terms', 'Terms'],
   ['/privacy', 'Privacy'],
   ['/refund', 'Refunds'],
+  ['/support', 'Support'],
 ];
 
 export const SiteFooter: React.FC = () => (
   <footer className="border-t border-[#E2E8F0] pt-3 text-center">
     <nav aria-label="Footer" className="flex flex-wrap justify-center gap-x-1">
       {FOOTER_LINKS.map(([href, label]) => (
-        <a key={href} href={href} className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
+        <a key={href} href={href} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
           {label}
         </a>
       ))}
@@ -63,7 +64,7 @@ export function useProPlanLabel(): string {
     getProPlanPricing()
       .then((res) => {
         const next = res.proPlan?.display;
-        if (!cancelled && next && next.includes('π')) setLabel(next);
+        if (!cancelled && next && (next.includes('π') || next.includes('Pi'))) setLabel(next.replace(/π/g, 'Pi'));
       })
       .catch(() => {});
     return () => {
@@ -78,16 +79,20 @@ export const PricingCard: React.FC = () => {
   return (
     <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Free / Starter</strong><br /><span className="text-[13px] text-[#64748B]">0% PegPay transaction fee — you keep 100% of every Pi payment</span></span>
-        <span className="font-semibold text-[#0F172A]">0%</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#64748B]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
+        <span className="font-semibold text-[#0F172A] whitespace-nowrap">Free</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro Plan</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE}</span></span>
-        <span className="font-semibold text-[#0F172A] text-right">{proLabel}</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE} · Unlimited Live checkouts &amp; branding</span></span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">{proLabel}</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate during checkout</span></span>
-        <span className="font-semibold text-[#0F172A]">+2%</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#64748B]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">$49/mo</span>
+      </div>
+      <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
+        <span className="font-semibold text-[#0F172A] whitespace-nowrap">+2%</span>
       </div>
     </section>
   );

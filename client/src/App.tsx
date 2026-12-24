@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
 import { authenticateWithPi, authenticateWithPiOnPageLoad, isPiSdkLoaded, recordSignInExchange } from './utils/piPayments';
 import { PiDebugPage } from './components/PiDebugPage';
+import { SupportPage } from './components/SupportPage';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
@@ -48,7 +49,7 @@ declare global {
 
 type PublicRoute =
   | { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
-  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'home' | 'not_found' | 'pi_debug'; param: string };
+  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'support' | 'home' | 'not_found' | 'pi_debug'; param: string };
 
 // Known SPA routes only. Anything else renders the styled "Page not found" view
 // (the server also answers unknown paths with HTTP 404).
@@ -60,6 +61,7 @@ function resolvePublicRoute(): PublicRoute {
   if (path === '/docs') return { type: 'docs', param: '' };
   if (path === '/checkout') return { type: 'checkout_preview', param: '' };
   if (path === '/refund') return { type: 'refund', param: '' };
+  if (path === '/support') return { type: 'support', param: '' };
   if (path === '/pos') return { type: 'pos_terminal', param: '' };
   if (path === '/pi-debug') return { type: 'pi_debug', param: '' };
   const posPayMatch = path.match(/^\/pay\/pos\/([^/]+)$/);
@@ -84,6 +86,7 @@ export default function App() {
   if (publicRoute.type === 'docs') return <DocsPage />;
   if (publicRoute.type === 'checkout_preview') return <SandboxCheckoutPreviewPage />;
   if (publicRoute.type === 'refund') return <RefundPolicyPage />;
+  if (publicRoute.type === 'support') return <SupportPage />;
   if (publicRoute.type === 'pi_debug') return <PiDebugPage />;
   if (publicRoute.type === 'not_found') return <NotFoundPage />;
   return <MerchantShell />;
@@ -153,20 +156,29 @@ const MerchantShell: React.FC = () => {
     let cancelled = false;
     const alreadySignedIn = isLoggedIn();
     if (!alreadySignedIn) setSigningIn(true);
-    authenticateWithPiOnPageLoad()
+    let timeoutId: number | undefined;
+    const withTimeout = new Promise<{ accessToken?: string }>((resolve, reject) => {
+      timeoutId = window.setTimeout(() => {
+        reject(new Error('Open in Pi Browser to sign in with Pi Wallet, or try again.'));
+      }, 4500);
+      authenticateWithPiOnPageLoad().then(resolve, reject);
+    });
+    withTimeout
       .then(async (auth) => {
         if (cancelled || alreadySignedIn) return;
         await completePiSignIn(auth);
       })
       .catch((e: unknown) => {
         if (cancelled || alreadySignedIn) return;
-        setAuthError(e instanceof Error ? e.message : 'Sign-in could not complete.');
+        setAuthError(e instanceof Error ? e.message : 'Open in Pi Browser to sign in with Pi Wallet, or try again.');
       })
       .finally(() => {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
         if (!cancelled) setSigningIn(false);
       });
     return () => {
       cancelled = true;
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -174,15 +186,27 @@ const MerchantShell: React.FC = () => {
   const handlePiSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
+    if (!isPiSdkLoaded()) {
+      setSigningIn(false);
+      setAuthError('Open in Pi Browser to sign in with Pi Wallet, or try again.');
+      return;
+    }
+    let timeoutId: number | undefined;
     try {
-      const auth = await authenticateWithPi();
+      const auth = await new Promise<{ accessToken?: string }>((resolve, reject) => {
+        timeoutId = window.setTimeout(() => {
+          reject(new Error('Open in Pi Browser to sign in with Pi Wallet, or try again.'));
+        }, 5500);
+        authenticateWithPi().then(resolve, reject);
+      });
       if (!auth?.accessToken) {
         throw new Error('Pi Wallet did not return an access token. Please try again.');
       }
       await completePiSignIn(auth);
     } catch (e) {
-      setAuthError(e instanceof Error ? e.message : 'Sign-in could not complete.');
+      setAuthError(e instanceof Error ? e.message : 'Open in Pi Browser to sign in with Pi Wallet, or try again.');
     } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       setSigningIn(false);
     }
   };
@@ -535,7 +559,7 @@ const MerchantShell: React.FC = () => {
         open={accountSheetOpen}
         onClose={() => setAccountSheetOpen(false)}
         title={merchantName}
-        subtitle={`@${me?.piUsername ?? 'pioneer'} · ${me?.tier === 'pro' ? 'PegPay Pro' : 'Free plan'}`}
+        subtitle={`@${me?.piUsername ?? 'pioneer'} · ${me?.tier === 'studio' ? 'PegPay Studio' : me?.tier === 'pro' ? 'PegPay Pro' : 'Starter plan'}`}
       >
         <div className="space-y-4">
           <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
@@ -554,13 +578,20 @@ const MerchantShell: React.FC = () => {
                 <div className="min-w-0">
                   <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Billing, invoices &amp; plans</p>
                   <p className="text-[12px] text-[var(--pp-ink-muted)]">
-                    {me?.tier === 'pro' ? 'PegPay Pro active' : 'Free tier · Upgrade to Pro'}
+                    {me?.tier === 'studio' ? 'PegPay Studio active' : me?.tier === 'pro' ? 'PegPay Pro active' : 'Starter (Free) · Upgrade to Pro or Studio'}
                   </p>
                 </div>
               </div>
               <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)] shrink-0" />
             </button>
 
+            <a
+              href="/support"
+              className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between text-[15px] font-semibold text-[#0F6B70] hover:bg-[#F8FAFC]"
+            >
+              <span>Help &amp; feedback</span>
+              <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)]" />
+            </a>
             <a
               href="/terms"
               className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between text-[15px] font-medium text-[var(--pp-ink-primary)] hover:bg-[#F8FAFC]"

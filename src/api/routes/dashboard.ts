@@ -35,7 +35,20 @@ import {
 } from '../../merchants/service';
 import { getCurrentUsage } from '../../metering/service';
 import { getPriceService } from '../../price/service';
-import { quoteProPlan, PRO_PLAN_USD_VALUE, PRO_PLAN_BUFFER, SAAS_TIERS } from '../../billing/pro-plan';
+import {
+  quoteProPlan,
+  quoteStudioPlan,
+  PRO_PLAN_USD_VALUE,
+  STUDIO_PLAN_USD_VALUE,
+  PRO_PLAN_BUFFER,
+  SAAS_TIERS,
+  PLAN_CYCLE_MS,
+  TIER_LIMITS,
+  getEffectiveTier,
+  isPaidTier,
+  currentUtcMonthStartMs,
+  type SubscriptionTier,
+} from '../../billing/pro-plan';
 import { getMerchantPiAppStatus } from '../../merchants/pi-vault';
 import { createQuote } from '../../pegging/quotes';
 import { computePiDenomination } from '../../pegging/compute';
@@ -59,9 +72,77 @@ const signInSchema = z.object({
   accessToken: z.string().min(1),
 });
 
+
+function getMerchantTierAndBranding(merchantId: string | null) {
+  if (!merchantId) {
+    return {
+      effective: getEffectiveTier('free', null),
+      branding: { logoUrl: null as string | null, accentColor: null as string | null, thankYou: null as string | null },
+    };
+  }
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT subscription_tier, tier_expires_at, brand_logo_url, brand_accent_color, brand_thank_you
+         FROM merchants WHERE id=?`,
+    )
+    .get(merchantId) as
+    | {
+        subscription_tier: string | null;
+        tier_expires_at: number | null;
+        brand_logo_url: string | null;
+        brand_accent_color: string | null;
+        brand_thank_you: string | null;
+      }
+    | undefined;
+  const effective = getEffectiveTier(row?.subscription_tier ?? 'free', row?.tier_expires_at ?? null);
+  return {
+    effective,
+    branding: {
+      logoUrl: row?.brand_logo_url ?? null,
+      accentColor: row?.brand_accent_color ?? null,
+      thankYou: row?.brand_thank_you ?? null,
+    },
+  };
+}
+
+function validateBrandingInput(input: { logoUrl?: string | null; accentColor?: string | null; thankYou?: string | null }) {
+  let logoUrl: string | null = null;
+  if (input.logoUrl != null && String(input.logoUrl).trim() !== '') {
+    const raw = String(input.logoUrl).trim();
+    if (raw.length > 500) throw new Error('Brand logo URL must be 500 characters or fewer');
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error('Brand logo URL must be a valid https:// URL');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Brand logo URL must start with https://');
+    }
+    logoUrl = parsed.toString();
+  }
+  let accentColor: string | null = null;
+  if (input.accentColor != null && String(input.accentColor).trim() !== '') {
+    const raw = String(input.accentColor).trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(raw)) {
+      throw new Error('Brand accent color must be a 6-digit hex color (e.g. #0F6B70)');
+    }
+    accentColor = raw.toUpperCase();
+  }
+  let thankYou: string | null = null;
+  if (input.thankYou != null && String(input.thankYou).trim() !== '') {
+    const raw = String(input.thankYou).trim();
+    if (raw.length > 240) throw new Error('Custom thank-you message must be 240 characters or fewer');
+    thankYou = raw;
+  }
+  return { logoUrl, accentColor, thankYou };
+}
+
 const upgradeSchema = z.object({
   piPaymentId: z.string().min(1),
-  txid: z.string().min(1).optional(), // supplied after Pi blockchain confirmation
+  txid: z.string().optional(),
+  plan: z.enum(['pro', 'studio']).optional(),
 });
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
@@ -142,8 +223,8 @@ router.post(
        ON CONFLICT(pi_uid) DO UPDATE SET merchant_id=excluded.merchant_id, pi_username=excluded.pi_username, updated_at=excluded.updated_at`,
     ).run(identity.uid, merchantId, identity.username, nowMs(), nowMs());
 
-    const merchantRow = db.prepare(`SELECT status, subscription_tier FROM merchants WHERE id=?`).get(merchantId) as
-      | { status: string; subscription_tier: string | null }
+    const merchantRow = db.prepare(`SELECT status, subscription_tier, tier_expires_at FROM merchants WHERE id=?`).get(merchantId) as
+      | { status: string; subscription_tier: string | null; tier_expires_at: number | null }
       | undefined;
     if (merchantRow?.status === 'suspended') {
       res.status(403).json({ error: { code: 'MERCHANT_SUSPENDED', message: 'This merchant account is suspended' } });
@@ -154,7 +235,8 @@ router.post(
     const proRecord = db
       .prepare(`SELECT tier FROM pi_sessions WHERE pi_uid=? AND tier='pro' LIMIT 1`)
       .get(identity.uid) as { tier: string } | undefined;
-    const tier = proRecord || merchantRow?.subscription_tier === 'pro' ? 'pro' as const : 'free' as const;
+    const eff = getEffectiveTier(merchantRow?.subscription_tier ?? (proRecord ? 'pro' : 'free'), merchantRow?.tier_expires_at ?? null);
+    const tier: SubscriptionTier = eff.tier;
 
     // Invalidate old sessions for this Pi user (one active session per user)
     const oldSession = getSessionByPiUid(identity.uid);
@@ -227,9 +309,29 @@ router.get(
     const session = req.pipegSession!;
     const merchant = session.merchantId ? getMerchant(session.merchantId) : null;
     const piApp = session.merchantId ? getMerchantPiAppStatus(getDb(), session.merchantId) : null;
+    const { effective, branding } = getMerchantTierAndBranding(session.merchantId);
+    const effectiveTier: SubscriptionTier = session.merchantId ? effective.tier : session.tier;
+    const db = getDb();
+    const liveThisMonth = session.merchantId
+      ? Number(
+          (
+            db
+              .prepare(
+                `SELECT COUNT(*) AS cnt FROM charges WHERE merchant_id=? AND mode='live' AND created_at >= ?`,
+              )
+              .get(session.merchantId, currentUtcMonthStartMs()) as { cnt: number } | undefined
+          )?.cnt ?? 0,
+        )
+      : 0;
     res.json({
       piUsername: session.piUsername,
-      tier: session.tier,
+      tier: effectiveTier,
+      tierExpiresAt: effective.tierExpiresAt,
+      daysRemaining: effective.daysRemaining,
+      isExpired: effective.isExpired,
+      limits: TIER_LIMITS[effectiveTier],
+      liveCheckoutsThisMonth: liveThisMonth,
+      branding,
       expiresAt: session.expiresAt,
       merchant,
       piApp,
@@ -343,6 +445,7 @@ router.get(
       quoteBufferPercent: 2,
       quoteLockSeconds: getConfig_().QUOTE_TTL_SECONDS,
       proPlan: quoteProPlan(piUsdRate, source),
+      studioPlan: quoteStudioPlan(piUsdRate, source),
       tiers: SAAS_TIERS,
     });
   }),
@@ -543,20 +646,37 @@ router.get(
     const usage = getCurrentUsage(session.merchantId);
     const merchant = getMerchant(session.merchantId);
 
-    // Tier limits for display
-    const limits = {
-      free: { rpm: 60, webhooks: false, priceLockTtl: false },
-      pro: { rpm: 300, webhooks: true, priceLockTtl: true },
-    };
+    const { effective } = getMerchantTierAndBranding(session.merchantId);
+    const liveThisMonth = Number(
+      (
+        getDb()
+          .prepare(`SELECT COUNT(*) AS cnt FROM charges WHERE merchant_id=? AND mode='live' AND created_at >= ?`)
+          .get(session.merchantId, currentUtcMonthStartMs()) as { cnt: number } | undefined
+      )?.cnt ?? 0,
+    );
+    const limits = TIER_LIMITS[effective.tier];
 
     res.json({
-      usage,
+      usage: { ...usage, feeUsd: 0, liveCheckoutsThisMonth: liveThisMonth },
       merchant: {
         rateLimitTier: merchant.rateLimitTier,
-        subscriptionTier: merchant.subscriptionTier,
+        subscriptionTier: effective.tier,
+        tierExpiresAt: effective.tierExpiresAt,
+        daysRemaining: effective.daysRemaining,
+        isExpired: effective.isExpired,
       },
-      tierLimits: limits[session.tier],
-      sessionTier: session.tier,
+      tierLimits: {
+        rpm: limits.rpm,
+        webhooks: true,
+        maxWebhooks: limits.maxWebhooks,
+        liveCheckoutsPerMonth: limits.liveCheckoutsPerMonth,
+        branding: limits.branding,
+        accountingExport: limits.accountingExport,
+        invoiceReminders: limits.invoiceReminders,
+        x402: limits.x402,
+        priceLockTtl: isPaidTier(effective.tier),
+      },
+      sessionTier: effective.tier,
     });
   }),
 );
@@ -577,8 +697,12 @@ router.post(
   asyncHandler(async (req, res) => {
     const session = req.pipegSession!;
 
-    if (session.tier === 'pro') {
-      res.json({ success: false, message: 'Already on Pro tier' });
+    const requestedPlan: 'pro' | 'studio' = req.body?.plan === 'studio' ? 'studio' : 'pro';
+    const isRenew = Boolean(req.body?.renew);
+    const { effective } = getMerchantTierAndBranding(session.merchantId);
+
+    if (!isRenew && effective.tier === requestedPlan && !effective.isExpired) {
+      res.json({ success: false, message: `Already on ${requestedPlan === 'studio' ? 'Studio' : 'Pro'} tier` });
       return;
     }
 
@@ -587,10 +711,13 @@ router.post(
       return;
     }
 
-    // Pi-denominated quote: integer cents/stroops, buffer 0 so the merchant pays the $14.99 USD value in Pi.
+    const planUsdValue = requestedPlan === 'studio' ? STUDIO_PLAN_USD_VALUE : PRO_PLAN_USD_VALUE;
+    const planLabel = requestedPlan === 'studio' ? 'Studio' : 'Pro';
+
+    // Pi-denominated quote: integer cents/stroops, buffer 0 so the merchant pays the exact USD value in Pi.
     const quote = await createQuote({
       merchantId: session.merchantId,
-      usdAmount: PRO_PLAN_USD_VALUE,
+      usdAmount: planUsdValue,
       bufferOverride: PRO_PLAN_BUFFER,
     });
     const denom = computePiDenomination(quote.usdAmount, quote.piUsdRate, quote.buffer);
@@ -598,19 +725,21 @@ router.post(
     const stroops = denom.stroops.toString();
     const proQuote = {
       id: quote.id,
+      plan: requestedPlan,
       piAmount,
       stroops,
       currency: 'PI' as const,
-      usdValue: PRO_PLAN_USD_VALUE,
+      usdValue: planUsdValue,
       buffer: quote.buffer,
       piUsdRate: quote.piUsdRate,
       expiresAt: quote.expiresAt,
     };
     const paymentDescriptor = {
       amount: piAmount,
-      memo: 'PegPay Pro subscription',
+      memo: `PegPay ${planLabel} subscription (30 days)`,
       metadata: {
         type: 'pipeg_pro_upgrade',
+        plan: requestedPlan,
         currency: 'PI',
         quoteId: quote.id,
         piUid: session.piUid,
@@ -622,19 +751,20 @@ router.post(
 
     if (isMock) {
       const mockPaymentId = `mock_upgrade_${uuidv4()}`;
-      await completeMockUpgrade(session.piUid, session.id, mockPaymentId, piAmount);
+      const tierExpiresAt = await completeMockUpgrade(session.piUid, session.id, mockPaymentId, piAmount, requestedPlan);
 
       res.json({
         success: true,
         mock: true,
-        message: 'Dev mode: upgrade auto-completed',
+        message: `Dev mode: ${planLabel} upgrade auto-completed`,
         paymentId: mockPaymentId,
-        newTier: 'pro',
+        newTier: requestedPlan,
+        tierExpiresAt,
         piAmount,
         stroops,
         currency: 'PI',
-        usdValue: PRO_PLAN_USD_VALUE,
-        usdAmount: PRO_PLAN_USD_VALUE,
+        usdValue: planUsdValue,
+        usdAmount: planUsdValue,
         quote: proQuote,
         paymentDescriptor,
       });
@@ -644,13 +774,14 @@ router.post(
     res.json({
       success: true,
       mock: false,
-      message: 'Open Pi SDK with the paymentDescriptor to pay the Pro plan in Pi',
+      message: `Open Pi SDK with the paymentDescriptor to pay the ${planLabel} plan in Pi`,
       paymentDescriptor,
+      plan: requestedPlan,
       piAmount,
       stroops,
       currency: 'PI',
-      usdValue: PRO_PLAN_USD_VALUE,
-      usdAmount: PRO_PLAN_USD_VALUE,
+      usdValue: planUsdValue,
+      usdAmount: planUsdValue,
       quote: proQuote,
     });
   }),
@@ -682,9 +813,10 @@ router.post(
     }
     const isMock = cfg.NODE_ENV !== 'production' && (cfg.PI_PRICE_SOURCE === 'mock' || cfg.NODE_ENV === 'test' || body.piPaymentId.startsWith('mock_'));
 
+    const targetPlan: 'pro' | 'studio' = body.plan === 'studio' ? 'studio' : 'pro';
     if (isMock) {
-      await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0);
-      res.json({ success: true, newTier: 'pro', paymentId: body.piPaymentId });
+      const tierExpiresAt = await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0, targetPlan);
+      res.json({ success: true, newTier: targetPlan, tierExpiresAt, paymentId: body.piPaymentId });
       return;
     }
 
@@ -697,8 +829,8 @@ router.post(
       await piClient.approvePayment(body.piPaymentId);
     }
 
-    await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0);
-    res.json({ success: true, newTier: 'pro', paymentId: body.piPaymentId });
+    const tierExpiresAt = await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0, targetPlan);
+    res.json({ success: true, newTier: targetPlan, tierExpiresAt, paymentId: body.piPaymentId });
   }),
 );
 
@@ -774,9 +906,16 @@ function getConfig_() {
   return getConfig();
 }
 
-async function completeMockUpgrade(piUid: string, _sessionId: string, paymentId: string, piAmount: number): Promise<void> {
+async function completeMockUpgrade(
+  piUid: string,
+  _sessionId: string,
+  paymentId: string,
+  piAmount: number,
+  plan: 'pro' | 'studio' = 'pro',
+): Promise<number> {
   const db = getDb();
   const { upgradeSessionsForUid } = await import('../../auth/session-store');
+  const now = nowMs();
 
   // Record the upgrade
   db.exec(`
@@ -791,20 +930,83 @@ async function completeMockUpgrade(piUid: string, _sessionId: string, paymentId:
   db.prepare(
     `INSERT OR IGNORE INTO pro_upgrades (id, pi_uid, pi_payment_id, pi_amount, upgraded_at)
      VALUES (?,?,?,?,?)`,
-  ).run(uuidv4(), piUid, paymentId, piAmount, nowMs());
+  ).run(uuidv4(), piUid, paymentId, piAmount, now);
 
-  // Upgrade the merchant's rate limit tier
+  // Upgrade the merchant's rate limit tier + 30-day cycle expiry
   const session = db
     .prepare(`SELECT merchant_id FROM pi_sessions WHERE pi_uid=? LIMIT 1`)
     .get(piUid) as { merchant_id: string } | undefined;
 
+  let tierExpiresAt = now + PLAN_CYCLE_MS;
   if (session?.merchant_id) {
-    db.prepare(`UPDATE merchants SET rate_limit_tier='premium', subscription_tier='pro', updated_at=? WHERE id=?`)
-      .run(nowMs(), session.merchant_id);
+    const existing = db
+      .prepare(`SELECT tier_expires_at FROM merchants WHERE id=?`)
+      .get(session.merchant_id) as { tier_expires_at: number | null } | undefined;
+    const base = existing?.tier_expires_at && existing.tier_expires_at > now ? existing.tier_expires_at : now;
+    tierExpiresAt = base + PLAN_CYCLE_MS;
+    const rlTier = plan === 'studio' ? 'enterprise' : 'premium';
+    db.prepare(
+      `UPDATE merchants SET rate_limit_tier=?, subscription_tier=?, tier_expires_at=?, updated_at=? WHERE id=?`,
+    ).run(rlTier, plan, tierExpiresAt, now, session.merchant_id);
   }
 
   // Upgrade all active sessions for this Pi user
-  upgradeSessionsForUid(piUid);
+  upgradeSessionsForUid(piUid, plan);
+  return tierExpiresAt;
 }
+
+
+// ── Dashboard: Pro+ Custom Checkout & Receipt Branding ───────────────────────
+
+router.get(
+  '/v1/dashboard/branding',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const session = req.pipegSession!;
+    const { effective, branding } = getMerchantTierAndBranding(session.merchantId);
+    res.json({
+      branding,
+      allowed: isPaidTier(effective.tier),
+      tier: effective.tier,
+    });
+  }),
+);
+
+router.put(
+  '/v1/dashboard/branding',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const session = req.pipegSession!;
+    if (!session.merchantId) {
+      res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } });
+      return;
+    }
+    const { effective } = getMerchantTierAndBranding(session.merchantId);
+    if (!isPaidTier(effective.tier)) {
+      res.status(402).json({
+        error: {
+          code: 'TIER_UPGRADE_REQUIRED',
+          message: 'Custom checkout & receipt branding requires PegPay Pro or Studio.',
+          upgradeUrl: '/pricing',
+        },
+      });
+      return;
+    }
+    let validated: { logoUrl: string | null; accentColor: string | null; thankYou: string | null };
+    try {
+      validated = validateBrandingInput(req.body ?? {});
+    } catch (e) {
+      res.status(400).json({
+        error: { code: 'INVALID_BRANDING', message: e instanceof Error ? e.message : 'Invalid branding settings' },
+      });
+      return;
+    }
+    const db = getDb();
+    db.prepare(
+      `UPDATE merchants SET brand_logo_url=?, brand_accent_color=?, brand_thank_you=?, updated_at=? WHERE id=?`,
+    ).run(validated.logoUrl, validated.accentColor, validated.thankYou, nowMs(), session.merchantId);
+    res.json({ branding: validated, saved: true });
+  }),
+);
 
 export { router as dashboardRouter };
