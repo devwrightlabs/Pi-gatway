@@ -4,6 +4,7 @@ import { consumeQuote } from '../pegging/quotes';
 import { QuoteExpiredError } from '../pegging/types';
 import { proportionalRefundPi, sumUsdCentsExact, centsToUsd, usdToCents } from '../pegging/compute';
 import { getPiClient } from './pi-client';
+import { resolveMerchantPiApiKey, type PiKeyMode } from '../merchants/pi-vault';
 import {
   Charge,
   ChargeStatus,
@@ -139,9 +140,14 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
     if (q && q.expires_at < nowMs()) throw new QuoteExpiredError(existing.quote_id);
   }
 
+  // Resolve merchant's encrypted Pi API key for this charge's mode (fallback: env.PI_API_KEY)
+  const chargeMode: PiKeyMode = ((existing as unknown as { mode?: string }).mode === 'test') ? 'test' : 'live';
+  const resolvedKey = resolveMerchantPiApiKey(db, input.merchantId, chargeMode);
+  const apiKeyOverride = resolvedKey.apiKey ?? undefined;
+
   // Verify payment with Pi Network API and enforce strict amount check (fail closed)
   const piClient = getPiClient();
-  const piRecord = await piClient.getPayment(input.piPaymentId);
+  const piRecord = await piClient.getPayment(input.piPaymentId, apiKeyOverride);
   if (!piRecord || typeof piRecord.amount !== 'number' || !Number.isFinite(piRecord.amount)) {
     throw new PaymentVerificationError(`Pi payment ${input.piPaymentId} could not be verified`);
   }
@@ -149,7 +155,7 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
     throw new UnderpaymentError(existing.pi_amount_quoted, piRecord.amount);
   }
 
-  await piClient.approvePayment(input.piPaymentId);
+  await piClient.approvePayment(input.piPaymentId, apiKeyOverride);
 
   const approveTxn = db.transaction((): DbCharge => {
     const row = requireCharge(db, input.chargeId, input.merchantId);
@@ -226,9 +232,14 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
     );
   }
 
+  // Resolve merchant's encrypted Pi API key for this charge's mode (fallback: env.PI_API_KEY)
+  const chargeMode: PiKeyMode = ((preRow as unknown as { mode?: string }).mode === 'test') ? 'test' : 'live';
+  const resolvedKey = resolveMerchantPiApiKey(db, input.merchantId, chargeMode);
+  const apiKeyOverride = resolvedKey.apiKey ?? undefined;
+
   // Verify with Pi Network API (fail closed) and cross-check verified on-chain amount
   const piClient = getPiClient();
-  const piRecord = await piClient.completePayment(input.piPaymentId, input.txid);
+  const piRecord = await piClient.completePayment(input.piPaymentId, input.txid, apiKeyOverride);
   const verifiedAmount = typeof piRecord?.amount === 'number' && Number.isFinite(piRecord.amount)
     ? piRecord.amount
     : input.paidPiAmount;

@@ -35,7 +35,8 @@ import {
 } from '../../merchants/service';
 import { getCurrentUsage } from '../../metering/service';
 import { getPriceService } from '../../price/service';
-import { quoteProPlan, PRO_PLAN_USD_VALUE, PRO_PLAN_BUFFER } from '../../billing/pro-plan';
+import { quoteProPlan, PRO_PLAN_USD_VALUE, PRO_PLAN_BUFFER, SAAS_TIERS } from '../../billing/pro-plan';
+import { getMerchantPiAppStatus } from '../../merchants/pi-vault';
 import { createQuote } from '../../pegging/quotes';
 import { computePiDenomination } from '../../pegging/compute';
 import { getDb, nowMs } from '../../db';
@@ -225,11 +226,13 @@ router.get(
   asyncHandler(async (req, res) => {
     const session = req.pipegSession!;
     const merchant = session.merchantId ? getMerchant(session.merchantId) : null;
+    const piApp = session.merchantId ? getMerchantPiAppStatus(getDb(), session.merchantId) : null;
     res.json({
       piUsername: session.piUsername,
       tier: session.tier,
       expiresAt: session.expiresAt,
       merchant,
+      piApp,
     });
   }),
 );
@@ -290,8 +293,8 @@ router.get(
       const base = computePiDenomination(usdAmount, price.piUsdRate, 0);
       const protectedDenom = computePiDenomination(usdAmount, price.piUsdRate, 0.02);
       const protectionStroops = protectedDenom.stroops > base.stroops ? protectedDenom.stroops - base.stroops : 0n;
-      const networkFeeStroops = 100_000n; // 0.01 Pi
-      const totalStroops = protectedDenom.stroops + networkFeeStroops;
+      const networkFeeStroops = 100_000n; // 0.01 Pi (paid separately to Pi Network, never added to merchant total)
+      const totalStroops = protectedDenom.stroops;
       res.json({
         usdAmount: Math.round(usdAmount * 100) / 100,
         usdCents: Math.round(usdAmount * 100),
@@ -307,7 +310,7 @@ router.get(
         networkFeeStroops: networkFeeStroops.toString(),
         totalPi: Number(totalStroops) / 10_000_000,
         totalStroops: totalStroops.toString(),
-        lockSeconds: 600,
+        lockSeconds: getConfig_().QUOTE_TTL_SECONDS,
       });
     } catch {
       res.status(503).json({
@@ -336,9 +339,11 @@ router.get(
       source = null;
     }
     res.json({
-      platformFeePercent: 1,
+      platformFeePercent: 0,
       quoteBufferPercent: 2,
+      quoteLockSeconds: getConfig_().QUOTE_TTL_SECONDS,
       proPlan: quoteProPlan(piUsdRate, source),
+      tiers: SAAS_TIERS,
     });
   }),
 );

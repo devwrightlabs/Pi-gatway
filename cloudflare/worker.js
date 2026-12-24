@@ -138,7 +138,7 @@ function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
   return scaledToNumber(micro, 6);
 }
 
-const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    root.PiPeg = factory();\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(/\\/+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
+const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    var __pp = factory(); root.PegPay = __pp; root.PiPeg = __pp;\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(/\\/+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
 
 function buildCorsHeaders(req) {
   const origin = req?.headers?.get?.("Origin") || "";
@@ -395,6 +395,7 @@ const PAGE_CSS = [
     "code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.9em;overflow-wrap:anywhere}",
     "p code,li code{background:#F1F5F9;padding:1px 5px;border-radius:4px;color:#0F172A}",
     "a{color:#0F6B70}",
+  "p a,li a,section a:not(.cta):not(.quiet){display:inline-flex;align-items:center;min-height:44px;padding:0 2px}",
     ".cta{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;border:0;border-radius:16px;background:#0F6B70;color:#fff;font-size:16px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px;font-family:inherit}",
     ".cta:hover{background:#0D5C63}",
     ".quiet{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;color:#475569;font-size:15px;font-weight:500;text-decoration:none;background:none;border:0}",
@@ -439,67 +440,69 @@ function renderPublicShell(title, bodyHtml, headerBack) {
     ].join('\n');
 }
 const PRICING_BODY = [
-    '<h1>Simple, upfront pricing</h1>',
-    '<p class="lead">Every fee is shown here before you sign up. No hidden charges.</p>',
-    '<section class="sand" aria-label="Pricing and fees">',
-    '  <div class="row"><span class="k"><strong>Free / Starter</strong><br /><span class="muted">Platform fee per completed payment</span></span><span class="v">1%</span></div>',
-    '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
-    '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate during checkout</span></span><span class="v">+2%</span></div>',
-    '</section>',
-    '<section class="card">',
-    '  <h2>Free / Starter — 1% per completed payment</h2>',
-    '  <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes. No setup fee.</p>',
-    '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
-    '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
-    '  <h2>Quote Protection — +2% volatility buffer</h2>',
-    '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
-    '  <h2>Refunds</h2>',
-    '  <p>Refunds are recorded by the merchant and paid out manually in Pi. Read the <a href="/refund">Refund Policy</a> or the full <a href="/terms">Terms of Service</a>.</p>',
-    '</section>',
-    '<a class="cta" href="/">Sign in with Pi</a>',
-    '<a class="quiet" href="/checkout">See a sandbox checkout preview</a>',
-    '<script src="/pro-plan-price.js" defer></script>',
+  '<h1>Simple, upfront pricing</h1>',
+  '<p class="lead">Every fee is shown here before you sign up. No hidden charges.</p>',
+  '<section class="sand" aria-label="Pricing and fees">',
+  '  <div class="row"><span class="k"><strong>Transaction fee</strong><br /><span class="muted">0% PegPay transaction fee — funds settle directly from customer Pi Wallet to your Pi Developer Portal app wallet</span></span><span class="v">0%</span></div>',
+  '  <div class="row"><span class="k"><strong>Starter</strong><br /><span class="muted">Unlimited Test Mode (sandbox.minepi.com), up to 25 Live checkouts/mo, hosted links, 1 webhook</span></span><span class="v">Free</span></div>',
+  '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v">$49/mo</span></div>',
+  '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate for 90s (1:30) during checkout</span></span><span class="v">+2%</span></div>',
+  '</section>',
+  '<section class="card">',
+  '  <h2>Pure SaaS Pricing — 0% PegPay transaction fee</h2>',
+  '  <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99 USD value · paid in Pi), or scale with Studio ($49/mo).</p>',
+  '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
+  '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
+  '  <h2>Quote Protection — +2% volatility buffer</h2>',
+  '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
+  '  <h2>Refunds</h2>',
+  '  <p>Refunds are recorded by the merchant and paid out manually in Pi. Read the <a href="/refund">Refund Policy</a> or the full <a href="/terms">Terms of Service</a>.</p>',
+  '</section>',
+  '<a class="cta" href="/">Sign in with Pi</a>',
+  '<a class="quiet" href="/checkout">See a sandbox checkout preview</a>',
+  '<script src="/pro-plan-price.js" defer></script>',
 ].join('\n');
 const DOCS_BODY = [
-    '<h1>Quickstart &amp; SDK docs</h1>',
-    '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
-    '<section class="card">',
-    '  <h2>1. Get your API keys</h2>',
-    '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
-    '  <h2>2. Browser SDK — <code>/sdk/v1/pipeg.js</code></h2>',
-    '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
-    '&lt;script&gt;',
-    "  PiPeg.init({ publishableKey: 'pk_test_...' });",
-    '  PiPeg.pay({',
-    '    usdAmount: 10,',
-    "    memo: 'Order #1234',",
-    "    onSuccess: function (res) { console.log('paid', res); },",
-    "    onCancel: function () { console.log('cancelled'); }",
-    '  });',
-    '&lt;/script&gt;</pre>',
-    "  <p class=\"muted\"><code>PiPeg.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/pipeg-embed.js</code> is an alias of the same SDK.</p>",
-    '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
-    '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
-    '  -H "Authorization: Bearer sk_test_..." \\',
-    '  -H "Content-Type: application/json" \\',
-    "  -d '{ \"usdAmount\": 10.00 }'</pre>",
-    '  <p>Returns the Pi amount at the live median rate with the +2% volatility buffer applied, plus an expiry time.</p>',
-    '  <h2>4. Create a charge — <code>POST /v1/charges</code></h2>',
-    '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/charges \\',
-    '  -H "Authorization: Bearer sk_test_..." \\',
-    '  -H "Content-Type: application/json" \\',
-    "  -d '{ \"quoteId\": \"QUOTE_ID\" }'</pre>",
-    '  <p>Approve and complete the Pi payment server-side with <code>POST /v1/charges/:id/approve</code> and <code>POST /v1/charges/:id/complete</code>. PegPay verifies every payment with Pi Network before marking it complete.</p>',
-    '  <h2>5. Verify webhooks</h2>',
-    '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries an <code>X-PiPeg-Signature</code> header. The header looks like <code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>. Recompute the HMAC-SHA256 of <code>t + "." + raw request body</code> with your <code>whsec_</code> secret, compare it in constant time, and reject deliveries whose <code>t</code> is more than 5 minutes old (replay protection).</p>',
-    "  <pre>const [tPart, v1Part] = signatureHeader.split(',');\nconst t = tPart.slice(2);\nconst expected = 'v1=' + crypto",
-    "  .createHmac('sha256', whsecSecret)",
-    "  .update(t + '.' + rawBody).digest('hex');",
-    'const ok = crypto.timingSafeEqual(',
-    '  Buffer.from(v1Part),',
-    '  Buffer.from(expected));</pre>',
-    '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, the Pro plan ($14.99 USD value · paid in Pi), and +2% quote buffer.</p>',
-    '</section>',
+  '<h1>Quickstart &amp; SDK docs</h1>',
+  '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  '<section class="card">',
+  '  <h2>1. Get your API keys</h2>',
+  '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
+  '  <h2>2. Browser SDK — <code>/sdk/v1/pegpay.js</code></h2>',
+  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
+  '&lt;script&gt;',
+  "  PiPeg.init({ publishableKey: 'pk_test_...' });",
+  '  PiPeg.pay({',
+  '    usdAmount: 10,',
+  "    memo: 'Order #1234',",
+  "    onSuccess: function (res) { console.log('paid', res); },",
+  "    onCancel: function () { console.log('cancelled'); }",
+  '  });',
+  '&lt;/script&gt;</pre>',
+  "  <p class=\"muted\"><code>PiPeg.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/pipeg-embed.js</code> is an alias of the same SDK.</p>",
+  '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
+  '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
+  '  -H "Authorization: Bearer sk_test_..." \\',
+  '  -H "Content-Type: application/json" \\',
+  "  -d '{ \"usdAmount\": 10.00 }'</pre>",
+  '  <p>Returns the Pi amount at the live median rate with the +2% volatility buffer applied, plus an expiry time.</p>',
+  '  <h2>4. Create a charge — <code>POST /v1/charges</code></h2>',
+  '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/charges \\',
+  '  -H "Authorization: Bearer sk_test_..." \\',
+  '  -H "Content-Type: application/json" \\',
+  "  -d '{ \"quoteId\": \"QUOTE_ID\" }'</pre>",
+  '  <p>Approve and complete the Pi payment server-side with <code>POST /v1/charges/:id/approve</code> and <code>POST /v1/charges/:id/complete</code>. PegPay verifies every payment with Pi Network before marking it complete.</p>',
+  '  <h2>5. Verify webhooks</h2>',
+  '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries both <code>X-PegPay-Signature</code> and <code>X-PiPeg-Signature</code> headers. The header looks like <code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>. Recompute the HMAC-SHA256 of <code>t + "." + raw request body</code> with your <code>whsec_</code> secret, compare it in constant time, and reject deliveries whose <code>t</code> is more than 5 minutes old (replay protection).</p>',
+  "  <pre>const [tPart, v1Part] = signatureHeader.split(',');\nconst t = tPart.slice(2);\nconst expected = 'v1=' + crypto",
+  "  .createHmac('sha256', whsecSecret)",
+  "  .update(t + '.' + rawBody).digest('hex');",
+  'const ok = crypto.timingSafeEqual(',
+  '  Buffer.from(v1Part),',
+  '  Buffer.from(expected));</pre>',
+  '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro $14.99 USD value · paid in Pi, Studio $49/mo — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
+  '</section>',
 ].join('\n');
 // Sandbox preview demo figures (illustrative only — no live funds move).
 const SANDBOX_ITEM_USD = 10.0;
@@ -519,7 +522,7 @@ function checkoutPreviewBody() {
         '  <p style="margin:0 0 4px;font-size:13px;font-weight:600;color:#64748B">Demo Merchant · Handwoven straw bag</p>',
         '  <div class="row"><span class="k">Item subtotal</span><span class="v">$' + SANDBOX_ITEM_USD.toFixed(2) + ' · ' + a.base + ' Pi</span></div>',
         '  <div class="row"><span class="k">+2% volatility buffer<br /><span class="muted">Locks the Pi rate during checkout</span></span><span class="v">+' + a.buffer + ' Pi</span></div>',
-        '  <div class="row"><span class="k">1% merchant platform fee<br /><span class="muted">Paid by the merchant, not added to your total</span></span><span class="v">1%</span></div>',
+        '  <div class="row"><span class="k">PegPay transaction fee<br /><span class="muted">Pure SaaS pricing — 0% per-transaction cut</span></span><span class="v">0%</span></div>',
         '  <div class="row total"><span class="k">Total</span><span class="v">' + a.total + ' Pi</span></div>',
         '</section>',
         "<p>You're sending " + a.total + " Pi to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
@@ -562,22 +565,22 @@ const SANDBOX_PREVIEW_JS = [
     "",
 ].join('\n');
 const REFUND_BODY = [
-    '<h1>Refund Policy</h1>',
-    '<p class="lead"><strong>Effective Date:</strong> ' + PUBLIC_PAGES_EFFECTIVE_DATE + '</p>',
-    '<section class="card">',
-    '  <h2>Who handles refunds</h2>',
-    '  <p>Merchants set and honor their own refund policies with their customers. PegPay, operated by DevWright Labs, records refunds against the original charge and keeps an audit trail, but does not take custody of Pi. Buyers should contact the merchant they paid first.</p>',
-    '  <h2>Partial refunds</h2>',
-    '  <p>A merchant can refund part of a completed charge by specifying a USD amount (<code>usdAmount</code>) up to the remaining refundable balance. The charge becomes <code>partially_refunded</code>, the equivalent Pi amount is calculated from the original charge, and a <code>charge.refunded</code> webhook plus merchant alert are sent. Access granted by the purchase stays active unless the merchant decides otherwise.</p>',
-    '  <h2>Full refunds &amp; entitlement revocation</h2>',
-    '  <p>A full refund (<code>fullRefund: true</code>, or partial refunds that add up to the full amount) marks the charge <code>refunded</code> and automatically revokes the entitlement granted by that payment (<code>entitlementGranted: false</code>). A charge that is already fully refunded cannot be refunded again.</p>',
-    '  <h2>Manual Pi payout recording</h2>',
-    '  <p>Pi Network payments settle directly between wallets, so PegPay records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
-    '  <h2>Platform fees</h2>',
-    '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the Pro plan ($14.99 USD value · paid in Pi), and the +2% quote volatility buffer.</p>',
-    '  <h2>Questions</h2>',
-    '  <p>Contact DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>. See also the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</p>',
-    '</section>',
+  '<h1>Refund Policy</h1>',
+  '<p class="lead"><strong>Effective Date:</strong> ' + EFFECTIVE_DATE + '</p>',
+  '<section class="card">',
+  '  <h2>Who handles refunds</h2>',
+  '  <p>Merchants set and honor their own refund policies with their customers. PegPay, operated by DevWright Labs, records refunds against the original charge and keeps an audit trail, but does not take custody of Pi. Buyers should contact the merchant they paid first.</p>',
+  '  <h2>Partial refunds</h2>',
+  '  <p>A merchant can refund part of a completed charge by specifying a USD amount (<code>usdAmount</code>) up to the remaining refundable balance. The charge becomes <code>partially_refunded</code>, the equivalent Pi amount is calculated from the original charge, and a <code>charge.refunded</code> webhook plus merchant alert are sent. Access granted by the purchase stays active unless the merchant decides otherwise.</p>',
+  '  <h2>Full refunds &amp; entitlement revocation</h2>',
+  '  <p>A full refund (<code>fullRefund: true</code>, or partial refunds that add up to the full amount) marks the charge <code>refunded</code> and automatically revokes the entitlement granted by that payment (<code>entitlementGranted: false</code>). A charge that is already fully refunded cannot be refunded again.</p>',
+  '  <h2>Manual Pi payout recording</h2>',
+  '  <p>Pi Network payments settle directly between wallets, so PegPay records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
+  '  <h2>Platform fees</h2>',
+  '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 0% PegPay transaction fee on all Pure SaaS plans — Starter (Free), Pro ($14.99 USD value · paid in Pi), and Studio ($49/mo) — plus the +2% 90s quote volatility buffer.</p>',
+  '  <h2>Questions</h2>',
+  '  <p>Contact DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>. See also the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</p>',
+  '</section>',
 ].join('\n');
 function escapeHtml(s) {
     return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -627,7 +630,7 @@ const TERMS_HTML = `
   <h2>3. Pi Payment Processing, Pricing, Fees &amp; Volatility Buffer</h2>
   <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, PegPay fails closed and returns HTTP 503 rather than guessing a rate.</p>
   <ul>
-    <li><strong>Platform Usage Fee:</strong> 1% per completed charge.</li>
+    <li><strong>Pure SaaS Pricing (0% Transaction Fee):</strong> Starter is Free (up to 25 Live checkouts/mo), Pro is $14.99/mo ($14.99 USD value · paid in Pi), and Studio is $49/mo. PegPay charges 0% per-transaction cut.</li>
     <li><strong>Pro Plan Subscription:</strong> <span data-pro-pi>$14.99 value in Pi / mo</span> — $14.99 USD value · paid in Pi. Billed in Pi at the live median rate, not as a USD charge.</li>
     <li><strong>Quote Volatility Buffer:</strong> 2% buffer applied to live Pi/USD exchange quotes.</li>
   </ul>
@@ -885,8 +888,176 @@ function extractCustomerHandle(metadataJson) {
   }
 }
 
-async function verifyPiNetworkApi(env, apiPath, method = "GET", body = undefined) {
-  const apiKey = (env.PI_API_KEY || "").trim();
+
+// ── Per-Merchant Encrypted Pi API Key Vault (Web Crypto AES-256-GCM) ─────────
+async function workerDeriveVaultKey(env) {
+  const explicit = String(env.PEGPAY_VAULT_KEY || "").trim();
+  const seed = explicit
+    ? "pegpay-vault-key-v1:" + explicit
+    : "pegpay-vault-fallback-v1:" + (String(env.SESSION_SECRET || "").trim() || String(env.PI_API_KEY || "").trim() || "pegpay-dev-local-vault-key");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+function workerBytesToB64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function workerB64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function workerEncryptPiApiKey(env, plaintext) {
+  const clean = String(plaintext || "").trim();
+  if (!clean) throw new Error("Pi API key cannot be empty");
+  const key = await workerDeriveVaultKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(clean));
+  return "v1:" + workerBytesToB64(iv) + ":" + workerBytesToB64(new Uint8Array(ctBuf));
+}
+
+async function workerDecryptPiApiKey(env, encoded) {
+  const parts = String(encoded || "").split(":");
+  if (parts.length !== 3 || parts[0] !== "v1") throw new Error("Invalid encrypted Pi API key format");
+  const iv = workerB64ToBytes(parts[1]);
+  const ct = workerB64ToBytes(parts[2]);
+  if (iv.length !== 12 || ct.length <= 16) throw new Error("Invalid encrypted Pi API key payload");
+  const key = await workerDeriveVaultKey(env);
+  const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+  return new TextDecoder().decode(ptBuf);
+}
+
+let _workerVaultColsChecked = false;
+async function ensureWorkerMerchantVaultColumns(env) {
+  if (_workerVaultColsChecked) return;
+  const cols = [
+    ["pi_app_id", "TEXT"],
+    ["pi_api_key_test_enc", "TEXT"],
+    ["pi_api_key_live_enc", "TEXT"],
+    ["pi_api_key_test_last4", "TEXT"],
+    ["pi_api_key_live_last4", "TEXT"],
+    ["pi_api_key_updated_at", "INTEGER"],
+    ["allowed_origins", "TEXT"],
+  ];
+  for (const [col, type] of cols) {
+    try { await env.DB.prepare(`ALTER TABLE merchants ADD COLUMN ${col} ${type}`).run(); } catch {}
+  }
+  _workerVaultColsChecked = true;
+}
+
+function workerParseStoredAllowedOrigins(raw) {
+  if (!raw || !String(raw).trim()) return [];
+  const t = String(raw).trim();
+  if (t.startsWith("[")) {
+    try {
+      const arr = JSON.parse(t);
+      if (Array.isArray(arr)) return arr.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+    } catch {}
+  }
+  return t.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+function workerParseAllowedOriginsInput(input) {
+  if (input == null) return [];
+  const rawList = Array.isArray(input) ? input : typeof input === "string" ? input.split(/[\n,]/g) : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const trimmed = String(item || "").trim();
+    if (!trimmed) continue;
+    let parsed;
+    try { parsed = new URL(trimmed); } catch { throw new Error(`Invalid origin URL: "${trimmed}"`); }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error(`Unsupported origin protocol for "${trimmed}"`);
+    const origin = parsed.origin.toLowerCase();
+    if (!seen.has(origin)) { seen.add(origin); out.push(origin); }
+  }
+  return out;
+}
+
+function workerCheckMerchantAllowedOrigin(allowedOriginsRaw, reqOrigin, mode, selfOrigin) {
+  const configured = workerParseStoredAllowedOrigins(allowedOriginsRaw);
+  const origin = String(reqOrigin || "").trim();
+  if (configured.length === 0) return { allowed: true, allowOriginHeader: origin || "*" };
+  if (!origin) return { allowed: true, allowOriginHeader: null };
+  let norm;
+  try { norm = new URL(origin).origin.toLowerCase(); } catch { return { allowed: false, allowOriginHeader: null }; }
+  if (selfOrigin) {
+    try { if (new URL(selfOrigin).origin.toLowerCase() === norm) return { allowed: true, allowOriginHeader: origin }; } catch {}
+  }
+  if (mode === "test" && norm === "https://sandbox.minepi.com") return { allowed: true, allowOriginHeader: origin };
+  if (configured.includes(norm)) return { allowed: true, allowOriginHeader: origin };
+  return { allowed: false, allowOriginHeader: null };
+}
+
+async function workerGetMerchantPiAppStatus(env, merchantId) {
+  await ensureWorkerMerchantVaultColumns(env);
+  const row = await env.DB.prepare(
+    "SELECT pi_app_id, pi_api_key_test_enc, pi_api_key_live_enc, pi_api_key_test_last4, pi_api_key_live_last4, pi_api_key_updated_at, allowed_origins FROM merchants WHERE id = ?"
+  ).bind(merchantId).first();
+  const testConfigured = Boolean(row?.pi_api_key_test_enc);
+  const liveConfigured = Boolean(row?.pi_api_key_live_enc);
+  return {
+    piAppId: row?.pi_app_id || null,
+    allowedOrigins: workerParseStoredAllowedOrigins(row?.allowed_origins),
+    testKeyConfigured: testConfigured,
+    testKeyMasked: testConfigured && row?.pi_api_key_test_last4 ? "••••" + row.pi_api_key_test_last4 : null,
+    liveKeyConfigured: liveConfigured,
+    liveKeyMasked: liveConfigured && row?.pi_api_key_live_last4 ? "••••" + row.pi_api_key_live_last4 : null,
+    updatedAt: row?.pi_api_key_updated_at || null,
+    usingPlatformFallback: !testConfigured && !liveConfigured,
+  };
+}
+
+async function workerResolveMerchantPiApiKey(env, merchantId, mode = "live") {
+  await ensureWorkerMerchantVaultColumns(env);
+  const row = await env.DB.prepare("SELECT pi_api_key_test_enc, pi_api_key_live_enc FROM merchants WHERE id = ?").bind(merchantId).first();
+  const enc = mode === "test" ? row?.pi_api_key_test_enc : row?.pi_api_key_live_enc;
+  if (enc) {
+    return { apiKey: await workerDecryptPiApiKey(env, enc), source: "merchant_vault", mode };
+  }
+  const fallback = String(env.PI_API_KEY || "").trim();
+  if (fallback) return { apiKey: fallback, source: "platform_env", mode };
+  return { apiKey: null, source: "none", mode };
+}
+
+function workerComputeEffectiveStatus(status, createdAt, quoteExpiresAt) {
+  if (status === "pending") {
+    const exp = typeof quoteExpiresAt === "number" && quoteExpiresAt > 0 ? quoteExpiresAt : Number(createdAt || 0) + QUOTE_TTL_MS;
+    if (Date.now() > exp) return "expired";
+  }
+  return status;
+}
+
+function workerResolveItemTitle(productRef, linkTitle, metadataJson) {
+  if (linkTitle && String(linkTitle).trim()) return String(linkTitle).trim();
+  if (metadataJson) {
+    try {
+      const m = JSON.parse(metadataJson);
+      const c = m?.title ?? m?.itemTitle ?? m?.memo ?? m?.description;
+      if (typeof c === "string" && c.trim()) return c.trim();
+    } catch {}
+  }
+  if (!productRef) return "Pi Payment";
+  if (String(productRef).startsWith("checkout:")) {
+    const slug = String(productRef).slice("checkout:".length).replace(/[-_]+/g, " ").trim();
+    return slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : "Checkout Payment";
+  }
+  return String(productRef);
+}
+
+const WORKER_SAAS_TIERS = [
+  { id: "starter", name: "Starter", priceLabel: "Free", usdValue: 0, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Unlimited Test Mode (sandbox.minepi.com)", "Up to 25 Live checkouts / month", "Hosted payment links & 1 webhook endpoint"] },
+  { id: "pro", name: "Pro", priceLabel: "$14.99/mo", usdValue: 14.99, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Unlimited Live checkouts & custom branding", "POS QR terminal, WooCommerce & Shopify plugins", "Telegram/Discord alerts & full webhook retry log"] },
+  { id: "studio", name: "Studio", priceLabel: "$49/mo", usdValue: 49, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Multi-app workspaces (5+ apps) & team seats", "x402 AI-agent micro-payment middleware", "Higher rate limits & priority webhook SLA"] },
+];
+
+async function verifyPiNetworkApi(env, apiPath, method = "GET", body = undefined, apiKeyOverride = undefined) {
+  const apiKey = String(apiKeyOverride || env.PI_API_KEY || "").trim();
   if (!apiKey) {
     return {
       error: errJson(
@@ -1327,7 +1498,7 @@ async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
   {
     const quoteRow = await env.DB.prepare("SELECT expires_at FROM quotes WHERE id = ?").bind(charge.quote_id).first();
     if (quoteRow && Number(quoteRow.expires_at) < Date.now()) {
-      return { error: errJson("QUOTE_EXPIRED", "The price quote for this charge expired. Create a new charge to get a fresh quote.", 409) };
+      return { error: errJson("QUOTE_EXPIRED", "This rate lock expired — tap below to lock a fresh rate.", 409) };
     }
   }
   const suppliedPaidPi = body.paidPiAmount ?? body.paidPi ?? body.amount;
@@ -1338,13 +1509,14 @@ async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
     }
   }
   const piPaymentId = String(body.piPaymentId);
-  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET");
+  const __resolvedKey = await workerResolveMerchantPiApiKey(env, merchantId, charge.mode === "test" ? "test" : "live");
+  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined);
   if (getCheck.error) return { error: getCheck.error };
   const verifiedAmount = Number(getCheck.payment?.amount);
   if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
     return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + verifiedAmount + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422) };
   }
-  const approveCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST");
+  const approveCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST", undefined, __resolvedKey.apiKey || undefined);
   if (approveCheck.error) return { error: approveCheck.error };
   const now = Date.now();
   await env.DB.prepare("UPDATE charges SET status = 'approved', pi_payment_id = ?, approved_at = ? WHERE id = ? AND status = 'pending'").bind(piPaymentId, now, charge.id).run();
@@ -1387,7 +1559,8 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
   if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
     return { error: errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422) };
   }
-  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET");
+  const __resolvedKey = await workerResolveMerchantPiApiKey(env, merchantId, charge.mode === "test" ? "test" : "live");
+  const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined);
   if (getCheck.error) return { error: getCheck.error };
   const verifiedAmount = Number(getCheck.payment?.amount);
   if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
@@ -1397,7 +1570,7 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
   if (remoteTxid && remoteTxid !== txid) {
     return { error: errJson("PAYMENT_VERIFICATION_FAILED", "txid does not match Pi Network transaction", 422) };
   }
-  const completeCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid });
+  const completeCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid }, __resolvedKey.apiKey || undefined);
   if (completeCheck.error) return { error: completeCheck.error };
   const effectivePaidPi = Math.min(paidPi, verifiedAmount);
   const now = Date.now();
@@ -1750,7 +1923,7 @@ export default {
     }
 
     // Real drop-in JS SDK (NEVER text/html!)
-    if (method === "GET" && (path === "/sdk/v1/pipeg.js" || path === "/sdk/pipeg.js" || path === "/pipeg-embed.js")) {
+    if (method === "GET" && (path === "/sdk/v1/pegpay.js" || path === "/sdk/pegpay.js" || path === "/sdk/v1/pipeg.js" || path === "/sdk/pipeg.js" || path === "/pipeg-embed.js")) {
       return new Response(PIPEG_BROWSER_SDK_JS, {
         status: 200,
         headers: {
@@ -1935,7 +2108,7 @@ export default {
       const protectedDenom = quoteUsdInPi(usdAmount, p.piUsdRate, 0.02);
       const protectionStroops = protectedDenom.stroops > base.stroops ? protectedDenom.stroops - base.stroops : 0n;
       const networkFeeStroops = 100_000n;
-      const totalStroops = protectedDenom.stroops + networkFeeStroops;
+      const totalStroops = protectedDenom.stroops;
       return json({
         usdAmount: Math.round(usdAmount * 100) / 100,
         usdCents: Math.round(usdAmount * 100),
@@ -1951,7 +2124,7 @@ export default {
         networkFeeStroops: networkFeeStroops.toString(),
         totalPi: Number(totalStroops) / 10_000_000,
         totalStroops: totalStroops.toString(),
-        lockSeconds: 600,
+        lockSeconds: Math.round(QUOTE_TTL_MS / 1000),
       });
     }
 
@@ -1986,9 +2159,11 @@ export default {
     if (method === "GET" && path === "/v1/pricing") {
       const p = await getPiUsdPrice(env);
       return json({
-        platformFeePercent: 1,
+        platformFeePercent: 0,
         quoteBufferPercent: 2,
+        quoteLockSeconds: Math.round(QUOTE_TTL_MS / 1000),
         proPlan: proPlanPayload(p ? p.piUsdRate : null, p ? p.source : null),
+        tiers: WORKER_SAAS_TIERS,
       });
     }
 
@@ -2000,10 +2175,12 @@ export default {
       const merchant = session.merchant_id
         ? await env.DB.prepare("SELECT * FROM merchants WHERE id = ?").bind(session.merchant_id).first()
         : null;
+      const piApp = session.merchant_id ? await workerGetMerchantPiAppStatus(env, session.merchant_id) : null;
       return json({
         piUsername: session.pi_username,
         tier: session.tier,
         expiresAt: session.expires_at,
+        piApp,
         merchant: merchant
           ? {
               id: merchant.id,
@@ -2734,7 +2911,20 @@ export default {
       const rows = (modeParam === "test" || modeParam === "live")
         ? await env.DB.prepare("SELECT * FROM checkout_links WHERE merchant_id = ? AND mode = ? ORDER BY created_at DESC").bind(s.session.merchant_id, modeParam).all()
         : await env.DB.prepare("SELECT * FROM checkout_links WHERE merchant_id = ? ORDER BY created_at DESC").bind(s.session.merchant_id).all();
-      return json({ checkoutLinks: rows.results || [] });
+      const latestRes = await env.DB.prepare(
+        "SELECT c.product_ref, c.status, c.created_at, q.expires_at AS quote_expires_at FROM charges c LEFT JOIN quotes q ON q.id = c.quote_id WHERE c.merchant_id = ? AND c.product_ref LIKE 'checkout:%' ORDER BY c.created_at ASC"
+      ).bind(s.session.merchant_id).all();
+      const bySlug = new Map();
+      for (const c of (latestRes.results || [])) {
+        const slug = String(c.product_ref).slice("checkout:".length);
+        const prev = bySlug.get(slug) || { count: 0, paid: 0 };
+        bySlug.set(slug, { status: workerComputeEffectiveStatus(c.status, c.created_at, c.quote_expires_at), count: prev.count + 1, paid: prev.paid + (c.status === "completed" ? 1 : 0) });
+      }
+      const withStatus = (rows.results || []).map((l) => {
+        const st = bySlug.get(l.slug);
+        return { ...l, paymentStatus: st ? st.status : "none", paymentCount: st ? st.count : 0, paidCount: st ? st.paid : 0 };
+      });
+      return json({ checkoutLinks: withStatus });
     }
 
     if (path === "/v1/dashboard/checkout-links" && method === "POST") {
@@ -2948,6 +3138,148 @@ export default {
       return json({ charge: serializeCharge(res.charge, 0), invoiceStatus: "paid", receiptUrl: "/receipt/" + res.charge.id });
     }
 
+
+    // ── Per-Merchant Encrypted Pi API Key Vault & Allowed Origins ────────────
+    if (path === "/v1/dashboard/pi-app" && method === "GET") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      const piApp = await workerGetMerchantPiAppStatus(env, s.session.merchant_id);
+      return json({ piApp });
+    }
+    if (path === "/v1/dashboard/pi-app" && method === "PUT") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureWorkerMerchantVaultColumns(env);
+      const body = (await parseBody(request)) || {};
+      const sets = [];
+      const params = [];
+      const now = Date.now();
+      try {
+        if (body.piAppId !== undefined) {
+          sets.push("pi_app_id = ?");
+          params.push(body.piAppId ? String(body.piAppId).trim() : null);
+        }
+        if (body.allowedOrigins !== undefined) {
+          const origins = workerParseAllowedOriginsInput(body.allowedOrigins);
+          sets.push("allowed_origins = ?");
+          params.push(origins.length > 0 ? JSON.stringify(origins) : null);
+        }
+        if (typeof body.piApiKey === "string" && body.piApiKey.trim()) {
+          const mode = body.mode === "live" ? "live" : "test";
+          const enc = await workerEncryptPiApiKey(env, body.piApiKey);
+          const clean = body.piApiKey.trim();
+          const last4 = clean.length <= 4 ? clean : clean.slice(-4);
+          if (mode === "live") {
+            sets.push("pi_api_key_live_enc = ?", "pi_api_key_live_last4 = ?", "pi_api_key_updated_at = ?");
+          } else {
+            sets.push("pi_api_key_test_enc = ?", "pi_api_key_test_last4 = ?", "pi_api_key_updated_at = ?");
+          }
+          params.push(enc, last4, now);
+        }
+        if (sets.length > 0) {
+          sets.push("updated_at = ?");
+          params.push(now, s.session.merchant_id);
+          await env.DB.prepare("UPDATE merchants SET " + sets.join(", ") + " WHERE id = ?").bind(...params).run();
+        }
+        const piApp = await workerGetMerchantPiAppStatus(env, s.session.merchant_id);
+        return json({ piApp });
+      } catch (e) {
+        return errJson("INVALID_PI_APP_CONFIG", e instanceof Error ? e.message : "Invalid Pi App configuration", 400);
+      }
+    }
+    if (path === "/v1/dashboard/pi-app" && method === "DELETE") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureWorkerMerchantVaultColumns(env);
+      const body = (await parseBody(request)) || {};
+      const mode = (url.searchParams.get("mode") || body.mode) === "live" ? "live" : "test";
+      const now = Date.now();
+      if (mode === "live") {
+        await env.DB.prepare("UPDATE merchants SET pi_api_key_live_enc = NULL, pi_api_key_live_last4 = NULL, pi_api_key_updated_at = ?, updated_at = ? WHERE id = ?").bind(now, now, s.session.merchant_id).run();
+      } else {
+        await env.DB.prepare("UPDATE merchants SET pi_api_key_test_enc = NULL, pi_api_key_test_last4 = NULL, pi_api_key_updated_at = ?, updated_at = ? WHERE id = ?").bind(now, now, s.session.merchant_id).run();
+      }
+      const piApp = await workerGetMerchantPiAppStatus(env, s.session.merchant_id);
+      return json({ piApp });
+    }
+    if (path === "/v1/dashboard/pi-app/verify" && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      const body = (await parseBody(request)) || {};
+      const mode = body.mode === "live" ? "live" : "test";
+      const piApp = await workerGetMerchantPiAppStatus(env, s.session.merchant_id);
+      const resolved = await workerResolveMerchantPiApiKey(env, s.session.merchant_id, mode);
+      if (!resolved.apiKey) {
+        return json({ verified: false, mode, source: "none", message: `No ${mode} Pi API key is configured.`, piApp });
+      }
+      const looksValid = resolved.apiKey.length >= 16 && !/\s/.test(resolved.apiKey);
+      return json({
+        verified: looksValid,
+        mode,
+        source: resolved.source,
+        message: looksValid
+          ? (resolved.source === "merchant_vault" ? `Encrypted ${mode} Pi API key verified in vault (direct settlement active).` : `Using PegPay platform fallback key for ${mode} mode.`)
+          : "Saved Pi API key format looks invalid.",
+        piApp,
+      });
+    }
+
+    // Incomplete Pi payment recovery for onIncompletePaymentFound
+    if (path === "/v1/public/pi/incomplete-payment" && method === "POST") {
+      const body = (await parseBody(request)) || {};
+      const paymentId = String(body.paymentId || "").trim();
+      if (!paymentId) return errJson("INVALID_REQUEST", "paymentId is required", 400);
+      const row = body.chargeId
+        ? await env.DB.prepare("SELECT id, merchant_id, status, pi_amount_quoted FROM charges WHERE id = ?").bind(String(body.chargeId)).first()
+        : await env.DB.prepare("SELECT id, merchant_id, status, pi_amount_quoted FROM charges WHERE pi_payment_id = ?").bind(paymentId).first();
+      if (!row) return json({ recovered: false, reason: "No matching PegPay charge found" });
+      if (row.status === "completed") return json({ recovered: true, status: "completed", chargeId: row.id, receiptUrl: "/receipt/" + row.id });
+      if (body.txid && String(body.txid).trim()) {
+        if (row.status === "pending") {
+          const ap = await approveWorkerChargeCore(env, row.merchant_id, row.id, { piPaymentId: paymentId });
+          if (ap.error) return ap.error;
+        }
+        const comp = await completeWorkerChargeCore(env, row.merchant_id, row.id, { piPaymentId: paymentId, txid: String(body.txid).trim(), paidPi: Number(row.pi_amount_quoted) }, { requirePaidField: false });
+        if (comp.error) return comp.error;
+        return json({ recovered: true, status: "completed", chargeId: row.id, receiptUrl: "/receipt/" + row.id });
+      }
+      if (row.status === "pending") {
+        const ap = await approveWorkerChargeCore(env, row.merchant_id, row.id, { piPaymentId: paymentId });
+        if (ap.error) return ap.error;
+        return json({ recovered: true, status: "approved", chargeId: row.id });
+      }
+      return json({ recovered: true, status: row.status, chargeId: row.id });
+    }
+
+    // Isolated Test Mode checkout simulation (never touches live Mainnet Pi)
+    const pubSimTestMatch = path.match(/^\/v1\/public\/checkout\/([^/]+)\/simulate-test$/);
+    if (pubSimTestMatch && method === "POST") {
+      await ensureV2Tables(env);
+      const slug = decodeURIComponent(pubSimTestMatch[1]);
+      const link = await env.DB.prepare("SELECT * FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
+      if (!link) return errJson("NOT_FOUND", "Checkout link not found", 404);
+      if (link.mode !== "test") return errJson("LIVE_MODE_ONLY", "Simulated completion is only allowed for Test Mode checkout links.", 403);
+      const created = await createWorkerPublicCharge(env, {
+        merchantId: link.merchant_id,
+        usdAmount: Number(link.usd_amount),
+        productId: link.product_id || null,
+        productRef: "checkout:" + link.slug,
+        metadata: { title: link.title, simulatedTest: true, checkoutSlug: link.slug },
+        mode: "test",
+      });
+      if (created.error) return created.error;
+      const now = Date.now();
+      const simPaymentId = "sim_pi_" + crypto.randomUUID().slice(0, 12);
+      await env.DB.prepare("UPDATE charges SET status = 'completed', mode = 'test', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, approved_at = ?, completed_at = ? WHERE id = ?")
+        .bind(simPaymentId, created.piAmount, now, now, created.chargeId).run();
+      return json({
+        simulated: true,
+        mode: "test",
+        charge: { id: created.chargeId, status: "completed", usdAmount: created.usdAmount, piAmountQuoted: created.piAmount, piAmountPaid: created.piAmount, piPaymentId: simPaymentId, completedAt: now },
+        receiptUrl: "/receipt/" + created.chargeId,
+      }, 201);
+    }
+
     // Public SDK checkout (pk_* or sk_*) creates quote + pending charge + clientToken
     if (path === "/v1/public/sdk/checkout" && method === "POST") {
       const auth = await requireMerchantApiKey(request, env);
@@ -2973,6 +3305,9 @@ export default {
       }
       const keyPrefix = String(auth.apiKey?.key_prefix || "");
       const keyEnv = auth.apiKey?.env === "live" || keyPrefix.startsWith("pk_live_") || keyPrefix.startsWith("sk_live_") ? "live" : "test";
+      await ensureWorkerMerchantVaultColumns(env);
+      const __corsCheck = workerCheckMerchantAllowedOrigin(auth.merchant.allowed_origins, request.headers.get("Origin"), keyEnv, url.origin);
+      if (!__corsCheck.allowed) return errJson("ORIGIN_NOT_ALLOWED", "Request origin is not in this merchant's allowed_origins allowlist.", 403);
       const created = await createWorkerPublicCharge(env, {
         merchantId: auth.merchant.id,
         usdAmount,
@@ -3082,7 +3417,8 @@ export default {
       if (!merchant?.webhook_url) return errJson("WEBHOOK_URL_NOT_CONFIGURED", "Configure a webhook URL first.", 400);
       let ok = false; let lastErr = null;
       try {
-        const resp = await fetch(merchant.webhook_url, { method: "POST", headers: { "Content-Type": "application/json", "X-PiPeg-Signature": await signWorkerTimestamped(delivery.payload, await ensureWorkerWebhookSecret(env, s.session.merchant_id)), "X-PiPeg-Delivery": delivery.id }, body: delivery.payload });
+        const __retrySig = await signWorkerTimestamped(delivery.payload, await ensureWorkerWebhookSecret(env, s.session.merchant_id));
+          const resp = await fetch(merchant.webhook_url, { method: "POST", headers: { "Content-Type": "application/json", "X-PegPay-Signature": __retrySig, "X-PiPeg-Signature": __retrySig, "X-PegPay-Delivery": delivery.id, "X-PiPeg-Delivery": delivery.id }, body: delivery.payload });
         ok = resp.ok;
         if (!ok) lastErr = `HTTP ${resp.status}`;
       } catch (e) { lastErr = String(e?.message || e); }
@@ -3101,13 +3437,17 @@ export default {
       const statusF = url.searchParams.get("status") || "all";
       const modeF = url.searchParams.get("mode") || "all";
       const rowsRes = await env.DB.prepare(
-        "SELECT c.id, c.quote_id, c.pi_payment_id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.metadata, c.entitlement_granted, c.created_at, c.completed_at, COALESCE(SUM(r.usd_amount),0) AS refunded_usd, COALESCE(SUM(r.pi_amount),0) AS refunded_pi, COUNT(r.id) AS refund_count FROM charges c LEFT JOIN refunds r ON r.charge_id = c.id WHERE c.merchant_id = ? GROUP BY c.id ORDER BY c.created_at DESC LIMIT 500"
+        "SELECT c.id, c.quote_id, c.pi_payment_id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.metadata, c.entitlement_granted, c.created_at, c.completed_at, q.expires_at AS quote_expires_at, cl.title AS link_title, COALESCE(SUM(r.usd_amount),0) AS refunded_usd, COALESCE(SUM(r.pi_amount),0) AS refunded_pi, COUNT(r.id) AS refund_count FROM charges c LEFT JOIN quotes q ON q.id = c.quote_id LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug LEFT JOIN refunds r ON r.charge_id = c.id WHERE c.merchant_id = ? GROUP BY c.id ORDER BY c.created_at DESC LIMIT 500"
       ).bind(s.session.merchant_id).all();
-      const filtered = (rowsRes.results || []).filter((r) => {
+      const effRows = (rowsRes.results || []).map((r) => {
+        const itemTitle = workerResolveItemTitle(r.product_ref, r.link_title, r.metadata);
+        return { ...r, status: workerComputeEffectiveStatus(r.status, r.created_at, r.quote_expires_at), item_title: itemTitle, itemTitle };
+      });
+      const filtered = effRows.filter((r) => {
         if (statusF !== "all" && r.status !== statusF) return false;
         if ((modeF === "test" || modeF === "live") && r.mode !== modeF) return false;
         if (q) {
-          const hay = `${r.id} ${r.pi_payment_id || ""} ${r.product_ref || ""} ${r.metadata || ""}`.toLowerCase();
+          const hay = `${r.id} ${r.pi_payment_id || ""} ${r.product_ref || ""} ${r.itemTitle || ""} ${r.metadata || ""}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -3126,14 +3466,15 @@ export default {
     const pubRcptMatch = path.match(/^\/v1\/public\/receipts\/([^/]+)$/);
     if (pubRcptMatch && method === "GET") {
       await ensureV2Tables(env);
+      await ensureWorkerMerchantVaultColumns(env);
       const row = await env.DB.prepare(
-        "SELECT c.id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.entitlement_granted, c.created_at, c.completed_at, c.metadata, m.name AS merchant_name, m.pi_payee_username FROM charges c JOIN merchants m ON m.id = c.merchant_id WHERE c.id = ?"
+        "SELECT c.id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.entitlement_granted, c.created_at, c.completed_at, c.metadata, q.expires_at AS quote_expires_at, cl.title AS link_title, m.name AS merchant_name, m.pi_payee_username, m.pi_api_key_test_enc, m.pi_api_key_live_enc FROM charges c JOIN merchants m ON m.id = c.merchant_id LEFT JOIN quotes q ON q.id = c.quote_id LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug WHERE c.id = ?"
       ).bind(pubRcptMatch[1]).first();
       if (!row) return errJson("NOT_FOUND", "Receipt not found", 404);
       const rfs = (await env.DB.prepare("SELECT id, usd_amount, pi_amount, reason, status, created_at FROM refunds WHERE charge_id = ? ORDER BY created_at DESC").bind(row.id).all()).results || [];
       return json({
         receipt: {
-          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: row.status, mode: row.mode, entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
+          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", itemTitle: workerResolveItemTitle(row.product_ref, row.link_title, row.metadata), usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: workerComputeEffectiveStatus(row.status, row.created_at, row.quote_expires_at), mode: row.mode, merchantPiKeyConnected: Boolean(row.mode === "test" ? row.pi_api_key_test_enc : row.pi_api_key_live_enc), entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
           refundedUsd: round2(rfs.reduce((a, b) => a + Number(b.usd_amount), 0)), refundedPi: round6(rfs.reduce((a, b) => a + Number(b.pi_amount), 0)),
           refunds: rfs.map((r) => ({ id: r.id, usdAmount: r.usd_amount, piAmount: r.pi_amount, reason: r.reason, status: r.status, payoutNote: "Recorded — manual Pi payout required", createdAt: r.created_at })),
         },
@@ -3537,7 +3878,7 @@ export async function retryDueWorkerWebhooks(env, limit = 50) {
     try {
       const secret = await ensureWorkerWebhookSecret(env, d.merchant_id);
       const sig = await signWorkerTimestamped(d.payload, secret);
-      const resp = await fetch(d.webhook_url, { method: "POST", headers: { "Content-Type": "application/json", "X-PiPeg-Signature": sig, "X-PiPeg-Delivery": d.id }, body: d.payload });
+      const resp = await fetch(d.webhook_url, { method: "POST", headers: { "Content-Type": "application/json", "X-PegPay-Signature": sig, "X-PiPeg-Signature": sig, "X-PegPay-Delivery": d.id, "X-PiPeg-Delivery": d.id }, body: d.payload });
       ok = resp.ok;
       if (!ok) lastErr = "HTTP " + resp.status;
     } catch (e) {

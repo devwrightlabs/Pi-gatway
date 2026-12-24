@@ -629,7 +629,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
     it('/pricing and /refund disclose 1%, the Pi-billed Pro plan, and the 2% buffer, and explain refund handling', async () => {
       for (const get of [async (p: string) => (await request(app).get(p)).text, (p: string) => workerRes[p].body]) {
         const pricing = await get('/pricing');
-        expect(pricing).toContain('1%');
+        expect(pricing).toContain('0%');
         expect(pricing).toContain('$14.99 value in Pi / mo');
         expect(pricing).toContain('$14.99 USD value · paid in Pi');
         expect(pricing).not.toContain('$9.99/mo');
@@ -652,7 +652,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         expect(body).toContain('Item subtotal');
         expect(body).toContain('$10.00 · 20.00 Pi');
         expect(body).toContain('+2% volatility buffer');
-        expect(body).toContain('1% merchant platform fee');
+        expect(body).toContain('0% per-transaction cut');
         expect(body).toContain('20.40 Pi');
         expect(body).toContain("You're sending 20.40 Pi to Demo Merchant. You'll confirm it in your Pi Wallet.");
         expect(body).toContain('>Cancel</a>');
@@ -691,7 +691,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         'client/src/components/SitePages.tsx',
         'client/src/components/ProUpgradeCard.tsx',
       ].map((f) => fs.readFileSync(path.resolve(__dirname, '../../', f), 'utf8')).join('\n');
-      for (const s of ['Pricing &amp; fees, upfront', '1%', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', "'/refund'"]) expect(src).toContain(s);
+      for (const s of ['Pricing &amp; fees, upfront', '0%', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '$49/mo', '+2%', "'/refund'"]) expect(src).toContain(s);
       expect(src).not.toContain('$9.99/mo');
       if (fs.existsSync(clientDist)) {
         const assetsDir = path.join(clientDist, 'assets');

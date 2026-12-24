@@ -15,6 +15,7 @@ type PiLike = {
 export const PI_SIGN_IN_SCOPES = ['username', 'payments'];
 export const PI_PAYMENT_SCOPES = PI_SIGN_IN_SCOPES;
 export const PI_INCOMPLETE_ENDPOINT = '/api/v1/payments/incomplete';
+export const PI_PUBLIC_INCOMPLETE_ENDPOINT = '/v1/public/pi/incomplete-payment';
 
 // ── Read-only diagnostics for the /pi-debug screen ──────────────────────────
 export type PiDebugState = {
@@ -181,4 +182,51 @@ export function authenticateWithPiOnPageLoad(): Promise<PiAuthResult> {
     });
   }
   return pageLoadAuth;
+}
+
+let _buyerAuthPromise: Promise<PiAuthResult> | null = null;
+let _buyerAuthed = false;
+
+/**
+ * Ensures Pi.init() and Pi.authenticate(['username', 'payments'], handleIncompletePiPayment)
+ * have run before any public buyer Pi.createPayment() call.
+ * - Guards against redundant re-auth in the same page session.
+ * - When forceSandbox is true (test-mode links), enforces sandbox: true so test links can never trigger live Mainnet Pi.
+ * - Wires onIncompletePaymentFound to PegPay's server recovery endpoint.
+ */
+export async function ensureBuyerPiAuthenticated(forceSandbox = false): Promise<PiAuthResult> {
+  const pi = getPi();
+  if (!pi) {
+    throw new Error('Pi SDK is not loaded. Open this link inside Pi Browser or sandbox.minepi.com.');
+  }
+  const useSandbox = forceSandbox || isPiSandbox();
+  if (_buyerAuthed && _buyerAuthPromise) {
+    return _buyerAuthPromise;
+  }
+  const initOpts: { version: string; sandbox?: boolean } = useSandbox
+    ? { version: '2.0', sandbox: true }
+    : { version: '2.0' };
+  await pi.init(initOpts);
+  _buyerAuthPromise = pi.authenticate(PI_PAYMENT_SCOPES, (payment: unknown) => {
+    handleIncompletePiPayment(payment);
+    try {
+      const p = payment as { identifier?: string; transaction?: { txid?: string }; metadata?: { chargeId?: string } } | null;
+      if (p?.identifier) {
+        void fetch(PI_PUBLIC_INCOMPLETE_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            paymentId: p.identifier,
+            txid: p.transaction?.txid,
+            chargeId: p.metadata?.chargeId,
+          }),
+        }).catch(() => undefined);
+      }
+    } catch {
+      // never throw inside Pi SDK callback
+    }
+  });
+  const result = await _buyerAuthPromise;
+  _buyerAuthed = true;
+  return result;
 }

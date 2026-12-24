@@ -161,3 +161,22 @@ export function verifyTimestampedSignatureHeader(
     ...(signatureValid ? (timestampValid ? {} : { reason: 'Timestamp outside replay window' }) : { reason: 'HMAC-SHA256 signature mismatch' }),
   };
 }
+
+/** Supported webhook signature headers (dual-sent on every delivery for PegPay + legacy PiPeg compatibility). */
+export const SIGNATURE_HEADERS = ['x-pegpay-signature', 'x-pipeg-signature'] as const;
+export const DELIVERY_HEADERS = ['x-pegpay-delivery', 'x-pipeg-delivery'] as const;
+
+/** Extract signature header from incoming request headers (supports both X-PegPay-Signature and X-PiPeg-Signature). */
+export function extractSignatureHeader(
+  headers: Record<string, string | string[] | undefined>,
+): string | null {
+  for (const key of Object.keys(headers)) {
+    const lower = key.toLowerCase();
+    if (lower === 'x-pegpay-signature' || lower === 'x-pipeg-signature') {
+      const val = headers[key];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+      if (Array.isArray(val) && val[0]?.trim()) return val[0].trim();
+    }
+  }
+  return null;
+}

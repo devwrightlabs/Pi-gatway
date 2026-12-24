@@ -15,6 +15,17 @@ import { BagIcon, ChevronRightIcon, CopyIcon, QrIcon, ShareIcon } from './Icons'
 import { QrCodeSvg } from './QrCode';
 import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 
+function linkPaymentStatus(link: CheckoutLink): { label: string; cls: string } | null {
+  const st = link.paymentStatus;
+  if (!st || st === 'none') return (link.paidCount ?? 0) > 0 ? { label: 'Paid', cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' } : null;
+  if ((link.paidCount ?? 0) > 0 && st !== 'completed') return { label: `Paid · ${link.paidCount}`, cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' };
+  if (st === 'completed') return { label: 'Paid', cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' };
+  if (st === 'pending' || st === 'approved') return { label: 'Pending', cls: 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]' };
+  if (st === 'expired') return { label: 'Expired', cls: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]' };
+  if (st === 'failed' || st === 'rejected') return { label: 'Failed', cls: 'bg-[#FEE2E2] text-[var(--pp-status-failed-ink)]' };
+  return null;
+}
+
 export const CheckoutTab: React.FC<{
   mode: 'test' | 'live';
   merchantName: string;
@@ -24,7 +35,7 @@ export const CheckoutTab: React.FC<{
   onOpenEmbed?: (slug: string) => void;
 }> = ({ mode, merchantName, onToast, autoOpenCreate = false, onConsumedAutoOpen, onOpenEmbed }) => {
   const [links, setLinks] = useState<CheckoutLink[]>([]);
-  const [price, setPrice] = useState<PriceResult | null>(null);
+  const [, setPrice] = useState<PriceResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,6 +77,28 @@ export const CheckoutTab: React.FC<{
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const refreshQuiet = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await listCheckoutLinks(mode);
+        setLinks(res.checkoutLinks);
+      } catch {
+        // silent background refresh
+      }
+    };
+    const interval = window.setInterval(() => { void refreshQuiet(); }, 15_000);
+    const onVis = () => { if (document.visibilityState === 'visible') void refreshQuiet(); };
+    const onFocus = () => { void refreshQuiet(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [mode]);
 
   useEffect(() => {
     if (autoOpenCreate) {
@@ -215,6 +248,14 @@ export const CheckoutTab: React.FC<{
                 <p className="text-[13px] text-[var(--pp-ink-muted)] tabular-nums mt-0.5">
                   ${link.usd_amount.toFixed(2)} USD · {link.mode === 'test' ? 'Test' : 'Live'}
                 </p>
+                {(() => {
+                  const ps = linkPaymentStatus(link);
+                  return ps ? (
+                    <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[12px] font-semibold ${ps.cls}`} data-link-status={ps.label}>
+                      {ps.label}
+                    </span>
+                  ) : null;
+                })()}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="px-2.5 py-1 rounded-full bg-[var(--pp-bg-warm)] text-[12px] font-semibold text-[var(--pp-accent-teal)]">
@@ -246,9 +287,39 @@ export const CheckoutTab: React.FC<{
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Create payment link"
-        subtitle={price?.piUsdRate ? `Live rate: 1 Pi = $${price.piUsdRate.toFixed(4)}` : 'Live rate applied at checkout'}
+        subtitle="We lock your exact USD value in Pi so rate swings never eat your margin."
       >
         <form onSubmit={handleCreate} className="space-y-4">
+          {/* Proactive 1-Tap Quick-Start Chips (keeps inputs empty-first until tapped) */}
+          <div className="flex flex-wrap gap-2" aria-label="Quick start presets">
+            {links[0] && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle(links[0].title);
+                  setUsdAmount(links[0].usd_amount.toFixed(2));
+                  setFormErrors({});
+                }}
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] text-[13px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
+              >
+                Repeat: {links[0].title.slice(0, 18)} · ${links[0].usd_amount.toFixed(2)}
+              </button>
+            )}
+            {[5, 15, 25, 50].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  if (!title.trim()) setTitle(`Quick ${preset} payment`);
+                  setUsdAmount(preset.toFixed(2));
+                  setFormErrors({});
+                }}
+                className="min-h-[44px] min-w-[48px] px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-[13px] font-semibold text-[var(--pp-accent-teal)] hover:border-[var(--pp-accent-teal)] tabular-nums transition"
+              >
+                ${preset}
+              </button>
+            ))}
+          </div>
           <label className="block">
             <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">What are you selling?</span>
             <input
@@ -300,26 +371,26 @@ export const CheckoutTab: React.FC<{
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[13px] font-semibold text-[var(--pp-ink-secondary)]">Customer pays</span>
                 <span className="text-[20px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
-                  {reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).total} Pi
+                  {reconcilePiDisplay(preview.basePi, preview.totalPi).total} Pi
                 </span>
               </div>
               <div className="text-[13px] text-[var(--pp-ink-secondary)] space-y-1 pt-1 border-t border-[var(--pp-bg-warm-border)]">
                 <div className="flex justify-between tabular-nums">
                   <span>Item price (${preview.usdAmount.toFixed(2)})</span>
-                  <span>{reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).base} Pi</span>
+                  <span>{reconcilePiDisplay(preview.basePi, preview.totalPi).base} Pi</span>
                 </div>
                 <div className="flex justify-between tabular-nums">
                   <span>Price protection (2%)</span>
-                  <span>+{reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).protection} Pi</span>
+                  <span>+{reconcilePiDisplay(preview.basePi, preview.totalPi).protection} Pi</span>
                 </div>
                 <div className="flex justify-between gap-2 tabular-nums pt-1 border-t border-[var(--pp-bg-warm-border)] text-[12px]">
                   <span className="font-semibold text-[var(--pp-ink-primary)]">Total</span>
-                  <span className="font-semibold text-[var(--pp-ink-primary)]">{reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).total} Pi</span>
+                  <span className="font-semibold text-[var(--pp-ink-primary)]">{reconcilePiDisplay(preview.basePi, preview.totalPi).total} Pi</span>
                 </div>
               </div>
               <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
               <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums pt-1">
-                1 Pi = ${preview.piUsdRate.toFixed(4)} · rate locked for 10:00 while paying
+                1 Pi = ${preview.piUsdRate.toFixed(4)} · rate locked for 1:30 (90s) while paying
               </p>
             </div>
           )}

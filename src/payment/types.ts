@@ -31,9 +31,9 @@ export interface Charge {
 
 // Pi Network payment SDK interface — wraps the Pi Network server-side API.
 export interface PiPaymentClient {
-  approvePayment(paymentId: string): Promise<PiPaymentRecord>;
-  completePayment(paymentId: string, txid: string): Promise<PiPaymentRecord>;
-  getPayment(paymentId: string): Promise<PiPaymentRecord>;
+  approvePayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord>;
+  completePayment(paymentId: string, txid: string, apiKeyOverride?: string): Promise<PiPaymentRecord>;
+  getPayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord>;
 }
 
 export interface PiPaymentRecord {

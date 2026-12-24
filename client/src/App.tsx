@@ -225,39 +225,42 @@ const MerchantShell: React.FC = () => {
           <main className="space-y-5">
             <div className="space-y-2.5">
               <h1 className="text-[28px] leading-[34px] font-bold tracking-tight text-[var(--pp-ink-primary)]">
-                Get paid in Pi at dollar prices.
+                Stop losing margin to Pi price swings or chasing payment screenshots.
               </h1>
               <p className="text-[15px] leading-relaxed text-[var(--pp-ink-secondary)]">
-                Price in USD, accept Pi at the live median rate, and share a checkout link or QR code in seconds.
+                Lock your exact dollar price in Pi and get verified proof the second your customer pays.
               </p>
             </div>
 
-            {/* Miniature Buyer Checkout Proof Card */}
+            {/* Miniature Buyer Checkout Proof Card (reconciled 2-decimal math at 1 Pi = $0.0503) */}
             <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
                 <div>
-                  <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">Customer checkout preview</p>
-                  <p className="text-[22px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5">248.66 Pi</p>
-                  <p className="text-[13px] text-[var(--pp-ink-secondary)] tabular-nums">≈ $12.50 USD</p>
+                  <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">Artisan Coffee Box · $24.00 USD</p>
+                  <p className="text-[24px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5">486.68 Pi</p>
+                  <p className="text-[12px] text-[var(--pp-ink-secondary)] tabular-nums">1 Pi = $0.0503 · Gate.io · OKX · Bitget</p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[var(--pp-accent-teal)] border border-[var(--pp-bg-warm-border)]">
-                  Rate locked 10:00
+                <span className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[var(--pp-accent-teal)] border border-[var(--pp-bg-warm-border)] shrink-0">
+                  Rate locked 1:30
                 </span>
               </div>
               <div className="h-px bg-[var(--pp-bg-warm-border)]" />
               <div className="space-y-1.5 text-[13px] text-[var(--pp-ink-secondary)]">
                 <div className="flex justify-between">
-                  <span>Live median rate</span>
-                  <span className="font-semibold text-[var(--pp-ink-primary)]">Gate.io · OKX · Bitget</span>
+                  <span>Item price ($24.00 USD)</span>
+                  <span className="font-semibold text-[var(--pp-ink-primary)] tabular-nums">477.14 Pi</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Price protection (2%)</span>
-                  <span className="font-semibold text-[var(--pp-ink-primary)]">Valid while paying</span>
+                  <span className="font-semibold text-[var(--pp-ink-primary)] tabular-nums">+9.54 Pi</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Settlement</span>
-                  <span className="font-semibold text-[var(--pp-ink-primary)]">Direct to your Pi wallet</span>
+                <div className="flex justify-between pt-1.5 border-t border-[var(--pp-bg-warm-border)] text-[14px]">
+                  <span className="font-semibold text-[var(--pp-ink-primary)]">Total</span>
+                  <span className="font-bold text-[var(--pp-ink-primary)] tabular-nums">486.68 Pi</span>
                 </div>
+                <p className="text-[12px] text-[var(--pp-ink-muted)] pt-0.5">
+                  Network fee (~0.01 Pi) · Paid separately to Pi Network
+                </p>
               </div>
             </section>
 
@@ -290,7 +293,7 @@ const MerchantShell: React.FC = () => {
               {signingIn ? 'Opening Pi Wallet…' : 'Sign in with Pi'}
             </button>
             <p className="text-center text-[12px] text-[var(--pp-ink-muted)]">
-              Uses official Pi Network authentication. PegPay never asks for your passphrase.
+              Non-custodial · 0% PegPay transaction fee · PegPay never asks for your passphrase.
             </p>
             <SiteFooter />
           </footer>

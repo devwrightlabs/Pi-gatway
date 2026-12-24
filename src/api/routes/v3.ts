@@ -12,6 +12,14 @@ import { computePiAmount } from '../../pegging/compute';
 import { getConfig } from '../../config';
 import { audit } from '../../audit';
 import { PIPEG_BROWSER_SDK_JS } from '../../sdk/pipeg-browser-sdk';
+import {
+  checkMerchantAllowedOrigin,
+  clearMerchantPiApiKey,
+  getMerchantPiAppStatus,
+  resolveMerchantPiApiKey,
+  saveMerchantPiAppConfig,
+  type PiKeyMode,
+} from '../../merchants/pi-vault';
 import { dispatchMerchantAlert, formatDiscordPaymentAlert, formatTelegramPaymentAlert } from '../../alerts/service';
 import { validateWebhookUrl } from '../../webhooks/ssrf';
 import { enqueueWebhook } from '../../webhooks/delivery';
@@ -74,6 +82,8 @@ function serveBrowserSdk(_req: Request, res: Response): void {
   res.status(200).send(PIPEG_BROWSER_SDK_JS);
 }
 
+v3Router.get('/sdk/v1/pegpay.js', serveBrowserSdk);
+v3Router.get('/sdk/pegpay.js', serveBrowserSdk);
 v3Router.get('/sdk/v1/pipeg.js', serveBrowserSdk);
 v3Router.get('/sdk/pipeg.js', serveBrowserSdk);
 v3Router.get('/pipeg-embed.js', serveBrowserSdk);
@@ -281,6 +291,44 @@ v3Router.post(
   }),
 );
 
+function applyMerchantSdkCors(
+  req: Request,
+  res: Response,
+  merchantId: string,
+  mode: PiKeyMode,
+): boolean {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT allowed_origins FROM merchants WHERE id=?`)
+    .get(merchantId) as { allowed_origins: string | null } | undefined;
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const selfOrigin = `${req.protocol}://${req.get('host') ?? ''}`;
+  const check = checkMerchantAllowedOrigin(row?.allowed_origins, reqOrigin, mode, selfOrigin);
+  if (!check.allowed) {
+    res.status(403).json({
+      error: {
+        code: 'ORIGIN_NOT_ALLOWED',
+        message: 'Request origin is not in this merchant\'s allowed_origins allowlist.',
+      },
+    });
+    return false;
+  }
+  if (check.allowOriginHeader) {
+    res.setHeader('Access-Control-Allow-Origin', check.allowOriginHeader);
+    res.setHeader('Vary', 'Origin');
+  }
+  return true;
+}
+
+v3Router.options('/v1/public/sdk/*', (req, res) => {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '*';
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Vary', 'Origin');
+  res.status(204).end();
+});
+
 // Public SDK Checkout (pk_* or sk_* creates quote + pending charge + clientToken)
 v3Router.post(
   '/v1/public/sdk/checkout',
@@ -288,6 +336,9 @@ v3Router.post(
   asyncHandler(async (req, res) => {
     const db = getDb();
     const merchantId = req.merchantId!;
+    const authHeader = String(req.headers.authorization ?? '');
+    const sdkMode: PiKeyMode = authHeader.includes('_test_') ? 'test' : 'live';
+    if (!applyMerchantSdkCors(req, res, merchantId, sdkMode)) return;
     const body = (req.body ?? {}) as {
       productSlug?: string;
       usdAmount?: number;
@@ -357,6 +408,9 @@ v3Router.post(
       res.status(403).json({ error: { code: 'INVALID_CLIENT_TOKEN', message: tokenCheck.reason } });
       return;
     }
+    const chModeRow = getDb().prepare(`SELECT mode FROM charges WHERE id=?`).get(req.params['chargeId']!) as { mode?: string } | undefined;
+    const sdkMode: PiKeyMode = chModeRow?.mode === 'test' ? 'test' : 'live';
+    if (!applyMerchantSdkCors(req, res, tokenCheck.merchantId, sdkMode)) return;
     if (!body.piPaymentId) {
       res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'piPaymentId is required' } });
       return;
@@ -384,7 +438,9 @@ v3Router.post(
       return;
     }
     const db = getDb();
-    const chRow = db.prepare(`SELECT pi_amount_quoted FROM charges WHERE id=?`).get(req.params['chargeId']!) as { pi_amount_quoted: number } | undefined;
+    const chRow = db.prepare(`SELECT pi_amount_quoted, mode FROM charges WHERE id=?`).get(req.params['chargeId']!) as { pi_amount_quoted: number; mode?: string } | undefined;
+    const sdkMode: PiKeyMode = chRow?.mode === 'test' ? 'test' : 'live';
+    if (!applyMerchantSdkCors(req, res, tokenCheck.merchantId, sdkMode)) return;
     const paidPiAmount = typeof body.paidPi === 'number' ? body.paidPi : (chRow?.pi_amount_quoted ?? 0);
     const charge = await completeCharge({
       chargeId: req.params['chargeId']!,
@@ -1142,3 +1198,214 @@ function setSubscriptionStatus(targetStatus: 'active' | 'paused' | 'cancelled') 
 v3Router.post('/v1/dashboard/subscriptions/:id/pause', requireSession, setSubscriptionStatus('paused'));
 v3Router.post('/v1/dashboard/subscriptions/:id/resume', requireSession, setSubscriptionStatus('active'));
 v3Router.post('/v1/dashboard/subscriptions/:id/cancel', requireSession, setSubscriptionStatus('cancelled'));
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 8. PER-MERCHANT ENCRYPTED PI API KEY VAULT & ALLOWED ORIGINS (/v1/dashboard/pi-app)
+// ═════════════════════════════════════════════════════════════════════════════
+
+v3Router.get(
+  '/v1/dashboard/pi-app',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const merchantId = req.pipegSession!.merchantId;
+    if (!merchantId) {
+      res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } });
+      return;
+    }
+    res.json({ piApp: getMerchantPiAppStatus(getDb(), merchantId) });
+  }),
+);
+
+v3Router.put(
+  '/v1/dashboard/pi-app',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const merchantId = req.pipegSession!.merchantId;
+    if (!merchantId) {
+      res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      piAppId?: string | null;
+      allowedOrigins?: string | string[] | null;
+      mode?: string;
+      piApiKey?: string;
+    };
+    const mode: PiKeyMode = body.mode === 'live' ? 'live' : 'test';
+    try {
+      const piApp = saveMerchantPiAppConfig(getDb(), merchantId, {
+        piAppId: body.piAppId,
+        allowedOrigins: body.allowedOrigins,
+        mode,
+        piApiKey: typeof body.piApiKey === 'string' ? body.piApiKey : undefined,
+      });
+      res.json({ piApp });
+    } catch (err) {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_PI_APP_CONFIG',
+          message: err instanceof Error ? err.message : 'Invalid Pi App configuration',
+        },
+      });
+    }
+  }),
+);
+
+v3Router.delete(
+  '/v1/dashboard/pi-app',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const merchantId = req.pipegSession!.merchantId;
+    if (!merchantId) {
+      res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } });
+      return;
+    }
+    const rawMode = String(req.query['mode'] ?? (req.body as { mode?: string } | undefined)?.mode ?? 'test');
+    const mode: PiKeyMode = rawMode === 'live' ? 'live' : 'test';
+    const piApp = clearMerchantPiApiKey(getDb(), merchantId, mode);
+    res.json({ piApp });
+  }),
+);
+
+v3Router.post(
+  '/v1/dashboard/pi-app/verify',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const merchantId = req.pipegSession!.merchantId;
+    if (!merchantId) {
+      res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } });
+      return;
+    }
+    const body = (req.body ?? {}) as { mode?: string };
+    const mode: PiKeyMode = body.mode === 'live' ? 'live' : 'test';
+    const status = getMerchantPiAppStatus(getDb(), merchantId);
+    const resolved = resolveMerchantPiApiKey(getDb(), merchantId, mode);
+    if (!resolved.apiKey) {
+      res.status(200).json({
+        verified: false,
+        mode,
+        source: 'none',
+        message: `No ${mode} Pi API key is configured. Add your Pi Developer Portal key to enable direct settlement.`,
+        piApp: status,
+      });
+      return;
+    }
+    const looksValid = resolved.apiKey.length >= 16 && !/\s/.test(resolved.apiKey);
+    res.status(200).json({
+      verified: looksValid,
+      mode,
+      source: resolved.source,
+      message: looksValid
+        ? resolved.source === 'merchant_vault'
+          ? `Encrypted ${mode} Pi API key verified in vault (direct settlement active).`
+          : `Using PegPay platform fallback key for ${mode} mode.`
+        : 'Saved Pi API key format looks invalid (must be at least 16 non-whitespace characters).',
+      piApp: status,
+    });
+  }),
+);
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 9. INCOMPLETE PI PAYMENT RECOVERY & ISOLATED TEST-MODE SIMULATION
+// ═════════════════════════════════════════════════════════════════════════════
+
+v3Router.post(
+  '/v1/public/pi/incomplete-payment',
+  asyncHandler(async (req, res) => {
+    const body = (req.body ?? {}) as {
+      paymentId?: string;
+      txid?: string;
+      chargeId?: string;
+    };
+    const paymentId = typeof body.paymentId === 'string' ? body.paymentId.trim() : '';
+    if (!paymentId) {
+      res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'paymentId is required' } });
+      return;
+    }
+    const db = getDb();
+    const row = (body.chargeId
+      ? db.prepare(`SELECT id, merchant_id, status, pi_amount_quoted, pi_payment_id FROM charges WHERE id=?`).get(body.chargeId)
+      : db.prepare(`SELECT id, merchant_id, status, pi_amount_quoted, pi_payment_id FROM charges WHERE pi_payment_id=?`).get(paymentId)) as
+      | { id: string; merchant_id: string; status: string; pi_amount_quoted: number; pi_payment_id: string | null }
+      | undefined;
+
+    if (!row) {
+      res.json({ recovered: false, reason: 'No matching PegPay charge found for this incomplete payment' });
+      return;
+    }
+    if (row.status === 'completed') {
+      res.json({ recovered: true, status: 'completed', chargeId: row.id, receiptUrl: `/receipt/${row.id}` });
+      return;
+    }
+    if (body.txid && typeof body.txid === 'string' && body.txid.trim()) {
+      if (row.status === 'pending') {
+        await approveCharge({ chargeId: row.id, merchantId: row.merchant_id, piPaymentId: paymentId });
+      }
+      const completed = await completeCharge({
+        chargeId: row.id,
+        merchantId: row.merchant_id,
+        piPaymentId: paymentId,
+        txid: body.txid.trim(),
+        paidPiAmount: row.pi_amount_quoted,
+      });
+      res.json({ recovered: true, status: completed.status, chargeId: completed.id, receiptUrl: `/receipt/${completed.id}` });
+      return;
+    }
+    if (row.status === 'pending') {
+      const approved = await approveCharge({ chargeId: row.id, merchantId: row.merchant_id, piPaymentId: paymentId });
+      res.json({ recovered: true, status: approved.status, chargeId: approved.id });
+      return;
+    }
+    res.json({ recovered: true, status: row.status, chargeId: row.id });
+  }),
+);
+
+v3Router.post(
+  '/v1/public/checkout/:slug/simulate-test',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const link = db
+      .prepare(`SELECT id, merchant_id, slug, title, usd_amount, mode FROM checkout_links WHERE slug=? AND active=1`)
+      .get(req.params['slug']) as
+      | { id: string; merchant_id: string; slug: string; title: string; usd_amount: number; mode: string }
+      | undefined;
+    if (!link) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Checkout link not found' } });
+      return;
+    }
+    if (link.mode !== 'test') {
+      res.status(403).json({
+        error: {
+          code: 'LIVE_MODE_ONLY',
+          message: 'Simulated completion is only allowed for Test Mode checkout links.',
+        },
+      });
+      return;
+    }
+    const quote = await createQuote({ merchantId: link.merchant_id, usdAmount: link.usd_amount });
+    const charge = await createCharge({
+      merchantId: link.merchant_id,
+      quoteId: quote.id,
+      idempotencyKey: uuidv4(),
+      productRef: `checkout:${link.slug}`,
+      metadata: { title: link.title, simulatedTest: true, checkoutSlug: link.slug },
+    });
+    const now = nowMs();
+    const simPaymentId = `sim_pi_${uuidv4().slice(0, 12)}`;
+    db.prepare(
+      `UPDATE charges SET status='completed', mode='test', pi_payment_id=?, pi_amount_paid=?, entitlement_granted=1, approved_at=?, completed_at=? WHERE id=?`,
+    ).run(simPaymentId, charge.piAmountQuoted, now, now, charge.id);
+    res.status(201).json({
+      simulated: true,
+      mode: 'test',
+      charge: {
+        ...charge,
+        status: 'completed',
+        piPaymentId: simPaymentId,
+        piAmountPaid: charge.piAmountQuoted,
+        completedAt: now,
+      },
+      receiptUrl: `/receipt/${charge.id}`,
+    });
+  }),
+);

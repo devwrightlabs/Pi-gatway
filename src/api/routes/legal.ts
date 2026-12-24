@@ -28,7 +28,7 @@ const TERMS_HTML = `
   <h2>3. Pi Payment Processing, Pricing, Fees &amp; Volatility Buffer</h2>
   <p>Price quotes convert USD amounts into Pi using live external market feeds plus a <strong>2% quote volatility buffer</strong> (default) and expire after the stated TTL (default 90 seconds). If all live market price feeds are unavailable, PegPay fails closed and returns HTTP 503 rather than guessing a rate.</p>
   <ul>
-    <li><strong>Platform Usage Fee:</strong> 1% per completed charge.</li>
+    <li><strong>Pure SaaS Pricing (0% Transaction Fee):</strong> Starter is Free (up to 25 Live checkouts/mo), Pro is $14.99/mo ($14.99 USD value · paid in Pi), and Studio is $49/mo. PegPay charges 0% per-transaction cut — funds settle directly from customer Pi Wallet to your Pi Developer Portal app wallet.</li>
     <li><strong>Pro Plan Subscription:</strong> <span data-pro-pi>$14.99 value in Pi / mo</span> — $14.99 USD value · paid in Pi. Billed in Pi at the live median rate, not as a USD charge.</li>
     <li><strong>Quote Volatility Buffer:</strong> 2% buffer applied to live Pi/USD exchange quotes.</li>
   </ul>

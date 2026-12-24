@@ -59,3 +59,47 @@ export function quoteProPlan(piUsdRate: number | null, source: string | null): P
     display: formatProPlanPi(denom.piAmount),
   };
 }
+
+export const STUDIO_PLAN_USD_VALUE = 49;
+
+export const SAAS_TIERS = [
+  {
+    id: 'starter',
+    name: 'Starter',
+    priceLabel: 'Free',
+    usdValue: 0,
+    transactionFeePercent: 0,
+    highlights: [
+      '0% PegPay transaction fee',
+      'Unlimited Test Mode (sandbox.minepi.com)',
+      'Up to 25 Live checkouts / month',
+      'Hosted payment links & 1 webhook endpoint',
+    ],
+  },
+  {
+    id: 'pro',
+    name: 'Pro',
+    priceLabel: '$14.99/mo',
+    usdValue: PRO_PLAN_USD_VALUE,
+    transactionFeePercent: 0,
+    highlights: [
+      '0% PegPay transaction fee',
+      'Unlimited Live checkouts & custom branding',
+      'POS QR terminal, WooCommerce & Shopify plugins',
+      'Telegram/Discord alerts & full webhook retry log',
+    ],
+  },
+  {
+    id: 'studio',
+    name: 'Studio',
+    priceLabel: '$49/mo',
+    usdValue: STUDIO_PLAN_USD_VALUE,
+    transactionFeePercent: 0,
+    highlights: [
+      '0% PegPay transaction fee',
+      'Multi-app workspaces (5+ apps) & team seats',
+      'x402 AI-agent micro-payment middleware',
+      'Higher rate limits & priority webhook SLA',
+    ],
+  },
+] as const;

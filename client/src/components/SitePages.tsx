@@ -78,8 +78,8 @@ export const PricingCard: React.FC = () => {
   return (
     <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Free / Starter</strong><br /><span className="text-[13px] text-[#64748B]">Platform fee per completed payment</span></span>
-        <span className="font-semibold text-[#0F172A]">1%</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Free / Starter</strong><br /><span className="text-[13px] text-[#64748B]">0% PegPay transaction fee — you keep 100% of every Pi payment</span></span>
+        <span className="font-semibold text-[#0F172A]">0%</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
         <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro Plan</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE}</span></span>
@@ -101,8 +101,8 @@ export const PricingPage: React.FC = () => {
     <p className="text-[15px] text-[#475569] mt-2">Every fee is shown here before you sign up. No hidden charges.</p>
     <PricingCard />
     <section className={cardCls}>
-      <h2 className={h2Cls}>Free / Starter — 1% per completed payment</h2>
-      <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes.</p>
+      <h2 className={h2Cls}>Pure SaaS Pricing — 0% PegPay transaction fee</h2>
+      <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99/mo · paid in Pi), or scale with Studio ($49/mo).</p>
       <h2 className={h2Cls}>Pro Plan — {proLabel}</h2>
       <p>An optional monthly plan priced and billed in Pi. {PRO_PLAN_SUBTITLE}. The Pi amount follows the live median exchange rate.</p>
       <h2 className={h2Cls}>Quote Protection — +2% volatility buffer</h2>
@@ -123,14 +123,14 @@ export const DocsPage: React.FC = () => (
     <section className={cardCls}>
       <h2 className={h2Cls}>1. Get your API keys</h2>
       <p>Sign in with Pi and open the Dev tab to create labeled test or live keys. Publishable keys (pk_*) are safe in browser code; secret keys (sk_*) stay on your server.</p>
-      <h2 className={h2Cls}>2. Browser SDK — /sdk/v1/pipeg.js</h2>
-      <Code>{"<script src=\"https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js\"></script>\nPiPeg.init({ publishableKey: 'pk_test_...' });\nPiPeg.pay({ usdAmount: 10, memo: 'Order #1234' });"}</Code>
+      <h2 className={h2Cls}>2. Browser SDK — /sdk/v1/pegpay.js</h2>
+      <Code>{"<script src=\"https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js\"></script>\nPegPay.init({ publishableKey: 'pk_test_...' });\nPegPay.pay({ usdAmount: 10, memo: 'Order #1234' });"}</Code>
       <h2 className={h2Cls}>3. Lock a quote — POST /v1/quotes</h2>
       <p>Send <code>usdAmount</code> with your key; the response includes the Pi amount with the +2% volatility buffer.</p>
       <h2 className={h2Cls}>4. Create a charge — POST /v1/charges</h2>
       <p>Send <code>quoteId</code>, then approve and complete the Pi payment server-side. Every payment is verified with Pi Network.</p>
       <h2 className={h2Cls}>5. Verify webhooks</h2>
-      <p>Verify the <code>X-PiPeg-Signature</code> header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
+      <p>Verify the <code>X-PegPay-Signature</code> (or <code>X-PiPeg-Signature</code>) header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
     </section>
   </Shell>
 );
@@ -167,7 +167,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         <p className="pb-2 text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag</p>
         <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item subtotal</span><span className="font-semibold">$10.00 · {base.toFixed(2)} Pi</span></div>
         <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">+2% volatility buffer</span><span className="font-semibold">+{buffer.toFixed(2)} Pi</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">1% merchant platform fee<br /><span className="text-[13px] text-[#64748B]">Paid by the merchant, not added to your total</span></span><span className="font-semibold">1%</span></div>
+        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#64748B]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
         <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span>{total} Pi</span></div>
       </section>
       <p className="text-[15px] text-[#475569]">You're sending {total} Pi to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>

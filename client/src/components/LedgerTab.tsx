@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { listLedger, refundCharge, type LedgerEntry } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
+import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { ChevronRightIcon, ReceiptIcon } from './Icons';
 
@@ -18,7 +19,7 @@ function statusInfo(status: string): { label: string; cls: string; explain: stri
       return {
         label: 'Paid',
         cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]',
-        explain: 'Sent directly to your Pi wallet. PegPay never holds your funds.',
+        explain: 'Payment confirmed on Pi Network. PegPay never holds your funds.',
       };
     case 'pending':
     case 'approved':
@@ -26,6 +27,12 @@ function statusInfo(status: string): { label: string; cls: string; explain: stri
         label: 'Pending',
         cls: 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]',
         explain: 'Waiting for your customer to confirm in Pi Wallet.',
+      };
+    case 'expired':
+      return {
+        label: 'Expired',
+        cls: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]',
+        explain: 'The 90-second rate lock expired before completion. The customer was not charged.',
       };
     case 'failed':
     case 'rejected':
@@ -53,6 +60,7 @@ const FILTERS: Array<{ key: string; label: string }> = [
   { key: 'all', label: 'All' },
   { key: 'completed', label: 'Paid' },
   { key: 'pending', label: 'Pending' },
+  { key: 'expired', label: 'Expired' },
   { key: 'failed', label: 'Failed' },
   { key: 'refunded', label: 'Refunded' },
 ];
@@ -103,6 +111,33 @@ export const LedgerTab: React.FC<{
     }, 150);
     return () => clearTimeout(t);
   }, [load]);
+
+  // Lightweight 15s polling + visibilitychange/focus refresh
+  useEffect(() => {
+    const refreshQuiet = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await listLedger({
+          mode,
+          status: statusFilter === 'all' ? undefined : statusFilter,
+          q: search.trim() || undefined,
+        });
+        setEntries(res.entries);
+      } catch {
+        // silent background refresh
+      }
+    };
+    const interval = window.setInterval(() => { void refreshQuiet(); }, 15_000);
+    const onVis = () => { if (document.visibilityState === 'visible') void refreshQuiet(); };
+    const onFocus = () => { void refreshQuiet(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [mode, statusFilter, search]);
 
   const openRefundFlow = (entry: LedgerEntry) => {
     const remaining = Math.max(0, entry.usd_amount - entry.refunded_usd);
@@ -219,7 +254,7 @@ export const LedgerTab: React.FC<{
               >
                 <div className="min-w-0">
                   <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">
-                    {entry.product_ref || 'Payment'}
+                    {humanItemTitle(entry)}
                   </p>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${st.cls}`}>
@@ -249,7 +284,7 @@ export const LedgerTab: React.FC<{
       <BottomSheet
         open={!!selected && !refundOpen}
         onClose={() => setSelected(null)}
-        title={selected?.product_ref || 'Payment details'}
+        title={selected ? humanItemTitle(selected) : 'Payment details'}
         subtitle={selected ? fmtDate(selected.created_at) : undefined}
       >
         {selected && (() => {
@@ -352,7 +387,7 @@ export const LedgerTab: React.FC<{
         open={confirmRefund}
         onClose={() => setConfirmRefund(false)}
         title="Confirm refund record?"
-        description={`Record a $${(Number(refundUsd) || 0).toFixed(2)} USD refund on "${selected?.product_ref || 'this payment'}". Full refunds revoke entitlement automatically.`}
+        description={`Record a $${(Number(refundUsd) || 0).toFixed(2)} USD refund on "${selected ? humanItemTitle(selected) : 'this payment'}". Full refunds revoke entitlement automatically.`}
         confirmLabel="Record refund"
         destructive
         busy={submittingRefund}

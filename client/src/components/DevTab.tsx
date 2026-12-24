@@ -15,6 +15,11 @@ import {
   sendTestAlert,
   listAlertFeed,
   listCheckoutLinks,
+  getPiAppConfig,
+  savePiAppConfig,
+  clearPiAppKey,
+  verifyPiAppKey,
+  type MerchantPiAppStatus,
   type WebhookDeliveryRow,
   type ApiKey,
   type ScopedKeyResult,
@@ -37,7 +42,7 @@ import {
   WebhookIcon,
 } from './Icons';
 
-export type DevSection = 'hub' | 'keys' | 'embed' | 'webhooks' | 'plugins' | 'alerts' | 'advanced';
+export type DevSection = 'hub' | 'piapp' | 'keys' | 'embed' | 'webhooks' | 'plugins' | 'alerts' | 'advanced';
 
 function fmtUsed(ts?: number | null): string {
   if (!ts) return 'Never used';
@@ -67,6 +72,13 @@ export const DevTab: React.FC<{
   const [deliveries, setDeliveries] = useState<WebhookDeliveryRow[]>([]);
   const [channels, setChannels] = useState<AlertChannel[]>([]);
   const [alertFeed, setAlertFeed] = useState<AlertEventRow[]>([]);
+  const [piApp, setPiApp] = useState<MerchantPiAppStatus | null>(null);
+  const [piAppIdInput, setPiAppIdInput] = useState('');
+  const [piOriginsInput, setPiOriginsInput] = useState('');
+  const [piKeyMode, setPiKeyMode] = useState<'test' | 'live'>(mode);
+  const [piKeyInput, setPiKeyInput] = useState('');
+  const [piAppSaving, setPiAppSaving] = useState(false);
+  const [piAppMsg, setPiAppMsg] = useState<string | null>(null);
 
   // API Key Sheets & Confirmations
   const [createKeyOpen, setCreateKeyOpen] = useState(false);
@@ -123,12 +135,13 @@ export const DevTab: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [wh, ks, ch, fd, lks] = await Promise.all([
+      const [wh, ks, ch, fd, lks, appCfg] = await Promise.all([
         listWebhooks(),
         listKeys(),
         listAlertChannels(),
         listAlertFeed(),
         listCheckoutLinks(mode).catch(() => ({ checkoutLinks: [] as CheckoutLink[] })),
+        getPiAppConfig().catch(() => ({ piApp: null as MerchantPiAppStatus | null })),
       ]);
       setWebhookUrl(wh.webhookUrl ?? '');
       setWebhookSecret(wh.webhookSecret ?? '');
@@ -137,6 +150,11 @@ export const DevTab: React.FC<{
       setChannels(ch.channels ?? []);
       setAlertFeed(fd.events ?? []);
       setLinks(lks.checkoutLinks ?? []);
+      if (appCfg?.piApp) {
+        setPiApp(appCfg.piApp);
+        setPiAppIdInput(appCfg.piApp.piAppId ?? '');
+        setPiOriginsInput((appCfg.piApp.allowedOrigins ?? []).join(', '));
+      }
       if (lks.checkoutLinks.length > 0 && !selectedSlug) {
         setSelectedSlug(lks.checkoutLinks[0].slug);
       }
@@ -257,7 +275,7 @@ export const DevTab: React.FC<{
 <a href="${embedUrl}" style="display:inline-flex;align-items:center;justify-content:center;padding:12px 20px;border-radius:12px;background:#0F6B70;color:#FFFFFF;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-weight:600;text-decoration:none;">
   ${buttonLabel || 'Pay with Pi'}
 </a>
-<script src="${origin}/sdk/v1/pipeg.js" async></script>`;
+<script src="${origin}/sdk/v1/pegpay.js" async></script>`;
 
   const activeKeysCount = keys.filter((k) => k.status === 'active').length;
   const lastDeliveryStatus = deliveries[0]?.status ?? 'No deliveries yet';
@@ -267,6 +285,10 @@ export const DevTab: React.FC<{
 
   // ── Hub View (1px Inset List — Progressive Disclosure) ────────────────────
   if (section === 'hub') {
+    const piKeyStatus = piApp?.liveKeyConfigured || piApp?.testKeyConfigured
+      ? `${piApp.liveKeyConfigured ? 'Live ' + (piApp.liveKeyMasked ?? 'set') : 'Live unset'} · ${piApp.testKeyConfigured ? 'Test ' + (piApp.testKeyMasked ?? 'set') : 'Test unset'}`
+      : 'Connect your Pi Developer Portal key for direct settlement';
+
     const hubRows: Array<{
       key: DevSection;
       label: string;
@@ -274,22 +296,28 @@ export const DevTab: React.FC<{
       icon: React.ReactNode;
     }> = [
       {
-        key: 'keys',
-        label: 'API keys',
-        status: `${activeKeysCount} active ${activeKeysCount === 1 ? 'key' : 'keys'}`,
-        icon: <KeyIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
-      },
-      {
         key: 'embed',
-        label: 'Embed button',
-        status: links.length > 0 ? 'Live preview & one-tap copy' : 'Create a link first',
+        label: 'Add a Pay with Pi button in 30 seconds',
+        status: links.length > 0 ? 'Live preview · /sdk/v1/pegpay.js one-tap copy' : 'Preview & copy 1-line pegpay.js embed',
         icon: <CodeIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
       },
       {
+        key: 'piapp',
+        label: 'Connect your Pi Developer Portal app',
+        status: piKeyStatus,
+        icon: <PlugIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
         key: 'webhooks',
-        label: 'Webhooks',
-        status: webhookUrl ? `Endpoint set · ${lastDeliveryStatus}` : 'Not configured yet',
+        label: 'Auto-confirm orders with webhooks',
+        status: webhookUrl ? `Endpoint set · ${lastDeliveryStatus}` : 'Dual X-PegPay-Signature + whsec_ secret',
         icon: <WebhookIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'keys',
+        label: 'Manage Live & Sandbox keys',
+        status: `${activeKeysCount} active ${activeKeysCount === 1 ? 'key' : 'keys'}`,
+        icon: <KeyIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
       },
       {
         key: 'plugins',
@@ -316,9 +344,38 @@ export const DevTab: React.FC<{
         <div className="px-0.5">
           <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)]">Developers</h1>
           <p className="text-[13px] text-[var(--pp-ink-muted)] mt-0.5">
-            Keys, webhooks and integrations for PegPay.
+            Drop-in Pi payments, encrypted key vault, and webhooks.
           </p>
         </div>
+
+        {/* Proactive Setup Status Nudge */}
+        <section
+          aria-label="Developer next step"
+          className="rounded-2xl bg-[#E6F4F4] border border-[var(--pp-accent-teal)]/25 px-4 py-3.5 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-[var(--pp-accent-teal)] leading-snug">
+              Next step: copy your 1-line embed — test live on sandbox.minepi.com
+            </p>
+            <p className="text-[12px] text-[var(--pp-ink-secondary)] mt-0.5">
+              Zero boilerplate with /sdk/v1/pegpay.js and AES-256-GCM key isolation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(embedSnippet);
+                onToast('1-line embed copied');
+              } catch {
+                setSection('embed');
+              }
+            }}
+            className="min-h-[44px] px-3.5 rounded-xl bg-white text-[var(--pp-accent-teal)] border border-[var(--pp-accent-teal)]/30 text-[13px] font-semibold shrink-0 hover:bg-[#F0FDFA] transition"
+          >
+            Copy 1-line embed ›
+          </button>
+        </section>
 
         <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
           {hubRows.map((row) => (
@@ -347,6 +404,7 @@ export const DevTab: React.FC<{
 
   // ── Detail Header with Back Chevron ───────────────────────────────────────
   const sectionTitles: Record<Exclude<DevSection, 'hub'>, string> = {
+    piapp: 'Pi Developer Portal Vault',
     keys: 'API keys',
     embed: 'Embed button',
     webhooks: 'Webhooks',
@@ -373,6 +431,156 @@ export const DevTab: React.FC<{
       </h1>
 
       {/* ── API KEYS DETAIL (List First, Create & Confirm Sheets) ──────────── */}
+      {section === 'piapp' && (
+        <div className="space-y-4">
+          <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+            <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)]">
+              Direct buyer → merchant settlement (AES-256-GCM vault)
+            </p>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Connect your own Pi Developer Portal API key so payments settle directly into your Pi app wallet with zero commingling. Keys are encrypted at rest and never returned in plaintext.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1 text-[12px]">
+              <div className="rounded-xl bg-white border border-[var(--pp-bg-warm-border)] px-3 py-2">
+                <p className="text-[var(--pp-ink-muted)]">Sandbox (Test) key</p>
+                <p className="font-semibold text-[var(--pp-ink-primary)] font-mono mt-0.5">
+                  {piApp?.testKeyConfigured ? (piApp.testKeyMasked ?? 'Configured') : 'Not connected'}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-[var(--pp-bg-warm-border)] px-3 py-2">
+                <p className="text-[var(--pp-ink-muted)]">Mainnet (Live) key</p>
+                <p className="font-semibold text-[var(--pp-ink-primary)] font-mono mt-0.5">
+                  {piApp?.liveKeyConfigured ? (piApp.liveKeyMasked ?? 'Configured') : 'Not connected'}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] p-4 space-y-3">
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Pi App ID / Slug</span>
+              <input
+                type="text"
+                value={piAppIdInput}
+                onChange={(e) => setPiAppIdInput(e.target.value)}
+                placeholder="e.g. cherri-hosting"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px]"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Allowed SDK Origins (CORS allowlist)</span>
+              <input
+                type="text"
+                value={piOriginsInput}
+                onChange={(e) => setPiOriginsInput(e.target.value)}
+                placeholder="https://yourapp.com, https://sandbox.minepi.com"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+              <span className="text-[12px] text-[var(--pp-ink-muted)] mt-1 block">
+                Comma-separated origins allowed to call /v1/public/sdk/*. Leave blank to allow any origin.
+              </span>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPiKeyMode('test')}
+                className={`min-h-[44px] rounded-xl text-[13px] font-semibold border ${piKeyMode === 'test' ? 'bg-[var(--pp-accent-teal)] text-white border-[var(--pp-accent-teal)]' : 'bg-white text-[var(--pp-ink-secondary)] border-[#CBD5E1]'}`}
+              >
+                Sandbox (Test) Key
+              </button>
+              <button
+                type="button"
+                onClick={() => setPiKeyMode('live')}
+                className={`min-h-[44px] rounded-xl text-[13px] font-semibold border ${piKeyMode === 'live' ? 'bg-[var(--pp-accent-teal)] text-white border-[var(--pp-accent-teal)]' : 'bg-white text-[var(--pp-ink-secondary)] border-[#CBD5E1]'}`}
+              >
+                Mainnet (Live) Key
+              </button>
+            </div>
+
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">
+                Pi Developer Portal API Key ({piKeyMode === 'live' ? 'Live' : 'Sandbox'})
+              </span>
+              <input
+                type="password"
+                value={piKeyInput}
+                onChange={(e) => setPiKeyInput(e.target.value)}
+                placeholder="Paste key to encrypt & store (leave blank to keep existing)"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] font-mono"
+              />
+            </label>
+
+            {piAppMsg && (
+              <p role="status" className="text-[13px] text-[var(--pp-accent-teal)] font-medium">{piAppMsg}</p>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                disabled={piAppSaving}
+                onClick={async () => {
+                  setPiAppSaving(true);
+                  setPiAppMsg(null);
+                  try {
+                    const res = await savePiAppConfig({
+                      piAppId: piAppIdInput.trim() || null,
+                      allowedOrigins: piOriginsInput,
+                      mode: piKeyMode,
+                      ...(piKeyInput.trim() ? { piApiKey: piKeyInput.trim() } : {}),
+                    });
+                    setPiApp(res.piApp);
+                    setPiKeyInput('');
+                    setPiAppMsg('Saved & encrypted in vault.');
+                    onToast('Pi App config saved');
+                  } catch (e) {
+                    setPiAppMsg(e instanceof Error ? e.message : 'Could not save Pi App config.');
+                  } finally {
+                    setPiAppSaving(false);
+                  }
+                }}
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-60"
+              >
+                {piAppSaving ? 'Saving...' : 'Save encrypted config'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const v = await verifyPiAppKey(piKeyMode);
+                    setPiAppMsg(v.message);
+                  } catch (e) {
+                    setPiAppMsg(e instanceof Error ? e.message : 'Verification failed.');
+                  }
+                }}
+                className="min-h-[48px] px-4 rounded-xl bg-white border border-[#CBD5E1] text-[var(--pp-ink-primary)] text-[14px] font-semibold"
+              >
+                Verify
+              </button>
+              {(piKeyMode === 'live' ? piApp?.liveKeyConfigured : piApp?.testKeyConfigured) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await clearPiAppKey(piKeyMode);
+                      setPiApp(res.piApp);
+                      setPiAppMsg(`Cleared ${piKeyMode} key.`);
+                      onToast(`Cleared ${piKeyMode} Pi API key`);
+                    } catch (e) {
+                      setPiAppMsg(e instanceof Error ? e.message : 'Could not clear key.');
+                    }
+                  }}
+                  className="min-h-[48px] px-4 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-[14px] font-semibold"
+                >
+                  Clear {piKeyMode} key
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
       {section === 'keys' && (
         <div className="space-y-4">
           {keys.length === 0 ? (

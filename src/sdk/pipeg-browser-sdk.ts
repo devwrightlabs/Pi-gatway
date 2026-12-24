@@ -1,12 +1,15 @@
 /**
  * PegPay Drop-in Browser SDK (IIFE / UMD)
- * Served at GET /sdk/v1/pipeg.js, GET /sdk/pipeg.js, and GET /pipeg-embed.js
+ * Served at GET /sdk/v1/pegpay.js, GET /sdk/pegpay.js, GET /sdk/v1/pipeg.js, GET /sdk/pipeg.js, and GET /pipeg-embed.js
+ * Exposes window.PegPay and aliases window.PiPeg = window.PegPay.
  */
 export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
+  var sdk = factory();
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = sdk;
   } else {
-    root.PiPeg = factory();
+    root.PegPay = sdk;
+    root.PiPeg = sdk;
   }
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
@@ -18,14 +21,14 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
 
   function assertInit() {
     if (!_config.publishableKey) {
-      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');
+      throw new Error('PegPay: call PegPay.init({ publishableKey }) before using PegPay.');
     }
   }
 
   function init(opts) {
     opts = opts || {};
     if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {
-      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');
+      throw new Error('PegPay.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');
     }
     _config.publishableKey = opts.publishableKey.trim();
     if (opts.apiBase && typeof opts.apiBase === 'string') {

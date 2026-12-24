@@ -91,7 +91,19 @@ export async function signOut(): Promise<void> {
   }
 }
 
+export interface MerchantPiAppStatus {
+  piAppId: string | null;
+  allowedOrigins: string[];
+  testKeyConfigured: boolean;
+  testKeyMasked: string | null;
+  liveKeyConfigured: boolean;
+  liveKeyMasked: string | null;
+  updatedAt: number | null;
+  usingPlatformFallback: boolean;
+}
+
 export interface MeResult {
+  piApp?: MerchantPiAppStatus | null;
   piUsername: string;
   tier: 'free' | 'pro';
   expiresAt: number;
@@ -235,6 +247,10 @@ export interface CheckoutLink {
   active: number;
   created_at: number;
   updated_at: number;
+  /** Latest charge status for this link: completed (Paid) | pending | approved | expired | failed | none */
+  paymentStatus?: string;
+  paymentCount?: number;
+  paidCount?: number;
 }
 
 export const listCheckoutLinks = (mode?: 'test' | 'live') =>
@@ -419,6 +435,7 @@ export interface LedgerEntry {
   quote_id: string;
   pi_payment_id: string | null;
   product_ref: string | null;
+  itemTitle?: string;
   usd_amount: number;
   pi_amount_quoted: number;
   pi_amount_paid: number | null;
@@ -821,3 +838,63 @@ export const resumeSubscription = (id: string) =>
 
 export const cancelSubscription = (id: string) =>
   apiFetch<{ subscription: SubscriptionItem }>(`/dashboard/subscriptions/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+
+// ── Per-Merchant Pi API Key Vault & Allowed Origins ──────────────────────────
+
+export async function getPiAppConfig(): Promise<{ piApp: MerchantPiAppStatus }> {
+  return apiFetch<{ piApp: MerchantPiAppStatus }>('/dashboard/pi-app');
+}
+
+export async function savePiAppConfig(body: {
+  piAppId?: string | null;
+  allowedOrigins?: string[] | string | null;
+  mode?: 'test' | 'live';
+  piApiKey?: string;
+}): Promise<{ piApp: MerchantPiAppStatus }> {
+  return apiFetch<{ piApp: MerchantPiAppStatus }>('/dashboard/pi-app', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function clearPiAppKey(mode: 'test' | 'live'): Promise<{ piApp: MerchantPiAppStatus }> {
+  return apiFetch<{ piApp: MerchantPiAppStatus }>(`/dashboard/pi-app?mode=${mode}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function verifyPiAppKey(mode: 'test' | 'live'): Promise<{
+  verified: boolean;
+  mode: 'test' | 'live';
+  source: 'merchant_vault' | 'platform_env' | 'none';
+  message: string;
+  piApp: MerchantPiAppStatus;
+}> {
+  return apiFetch('/dashboard/pi-app/verify', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export async function simulatePublicTestCheckout(slug: string): Promise<{
+  simulated: boolean;
+  mode: 'test';
+  charge: { id: string; status: string; usdAmount: number; piAmountQuoted: number; piAmountPaid: number; piPaymentId: string; completedAt: number };
+  receiptUrl: string;
+}> {
+  const res = await fetch(`${BASE}/public/checkout/${encodeURIComponent(slug)}/simulate-test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+  if (!res.ok) {
+    const errObj = data['error'] as { message?: string } | undefined;
+    throw new Error(errObj?.message ?? `Request failed (HTTP ${res.status})`);
+  }
+  return data as {
+    simulated: boolean;
+    mode: 'test';
+    charge: { id: string; status: string; usdAmount: number; piAmountQuoted: number; piAmountPaid: number; piPaymentId: string; completedAt: number };
+    receiptUrl: string;
+  };
+}

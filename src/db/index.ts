@@ -58,6 +58,20 @@ function applySchema(db: Db): void {
   if (!mCols.some((c) => c.name === 'webhook_secret')) {
     db.exec("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT");
   }
+  const merchantVaultCols: Array<[string, string]> = [
+    ['pi_app_id', 'TEXT'],
+    ['pi_api_key_test_enc', 'TEXT'],
+    ['pi_api_key_live_enc', 'TEXT'],
+    ['pi_api_key_test_last4', 'TEXT'],
+    ['pi_api_key_live_last4', 'TEXT'],
+    ['pi_api_key_updated_at', 'INTEGER'],
+    ['allowed_origins', 'TEXT'],
+  ];
+  for (const [colName, colType] of merchantVaultCols) {
+    if (!mCols.some((c) => c.name === colName)) {
+      db.exec(`ALTER TABLE merchants ADD COLUMN ${colName} ${colType}`);
+    }
+  }
   if (!cols.some((c) => c.name === 'client_token')) {
     db.exec("ALTER TABLE charges ADD COLUMN client_token TEXT");
   }

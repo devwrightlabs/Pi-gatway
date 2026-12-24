@@ -9,8 +9,10 @@ import {
   type PriceResult,
   type LedgerEntry,
   type CheckoutLink,
+  type MerchantPiAppStatus,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
+import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet } from './BottomSheet';
 import {
   ChevronRightIcon,
@@ -34,13 +36,13 @@ function fmtRelative(ts: number): string {
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function statusMeta(status: string): { label: string; badge: string; explain: string } {
+function statusMeta(status: string, directSettlement = false): { label: string; badge: string; explain: string } {
   switch (status) {
     case 'completed':
       return {
         label: 'Paid',
         badge: 'bg-[var(--pp-status-paid-bg)] text-[#047857]',
-        explain: 'Sent directly to your Pi wallet. No funds are held by PegPay.',
+        explain: directSettlement ? 'Sent directly to your Pi Developer Portal app wallet. No funds are held by PegPay.' : 'Completed in Sandbox / platform mode. Connect your Pi App API key in Developers for direct settlement.',
       };
     case 'pending':
     case 'approved':
@@ -48,6 +50,12 @@ function statusMeta(status: string): { label: string; badge: string; explain: st
         label: 'Pending',
         badge: 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]',
         explain: 'Waiting for your customer to confirm in Pi Wallet.',
+      };
+    case 'expired':
+      return {
+        label: 'Expired',
+        badge: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]',
+        explain: 'The 90-second rate lock expired before payment completed. The customer was not charged.',
       };
     case 'failed':
     case 'rejected':
@@ -79,6 +87,7 @@ export const HomeTab: React.FC<{
   onOpenBilling: () => void;
   onFilterActivity: (status: string) => void;
   tier?: 'free' | 'pro';
+  piApp?: MerchantPiAppStatus | null;
   onUpgraded?: () => void;
 }> = ({
   mode,
@@ -88,6 +97,7 @@ export const HomeTab: React.FC<{
   onOpenBilling,
   onFilterActivity,
   tier = 'free',
+  piApp = null,
   onUpgraded,
 }) => {
   const [analytics, setAnalytics] = useState<AnalyticsResult | null>(null);
@@ -132,6 +142,37 @@ export const HomeTab: React.FC<{
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Lightweight visibility-aware polling (15s) + focus/visibilitychange refresh
+  useEffect(() => {
+    const refreshQuiet = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const [a, p, led, lks] = await Promise.all([
+          getAnalytics(mode),
+          getPrice().catch(() => null),
+          listLedger({ mode }).catch(() => ({ entries: [] as LedgerEntry[] })),
+          listCheckoutLinks(mode).catch(() => ({ checkoutLinks: [] as CheckoutLink[] })),
+        ]);
+        setAnalytics(a);
+        setPrice(p);
+        setRecent(led.entries.slice(0, 5));
+        setLastLink(lks.checkoutLinks[0] ?? null);
+      } catch {
+        // silent background refresh
+      }
+    };
+    const interval = window.setInterval(() => { void refreshQuiet(); }, 15_000);
+    const onVis = () => { if (document.visibilityState === 'visible') void refreshQuiet(); };
+    const onFocus = () => { void refreshQuiet(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [mode]);
 
   const handleShareLastLink = async () => {
     if (!lastLink) {
@@ -189,14 +230,76 @@ export const HomeTab: React.FC<{
   const pendingCount = m?.pendingCharges ?? 0;
   const failedCount = m?.failedCharges ?? 0;
   const hasCharges = (m?.totalCharges ?? 0) > 0 || recent.length > 0;
+  const directSettlementEnabled = Boolean(mode === 'live' ? piApp?.liveKeyConfigured : piApp?.testKeyConfigured);
+  const firstPending = recent.find((r) => r.status === 'pending' || r.status === 'approved') ?? null;
 
   return (
     <div className="space-y-4">
-      {/* Slim Test-Mode Banner */}
+      {/* Proactive Top Nudge Card (Problem-First + Settlement Honesty) */}
+      {firstPending ? (
+        <section
+          aria-label="Pending payment alert"
+          className="rounded-2xl bg-[#FEF3C7] border border-[#F59E0B]/40 px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-[#92400E] leading-snug">
+              {pendingCount > 0 ? pendingCount : 1} pending payment waiting — {firstPending.itemTitle || 'Pi Payment'} ({fmtPi(firstPending.pi_amount_quoted)} Pi)
+            </p>
+            <p className="text-[12px] text-[#B45309] mt-0.5">
+              Check live status so you never wonder if Pi cleared.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedEntry(firstPending)}
+            className="min-h-[44px] px-3.5 rounded-xl bg-white text-[#92400E] border border-[#F59E0B]/40 text-[13px] font-semibold shrink-0 hover:bg-[#FFFBEB] transition"
+          >
+            Check status ›
+          </button>
+        </section>
+      ) : !directSettlementEnabled ? (
+        <section
+          aria-label="Connect Pi API key nudge"
+          className="rounded-2xl bg-[#FEF3C7] border border-[#F59E0B]/40 px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-[#92400E] leading-snug">
+              Connect your Pi App API Key in Developers to accept direct live Pi payments (currently in Sandbox test mode)
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('developers')}
+            className="min-h-[44px] px-3.5 rounded-xl bg-white text-[#92400E] border border-[#F59E0B]/40 text-[13px] font-semibold shrink-0 hover:bg-[#FFFBEB] transition"
+          >
+            Connect key ›
+          </button>
+        </section>
+      ) : (
+        <section
+          aria-label="Quick setup nudge"
+          className="rounded-2xl bg-[#E6F4F4] border border-[var(--pp-accent-teal)]/25 px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-[var(--pp-accent-teal)] leading-snug">
+              {lastLink ? 'Test your checkout live on sandbox.minepi.com in 30 seconds' : 'Create your first rate-locked payment link in 15 seconds'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={lastLink ? () => setSimSheetOpen(true) : onOpenCreateLink}
+            className="min-h-[44px] px-3.5 rounded-xl bg-white text-[var(--pp-accent-teal)] border border-[var(--pp-accent-teal)]/30 text-[13px] font-semibold shrink-0 hover:bg-[#F0FDFA] transition"
+          >
+            {lastLink ? 'Run test ›' : 'Create link ›'}
+          </button>
+        </section>
+      )}
+
+      {/* Slim Test-Mode Banner (100% honest) */}
       {mode === 'test' && (
         <div className="rounded-xl bg-[var(--pp-status-pending-bg)] border border-[#FDE68A] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <p className="text-[13px] font-medium text-[var(--pp-status-pending-ink)]">
-            Test mode — no real Pi moves
+            Pi Sandbox Test Mode (Test-Pi on sandbox.minepi.com or simulated tests — no Mainnet Pi moves)
           </p>
         </div>
       )}
@@ -214,7 +317,7 @@ export const HomeTab: React.FC<{
             </p>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-white/90 border border-[var(--pp-bg-warm-border)] text-[12px] font-semibold text-[var(--pp-accent-teal)] shrink-0">
-            Direct to Pi Wallet
+            {directSettlementEnabled ? 'Direct to Pi Wallet' : 'Sandbox Test Mode'}
           </span>
         </div>
 
@@ -320,7 +423,7 @@ export const HomeTab: React.FC<{
         ) : (
           <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
             {recent.map((entry) => {
-              const sm = statusMeta(entry.status);
+              const sm = statusMeta(entry.status, directSettlementEnabled);
               return (
                 <button
                   key={entry.id}
@@ -330,7 +433,7 @@ export const HomeTab: React.FC<{
                 >
                   <div className="min-w-0">
                     <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">
-                      {entry.product_ref || 'Payment'}
+                      {humanItemTitle(entry)}
                     </p>
                     <div className="flex items-center gap-2 mt-0.5">
                       <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${sm.badge}`}>
@@ -394,11 +497,11 @@ export const HomeTab: React.FC<{
       <BottomSheet
         open={!!selectedEntry}
         onClose={() => setSelectedEntry(null)}
-        title={selectedEntry?.product_ref || 'Payment details'}
+        title={selectedEntry ? humanItemTitle(selectedEntry) : 'Payment details'}
         subtitle={selectedEntry ? fmtRelative(selectedEntry.created_at) : undefined}
       >
         {selectedEntry && (() => {
-          const sm = statusMeta(selectedEntry.status);
+          const sm = statusMeta(selectedEntry.status, directSettlementEnabled);
           return (
             <div className="space-y-4">
               <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4">
