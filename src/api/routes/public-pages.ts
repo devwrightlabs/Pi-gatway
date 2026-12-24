@@ -8,6 +8,7 @@
  * markup; tests/phase7 compare the two.
  */
 import { Router } from 'express';
+import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from './docs-dropin';
 
 export const EFFECTIVE_DATE = 'December 18, 2026';
 
@@ -124,6 +125,7 @@ export const PRICING_BODY = [
 export const DOCS_BODY = [
   '<h1>Quickstart &amp; SDK docs</h1>',
   '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  DOCS_DROPIN_HTML,
   '<section class="card">',
   '  <h2>1. Get your API keys</h2>',
   '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
@@ -306,6 +308,9 @@ router.get(['/refund', '/refund/'], (_req, res) => {
 });
 router.get('/sandbox-preview.js', (_req, res) => {
   res.status(200).type('application/javascript').send(SANDBOX_PREVIEW_JS);
+});
+router.get('/docs-dropin.js', (_req, res) => {
+  res.status(200).type('application/javascript').send(DOCS_DROPIN_JS);
 });
 router.get('/pro-plan-price.js', (_req, res) => {
   res.status(200).type('application/javascript').send(PRO_PLAN_PRICE_JS);

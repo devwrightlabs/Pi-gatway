@@ -1,6 +1,7 @@
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
+import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from "./docs-dropin.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
@@ -467,6 +468,7 @@ const PRICING_BODY = [
 const DOCS_BODY = [
   '<h1>Quickstart &amp; SDK docs</h1>',
   '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  DOCS_DROPIN_HTML,
   '<section class="card">',
   '  <h2>1. Get your API keys</h2>',
   '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
@@ -2411,6 +2413,12 @@ export default {
       if (pub === "/refund") return html(renderPublicShell("Refund Policy", REFUND_BODY));
       if (path === "/sandbox-preview.js") {
         return new Response(method === "HEAD" ? null : SANDBOX_PREVIEW_JS, {
+          status: 200,
+          headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
+        });
+      }
+      if (path === "/docs-dropin.js") {
+        return new Response(method === "HEAD" ? null : DOCS_DROPIN_JS, {
           status: 200,
           headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
         });

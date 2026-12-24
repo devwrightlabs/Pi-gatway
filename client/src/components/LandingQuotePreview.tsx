@@ -84,6 +84,9 @@ export const LandingQuotePreview: React.FC = () => {
     return reconcilePiDisplay(base, total);
   }, [usd, rate]);
 
+  // CTO two-way door: the default $10.00 sample keeps its "Artisan Coffee Box" title;
+  // any other amount (or an empty/invalid entry) shows the neutral "Sample Checkout" title.
+  const itemTitle = usd !== null && Math.abs(usd - 10) < 0.0001 ? 'Artisan Coffee Box' : 'Sample Checkout';
   const usdLabel = usd !== null ? '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
   const activePreset = usd !== null ? PRESETS.find((p) => Math.abs(p - usd) < 0.0001) : undefined;
   const hint =
@@ -144,7 +147,7 @@ export const LandingQuotePreview: React.FC = () => {
 
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]" data-quote-item-label>Artisan Coffee Box · {usdLabel} USD</p>
+          <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]" data-quote-item-label>{itemTitle} · {usdLabel} USD</p>
           <p className="text-[24px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5" data-quote-headline>
             {quote ? quote.total + ' Pi' : rateFailed ? 'Rate unavailable' : usd === null ? '— Pi' : 'Loading live rate…'}
           </p>

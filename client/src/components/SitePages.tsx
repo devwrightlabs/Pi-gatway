@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
 import { PiMarkIcon } from './Icons';
+import { DocsDropInBuilder } from './DocsDropInBuilder';
 
 // Public marketing / legal pages and the styled 404 view rendered by the SPA.
 // The server (Express + Cloudflare Worker) returns the same content as static HTML
@@ -143,6 +144,7 @@ const Code: React.FC<{ children: string }> = ({ children }) => (
 export const DocsPage: React.FC = () => (
   <Shell>
     <h1 className="text-[26px] font-bold text-[#0F172A] leading-tight">Quickstart &amp; SDK docs</h1>
+    <DocsDropInBuilder />
     <section className={cardCls}>
       <h2 className={h2Cls}>1. Get your API keys</h2>
       <p>Sign in with Pi and open the Dev tab to create labeled test or live keys. Publishable keys (pk_*) are safe in browser code; secret keys (sk_*) stay on your server.</p>
