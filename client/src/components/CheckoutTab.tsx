@@ -13,10 +13,7 @@ import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { BagIcon, ChevronRightIcon, CopyIcon, QrIcon, ShareIcon } from './Icons';
 import { QrCodeSvg } from './QrCode';
-
-function fmtPi(n: number): string {
-  return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
-}
+import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 
 export const CheckoutTab: React.FC<{
   mode: 'test' | 'live';
@@ -303,23 +300,24 @@ export const CheckoutTab: React.FC<{
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[13px] font-semibold text-[var(--pp-ink-secondary)]">Customer pays</span>
                 <span className="text-[20px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
-                  {fmtPi(preview.totalPi)} Pi
+                  {reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).total} Pi
                 </span>
               </div>
               <div className="text-[13px] text-[var(--pp-ink-secondary)] space-y-1 pt-1 border-t border-[var(--pp-bg-warm-border)]">
                 <div className="flex justify-between tabular-nums">
                   <span>Item price (${preview.usdAmount.toFixed(2)})</span>
-                  <span>{fmtPi(preview.basePi)} Pi</span>
+                  <span>{reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).base} Pi</span>
                 </div>
                 <div className="flex justify-between tabular-nums">
                   <span>Price protection (2%)</span>
-                  <span>+{fmtPi(preview.protectionPi)} Pi</span>
+                  <span>+{reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).protection} Pi</span>
                 </div>
-                <div className="flex justify-between tabular-nums">
-                  <span>Network fee</span>
-                  <span>{preview.networkFeePi.toFixed(2)} Pi</span>
+                <div className="flex justify-between gap-2 tabular-nums pt-1 border-t border-[var(--pp-bg-warm-border)] text-[12px]">
+                  <span className="font-semibold text-[var(--pp-ink-primary)]">Total</span>
+                  <span className="font-semibold text-[var(--pp-ink-primary)]">{reconcilePiDisplay(preview.basePi, preview.totalPi - preview.networkFeePi).total} Pi</span>
                 </div>
               </div>
+              <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
               <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums pt-1">
                 1 Pi = ${preview.piUsdRate.toFixed(4)} · rate locked for 10:00 while paying
               </p>

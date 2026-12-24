@@ -22,6 +22,7 @@ import { ErrorState, LoadingSkeleton, SuccessToast } from './States';
 import { BottomSheet } from './BottomSheet';
 import { QrCodeSvg } from './QrCode';
 import { initPiSdk } from '../utils/piPayments';
+import { formatPi2, reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -227,6 +228,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   };
 
   if (buyerCancelled) return <BuyerCancelled what="Checkout" />;
+  const reconciled = reconcilePiDisplay(data?.quotePreview.basePi ?? 0, data?.quotePreview.totalPi ?? 0);
 
   // Dedicated Confirmation Receipt Screen (never an abrupt redirect)
   if (confirmedReceipt) {
@@ -238,7 +240,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
         if (navigator.share) {
           await navigator.share({
             title: `Receipt — ${confirmedReceipt.merchantName}`,
-            text: `Paid ${fmtPi(confirmedReceipt.piAmount)} Pi (≈ $${confirmedReceipt.usdAmount.toFixed(2)}) for ${confirmedReceipt.itemTitle}`,
+            text: `Paid ${formatPi2(confirmedReceipt.piAmount)} Pi (≈ $${confirmedReceipt.usdAmount.toFixed(2)}) for ${confirmedReceipt.itemTitle}`,
             url: targetUrl,
           });
           return;
@@ -261,7 +263,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
               </div>
               <h1 className="text-[24px] font-bold text-[var(--pp-ink-primary)]">Payment confirmed</h1>
               <p className="text-[28px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
-                {fmtPi(confirmedReceipt.piAmount)} Pi
+                {formatPi2(confirmedReceipt.piAmount)} Pi
               </p>
               <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
                 ≈ ${confirmedReceipt.usdAmount.toFixed(2)} USD · Paid directly to {confirmedReceipt.merchantName}
@@ -343,7 +345,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 {/* Price-First Hero */}
                 <section className="space-y-1 px-0.5">
                   <p className="text-[32px] leading-[38px] font-bold tracking-tight text-[var(--pp-ink-primary)] tabular-nums">
-                    {fmtPi(data.quotePreview.totalPi)} Pi
+                    {reconciled.total} Pi
                   </p>
                   <p className="text-[15px] font-medium text-[var(--pp-ink-secondary)] tabular-nums">
                     ≈ ${data.checkout.usdAmount.toFixed(2)} USD
@@ -371,17 +373,13 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   <dl className="space-y-2 text-[14px]">
                     <div className="flex justify-between gap-2 tabular-nums">
                       <dt className="text-[var(--pp-ink-secondary)]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
-                      <dd className="font-medium text-[var(--pp-ink-primary)]">{fmtPi(data.quotePreview.basePi)} Pi</dd>
+                      <dd className="font-medium text-[var(--pp-ink-primary)]">{reconciled.base} Pi</dd>
                     </div>
                     <div className="flex justify-between gap-2 tabular-nums">
                       <dt className="text-[var(--pp-ink-secondary)]">
                         Price protection ({data.quotePreview.bufferPercent}%)
                       </dt>
-                      <dd className="font-medium text-[var(--pp-ink-primary)]">+{fmtPi(data.quotePreview.bufferPi)} Pi</dd>
-                    </div>
-                    <div className="flex justify-between gap-2 tabular-nums">
-                      <dt className="text-[var(--pp-ink-secondary)]">Network fee</dt>
-                      <dd className="font-medium text-[var(--pp-ink-primary)]">{data.quotePreview.networkFeePi} Pi</dd>
+                      <dd className="font-medium text-[var(--pp-ink-primary)]">+{reconciled.protection} Pi</dd>
                     </div>
                   </dl>
 
@@ -390,9 +388,11 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   <div className="flex items-baseline justify-between gap-2 tabular-nums">
                     <span className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Total</span>
                     <span className="text-[20px] font-bold text-[var(--pp-ink-primary)]">
-                      {fmtPi(data.quotePreview.totalPi)} Pi
+                      {reconciled.total} Pi
                     </span>
                   </div>
+
+                  <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
 
                   <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
                     1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay
@@ -447,7 +447,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   onClick={handlePay}
                   className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition tabular-nums"
                 >
-                  {paying ? 'Confirming in Pi Wallet…' : `Pay ${fmtPi(data.quotePreview.totalPi)} Pi`}
+                  {paying ? 'Confirming in Pi Wallet…' : `Pay ${reconciled.total} Pi`}
                 </button>
               </div>
             </>
@@ -585,11 +585,11 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <dl className="space-y-2 text-[14px]">
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Amount (${data.invoice.usdAmount.toFixed(2)} USD)</dt>
-                      <dd className="font-medium text-[#0F172A]">{fmtPi(data.quotePreview.basePi)} Pi</dd>
+                      <dd className="font-medium text-[#0F172A]">{reconcilePiDisplay(data.quotePreview.basePi, data.quotePreview.totalPi).base} Pi</dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Price protection ({data.quotePreview.bufferPercent}%)</dt>
-                      <dd className="font-medium text-[#0F172A]">+{fmtPi(data.quotePreview.bufferPi)} Pi</dd>
+                      <dd className="font-medium text-[#0F172A]">+{reconcilePiDisplay(data.quotePreview.basePi, data.quotePreview.totalPi).protection} Pi</dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Status</dt>
@@ -599,12 +599,12 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <div className="h-px bg-[#E6DAC8]" />
                   <div className="flex items-baseline justify-between">
                     <span className="text-[15px] font-semibold text-[#0F172A]">Total due</span>
-                    <span className="text-[24px] font-bold text-[#0F172A]">{fmtPi(data.quotePreview.totalPi)} Pi</span>
+                    <span className="text-[24px] font-bold text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</span>
                   </div>
                 </section>
 
                 <p className="text-[14px] text-[#475569] leading-relaxed px-1">
-                  You&apos;re sending <strong className="text-[#0F172A]">{fmtPi(data.quotePreview.totalPi)} Pi</strong> to{' '}
+                  You&apos;re sending <strong className="text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</strong> to{' '}
                   <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>. You&apos;ll confirm it in your Pi Wallet.
                 </p>
 
@@ -633,7 +633,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                     onClick={() => handlePayInvoice(data.invoice.title)}
                     className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[16px] font-semibold transition"
                   >
-                    Send {fmtPi(data.quotePreview.totalPi)} Pi
+                    Send {formatPi2(data.quotePreview.totalPi)} Pi
                   </button>
                 )}
               </div>
@@ -812,7 +812,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     try {
       const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
       if (!piSdk) {
-        setStepMsg(`Open this page in the Pi Browser to pay ${fmtPi(pos.piAmount)} Pi to ${pos.merchantName}.`);
+        setStepMsg(`Open this page in the Pi Browser to pay ${formatPi2(pos.piAmount)} Pi to ${pos.merchantName}.`);
         setPaying(false);
         return;
       }
@@ -881,7 +881,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
               <div className="space-y-1">
                 <p className="text-[12px] font-semibold uppercase tracking-wider text-[#64748B]">{pos.merchantName}</p>
                 <p className="text-[28px] font-bold text-[#0F172A]">${pos.usdAmount.toFixed(2)} USD</p>
-                <p className="text-[16px] font-semibold text-[#0F6B70]">{fmtPi(pos.piAmount)} π</p>
+                <p className="text-[16px] font-semibold text-[#0F6B70]">{formatPi2(pos.piAmount)} π</p>
                 {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
               </div>
               <div className="h-px bg-[#E6DAC8]" />
@@ -908,7 +908,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   onClick={handlePayPos}
                   className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
                 >
-                  {paying ? 'Processing...' : `Pay ${fmtPi(pos.piAmount)} π with Pi Wallet`}
+                  {paying ? 'Processing...' : `Pay ${formatPi2(pos.piAmount)} π with Pi Wallet`}
                 </button>
               )}
               <p className="text-[12px] text-[#64748B] text-center">
