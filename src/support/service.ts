@@ -151,26 +151,37 @@ export function listTicketsForUser(opts: {
 }): SupportTicket[] {
   const db = getDb();
   const app = (opts.app ?? 'pegpay').trim().toLowerCase();
+  const ids = (opts.ticketIds ?? []).slice(0, 20);
+  const placeholders = ids.map(() => '?').join(',');
   if (opts.merchantId || opts.piUid) {
-    return db
+    // Authenticated: tickets owned by this session, plus anonymous tickets explicitly requested by id.
+    const owned = db
       .prepare(
         `SELECT * FROM support_tickets
-          WHERE app = ? AND (merchant_id = ? OR pi_uid = ?)
+          WHERE app = ? AND ((merchant_id IS NOT NULL AND merchant_id = ?) OR (pi_uid IS NOT NULL AND pi_uid = ?))
           ORDER BY updated_at DESC
           LIMIT 50`,
       )
       .all(app, opts.merchantId ?? '__none__', opts.piUid ?? '__none__') as SupportTicket[];
+    if (ids.length === 0) return owned;
+    const anon = db
+      .prepare(
+        `SELECT * FROM support_tickets
+          WHERE app = ? AND id IN (${placeholders}) AND merchant_id IS NULL AND pi_uid IS NULL`,
+      )
+      .all(app, ...ids) as SupportTicket[];
+    const seen = new Set(owned.map((t) => t.id));
+    return [...owned, ...anon.filter((t) => !seen.has(t.id))].sort((a, b) => b.updated_at - a.updated_at);
   }
-  if (opts.ticketIds && opts.ticketIds.length > 0) {
-    const cleanIds = opts.ticketIds.slice(0, 20);
-    const placeholders = cleanIds.map(() => '?').join(',');
+  if (ids.length > 0) {
+    // Unauthenticated: ?ids= lookups are restricted strictly to anonymous tickets.
     return db
       .prepare(
         `SELECT * FROM support_tickets
-          WHERE app = ? AND id IN (${placeholders})
+          WHERE app = ? AND id IN (${placeholders}) AND merchant_id IS NULL AND pi_uid IS NULL
           ORDER BY updated_at DESC`,
       )
-      .all(app, ...cleanIds) as SupportTicket[];
+      .all(app, ...ids) as SupportTicket[];
   }
   return [];
 }

@@ -74,8 +74,26 @@ export function useProPlanLabel(): string {
   return label;
 }
 
+export function useStudioPlanLabel(): string {
+  const [label, setLabel] = useState('$49/mo');
+  useEffect(() => {
+    let cancelled = false;
+    getProPlanPricing()
+      .then((res) => {
+        const next = res.studioPlan?.display;
+        if (!cancelled && next && (next.includes('π') || next.includes('Pi'))) setLabel(next.replace(/π/g, 'Pi'));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return label;
+}
+
 export const PricingCard: React.FC = () => {
   const proLabel = useProPlanLabel();
+  const studioLabel = useStudioPlanLabel();
   return (
     <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
@@ -88,7 +106,7 @@ export const PricingCard: React.FC = () => {
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
         <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#64748B]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
-        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">$49/mo</span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap" data-studio-pi>{studioLabel}</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
         <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate for 90s</span></span>

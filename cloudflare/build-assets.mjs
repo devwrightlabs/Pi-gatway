@@ -21,3 +21,6 @@ walk(dist);
 const ordered = Object.fromEntries(Object.entries(assets).sort(([a], [b]) => (a === '/index.html') - (b === '/index.html') || a.localeCompare(b)));
 fs.writeFileSync(path.join(root, 'cloudflare', 'assets.js'), 'export const ASSETS = ' + JSON.stringify(ordered) + ';\n');
 console.log('cloudflare/assets.js written with', Object.keys(ordered).length, 'assets:', Object.keys(ordered).join(', '));
+
+// Bundle the WooCommerce plugin so the Worker can serve /downloads/pegpay-woocommerce.php like Express.
+fs.writeFileSync(path.join(root, 'cloudflare', 'woocommerce-plugin.js'), '// Generated from integrations/woocommerce/pipeg-woocommerce-gateway.php by cloudflare/build-assets.mjs\nexport const WOOCOMMERCE_PLUGIN_PHP = ' + JSON.stringify(fs.readFileSync(path.join(root, 'integrations', 'woocommerce', 'pipeg-woocommerce-gateway.php'), 'utf8')) + ';\n');

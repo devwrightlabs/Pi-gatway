@@ -434,4 +434,127 @@ describe('Phase 10 — PegPay Cycle 3 Phase 1 (Security, Paid Tiers, Pro Wins & 
       expect(PLAN_CYCLE_MS).toBe(30 * 86_400_000);
     });
   });
+
+  // ── 6. CTO HOLD follow-up: one-way-door fixes ─────────────────────────────
+  describe('CTO fix (a): private support tickets require the owning session (Express + Worker)', () => {
+    it('blocks unauthenticated and other-merchant access to owned tickets, keeps anonymous tickets reachable', async () => {
+      const owner = await signInMerchant('ticket_owner_shop');
+      const other = await signInMerchant('ticket_other_shop');
+
+      const ownedRes = await request(app)
+        .post('/v1/support/tickets')
+        .set('Authorization', 'Bearer ' + owner.token)
+        .send({ category: 'payment_issue', subject: 'Owner private ticket', body: 'Private merchant details here' })
+        .expect(201);
+      const ownedId = ownedRes.body.ticket.id as string;
+      expect(ownedRes.body.ticket.merchant_id).toBe(owner.merchantId);
+
+      const anonRes = await request(app)
+        .post('/v1/support/tickets')
+        .send({ category: 'bug_report', subject: 'Anonymous ticket', body: 'Public anonymous report' })
+        .expect(201);
+      const anonId = anonRes.body.ticket.id as string;
+      expect(anonRes.body.ticket.merchant_id).toBeNull();
+      expect(anonRes.body.ticket.pi_uid).toBeNull();
+
+      // Unauthenticated caller on an owned ticket -> 403
+      expect((await request(app).get('/v1/support/tickets/' + ownedId)).status).toBe(403);
+      expect((await request(app).post('/v1/support/tickets/' + ownedId + '/messages').send({ body: 'intruder reply' })).status).toBe(403);
+      // Different authenticated merchant -> 403
+      expect((await request(app).get('/v1/support/tickets/' + ownedId).set('Authorization', 'Bearer ' + other.token)).status).toBe(403);
+      expect((await request(app).post('/v1/support/tickets/' + ownedId + '/messages').set('Authorization', 'Bearer ' + other.token).send({ body: 'other reply' })).status).toBe(403);
+
+      // ?ids= never leaks owned tickets to unauthenticated callers or other merchants
+      const idsUnauth = await request(app).get('/v1/support/tickets?ids=' + ownedId).expect(200);
+      expect(idsUnauth.body.tickets.map((t: { id: string }) => t.id)).toEqual([]);
+      const idsMixed = await request(app).get('/v1/support/tickets?ids=' + ownedId + ',' + anonId).expect(200);
+      expect(idsMixed.body.tickets.map((t: { id: string }) => t.id)).toEqual([anonId]);
+      const idsOther = await request(app).get('/v1/support/tickets?ids=' + ownedId).set('Authorization', 'Bearer ' + other.token).expect(200);
+      expect(idsOther.body.tickets.map((t: { id: string }) => t.id)).not.toContain(ownedId);
+      const idsOwner = await request(app).get('/v1/support/tickets?ids=' + ownedId).set('Authorization', 'Bearer ' + owner.token).expect(200);
+      expect(idsOwner.body.tickets.map((t: { id: string }) => t.id)).toContain(ownedId);
+
+      // Anonymous tickets remain accessible by id
+      await request(app).get('/v1/support/tickets/' + anonId).expect(200);
+      await request(app).post('/v1/support/tickets/' + anonId + '/messages').send({ body: 'anon follow up' }).expect(201);
+
+      // Owning merchant succeeds
+      await request(app).get('/v1/support/tickets/' + ownedId).set('Authorization', 'Bearer ' + owner.token).expect(200);
+      await request(app).post('/v1/support/tickets/' + ownedId + '/messages').set('Authorization', 'Bearer ' + owner.token).send({ body: 'owner follow up' }).expect(201);
+    });
+
+    it('Worker enforces the exact same ownership rule (source + live D1-emulated requests)', () => {
+      const workerSrc = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/worker.js'), 'utf8');
+      expect(workerSrc).toContain('const isOwned = Boolean(ticket.merchant_id || ticket.pi_uid);');
+      expect(workerSrc).toContain('if (workerTicketAccessDenied(found.ticket, session)) return errJson("FORBIDDEN", "Not authorized to view this ticket", 403);');
+      expect(workerSrc).toContain('if (workerTicketAccessDenied(existing.ticket, session)) return errJson("FORBIDDEN", "Not authorized to reply to this ticket", 403);');
+      expect(workerSrc).toContain('AND merchant_id IS NULL AND pi_uid IS NULL');
+
+      const { execFileSync } = require('child_process') as typeof import('child_process');
+      const raw = execFileSync(process.execPath, [path.resolve(__dirname, '../helpers/worker-cycle3-cto-harness.mjs')], {
+        cwd: path.resolve(__dirname, '../..'),
+        encoding: 'utf8',
+      });
+      const w = JSON.parse(raw.trim().split('\n').pop() as string).support;
+      expect(w.ownedCreate).toBe(201);
+      expect(w.anonCreate).toBe(201);
+      expect(w.unauthGetOwned).toBe(403);
+      expect(w.unauthReplyOwned).toBe(403);
+      expect(w.otherGetOwned).toBe(403);
+      expect(w.otherReplyOwned).toBe(403);
+      expect(w.unauthIdsOwned.ids).toEqual([]);
+      expect(w.unauthIdsMixed.ids).toEqual([w.unauthIdsMixed.anonId]);
+      expect(w.otherIdsOwned.ids).toEqual([]);
+      expect(w.unauthGetAnon).toBe(200);
+      expect(w.unauthReplyAnon).toBe(201);
+      expect(w.ownerGetOwned).toBe(200);
+      expect(w.ownerReplyOwned).toBe(201);
+    });
+  });
+
+  describe('CTO fix (b): Worker Studio ($49/mo) upgrade is bound to the locked quote and writes tier_expires_at', () => {
+    it('rejects a $14.99 Pro payment claiming Studio with 422, grants studio with a 30-day expiry', () => {
+      const { execFileSync } = require('child_process') as typeof import('child_process');
+      const raw = execFileSync(process.execPath, [path.resolve(__dirname, '../helpers/worker-cycle3-cto-harness.mjs')], {
+        cwd: path.resolve(__dirname, '../..'),
+        encoding: 'utf8',
+      });
+      const u = JSON.parse(raw.trim().split('\n').pop() as string).upgrade;
+      expect(u.proPi).toBeCloseTo(14.99 / 1.5, 4);
+      expect(u.studioPi).toBeCloseTo(49 / 1.5, 4);
+      expect(u.proPaymentClaimingStudio.status).toBe(422);
+      expect(u.proPaymentClaimingStudio.code).toBe('TIER_MISMATCH');
+      expect(u.tierAfterClaim).not.toBe('studio');
+      expect(u.studioUnderpaid.status).toBe(422);
+      expect(u.studioOk.status).toBe(200);
+      expect(u.studioOk.body.newTier).toBe('studio');
+      expect(u.merchant.subscription_tier).toBe('studio');
+      expect(u.expiryDaysFromNow).toBeGreaterThan(29.99);
+      expect(u.expiryDaysFromNow).toBeLessThan(30.01);
+      expect(u.studioOk.body.tierExpiresAt).toBe(u.merchant.tier_expires_at);
+
+      const workerSrc = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/worker.js'), 'utf8');
+      expect(workerSrc).toContain('async function grantWorkerTier(');
+      expect(workerSrc).toContain('return grantWorkerTier(env, session, piPaymentId, quoteId, piAmount, txid, "pro");');
+      expect(workerSrc).toContain('Math.max(Number((cur && cur.tier_expires_at) || 0), now) + 30 * 86400_000');
+    });
+  });
+
+  describe('CTO polish: /pricing uses "Pi" and shows Studio live Pi equivalent (Express/Worker identical)', () => {
+    it('serves Pi-labelled pricing with data-studio-pi and byte-identical Worker page bodies', async () => {
+      const pricing = await request(app).get('/pricing').expect(200);
+      expect(pricing.text).toContain('data-studio-pi');
+      const js = await request(app).get('/pro-plan-price.js').expect(200);
+      expect(js.text).toContain('[data-studio-pi]');
+      expect(js.text).not.toContain("indexOf('π')");
+      const api = await request(app).get('/v1/pricing').expect(200);
+      expect(api.body.proPlan.display).toMatch(/ Pi \/ mo$/);
+      expect(api.body.studioPlan.display).toMatch(/ Pi \/ mo$/);
+      expect(api.body.proPlan.display).not.toContain('π');
+
+      const workerSrc = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/worker.js'), 'utf8');
+      expect(workerSrc).toContain('data-studio-pi');
+      expect(workerSrc).not.toContain('" π / mo"');
+    });
+  });
 });

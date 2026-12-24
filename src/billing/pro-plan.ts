@@ -25,7 +25,7 @@ export interface ProPlanQuote {
 }
 
 export function formatProPlanPi(piAmount: number): string {
-  return `~${piAmount.toFixed(2)} π / mo`;
+  return `~${piAmount.toFixed(2)} Pi / mo`;
 }
 
 /** Live Pi amount for the Pro plan. Null rate keeps the loading fallback (no invented price). */

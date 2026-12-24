@@ -17,7 +17,7 @@ describe('Pro plan Pi denomination', () => {
     expect(plan.buffer).toBe(0);
     expect(plan.piAmount).toBe(9.993334);
     expect(plan.stroops).toBe('99933340');
-    expect(plan.display).toBe('~9.99 π / mo');
+    expect(plan.display).toBe('~9.99 Pi / mo');
     expect(plan.subtitle).toBe(PRO_PLAN_SUBTITLE);
   });
 
@@ -63,7 +63,7 @@ describe('POST /v1/dashboard/upgrade bills Pro in Pi', () => {
     expect(JSON.stringify(res.body)).not.toContain('9.99/mo');
 
     const pricing = await request(app).get('/v1/pricing').expect(200);
-    expect(pricing.body.proPlan.display).toBe('~9.99 π / mo');
+    expect(pricing.body.proPlan.display).toBe('~9.99 Pi / mo');
     expect(pricing.body.proPlan.subtitle).toBe('$14.99 USD value · paid in Pi');
     expect(pricing.body.proPlan.stroops).toBe('99933340');
   });

@@ -177,7 +177,7 @@ export const getQuotePreview = (usdAmount: number) =>
   apiFetch<QuotePreviewResult>(`/dashboard/quote-preview?usd=${encodeURIComponent(String(usdAmount))}`);
 
 export const getProPlanPricing = () =>
-  apiFetch<{ platformFeePercent: number; quoteBufferPercent: number; proPlan: ProPlanQuote }>('/pricing');
+  apiFetch<{ platformFeePercent: number; quoteBufferPercent: number; proPlan: ProPlanQuote; studioPlan?: ProPlanQuote }>('/pricing');
 
 export interface ProUpgradeResult {
   success: boolean;

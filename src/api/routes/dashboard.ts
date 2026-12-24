@@ -820,17 +820,72 @@ router.post(
       return;
     }
 
-    // Live: call Pi Network to complete the payment
+    // Live: verify the Pi payment and bind the granted tier to the SERVER-LOCKED quote,
+    // so a $14.99 Pro payment can never claim Studio (mirrors the Cloudflare Worker).
     const { getPiClient } = await import('../../payment/pi-client');
     const piClient = getPiClient();
+    const payment = await piClient.getPayment(body.piPaymentId);
+    const meta = (payment.metadata ?? {}) as Record<string, unknown>;
+    if (meta['type'] !== 'pipeg_pro_upgrade' && meta['type'] !== 'pipeg_studio_upgrade') {
+      res.status(422).json({ error: { code: 'PAYMENT_VERIFICATION_FAILED', message: 'This Pi payment is not a PegPay Pro or Studio upgrade' } });
+      return;
+    }
+    if (payment.status?.cancelled || payment.status?.user_cancelled) {
+      res.status(409).json({ error: { code: 'PAYMENT_CANCELLED', message: 'This Pi payment was cancelled. You were not charged.' } });
+      return;
+    }
+    const requestedPlan: 'pro' | 'studio' =
+      meta['type'] === 'pipeg_studio_upgrade' ||
+      String(meta['plan'] ?? meta['targetTier'] ?? body.plan ?? '').toLowerCase() === 'studio'
+        ? 'studio'
+        : 'pro';
+    const quoteId = meta['quoteId'] ? String(meta['quoteId']) : null;
+    type PlanQuote = { usd_amount: number; pi_amount: number; merchant_id: string };
+    let quote = quoteId
+      ? (getDb().prepare('SELECT usd_amount, pi_amount, merchant_id FROM quotes WHERE id = ?').get(quoteId) as PlanQuote | undefined)
+      : undefined;
+    if (!quoteId && session.merchantId && Number(payment.amount) > 0) {
+      // Client does not forward quoteId in Pi metadata: match the merchant's recent locked plan quote by Pi amount paid.
+      const candidates = getDb()
+        .prepare('SELECT usd_amount, pi_amount, merchant_id FROM quotes WHERE merchant_id = ? AND usd_amount IN (?, ?) ORDER BY created_at DESC LIMIT 50')
+        .all(session.merchantId, PRO_PLAN_USD_VALUE, STUDIO_PLAN_USD_VALUE) as PlanQuote[];
+      quote = candidates.find((c) => Number(c.pi_amount) > 0 && Math.abs(Number(c.pi_amount) - Number(payment.amount)) <= Number(c.pi_amount) * 0.0001 + 1e-9);
+    }
+    let grantedPlan: 'pro' | 'studio';
+    if (!quote) {
+      if (requestedPlan === 'studio') {
+        res.status(422).json({ error: { code: 'TIER_MISMATCH', message: 'Studio upgrades require the server-locked $49.00 Studio quote.' } });
+        return;
+      }
+      grantedPlan = 'pro';
+    } else {
+      if (session.merchantId && quote.merchant_id && quote.merchant_id !== session.merchantId) {
+        res.status(403).json({ error: { code: 'PAYMENT_VERIFICATION_FAILED', message: 'This plan quote belongs to another merchant' } });
+        return;
+      }
+      const usd = Number(quote.usd_amount);
+      const quoteTier = Math.abs(usd - STUDIO_PLAN_USD_VALUE) < 0.005 ? 'studio' : Math.abs(usd - PRO_PLAN_USD_VALUE) < 0.005 ? 'pro' : null;
+      if (!quoteTier || (requestedPlan === 'studio' && quoteTier !== 'studio')) {
+        res.status(422).json({ error: { code: 'TIER_MISMATCH', message: `Locked quote ($${usd.toFixed(2)}) does not match the requested plan; a Pro payment cannot claim Studio.` } });
+        return;
+      }
+      const paidPi = Number(payment.amount);
+      if (!Number.isFinite(paidPi) || paidPi <= 0 || paidPi < Number(quote.pi_amount) * 0.9999) {
+        res.status(422).json({ error: { code: 'UNDERPAYMENT', message: 'Pi Network payment amount is less than the locked plan quote', quotedPi: quote.pi_amount, paidPi } });
+        return;
+      }
+      grantedPlan = quoteTier;
+    }
     if (body.txid) {
       await piClient.completePayment(body.piPaymentId, body.txid);
     } else {
       await piClient.approvePayment(body.piPaymentId);
+      res.json({ success: true, approved: true, paymentId: body.piPaymentId });
+      return;
     }
 
-    const tierExpiresAt = await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, 0, targetPlan);
-    res.json({ success: true, newTier: targetPlan, tierExpiresAt, paymentId: body.piPaymentId });
+    const tierExpiresAt = await completeMockUpgrade(session.piUid, session.id, body.piPaymentId, Number(payment.amount) || 0, grantedPlan);
+    res.json({ success: true, newTier: grantedPlan, tierExpiresAt, paymentId: body.piPaymentId });
   }),
 );
 

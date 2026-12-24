@@ -102,6 +102,20 @@ const adminPatchFeedbackSchema = z.object({
   status: z.enum(VALID_FEEDBACK_STATUSES as [FeedbackStatus, ...FeedbackStatus[]]),
 });
 
+/** Owned tickets (merchant_id or pi_uid set) require a session matching the owner; anonymous tickets are accessible by id. */
+export function ticketAccessDenied(
+  ticket: { merchant_id: string | null; pi_uid: string | null },
+  session: { merchantId: string | null; piUid: string | null } | null,
+): boolean {
+  const isOwned = Boolean(ticket.merchant_id || ticket.pi_uid);
+  const matchesOwner = Boolean(
+    session &&
+      ((ticket.merchant_id && ticket.merchant_id === session.merchantId) ||
+        (ticket.pi_uid && ticket.pi_uid === session.piUid)),
+  );
+  return isOwned && !matchesOwner;
+}
+
 export const supportRouter = Router();
 
 // ── User / Public Support Endpoints ──────────────────────────────────────────
@@ -156,12 +170,7 @@ supportRouter.get('/v1/support/tickets/:id', (req: Request, res: Response) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Ticket not found' } });
     return;
   }
-  if (
-    found.ticket.merchant_id &&
-    session &&
-    found.ticket.merchant_id !== session.merchantId &&
-    found.ticket.pi_uid !== session.piUid
-  ) {
+  if (ticketAccessDenied(found.ticket, session)) {
     res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Not authorized to view this ticket' } });
     return;
   }
@@ -187,12 +196,7 @@ supportRouter.post('/v1/support/tickets/:id/messages', (req: Request, res: Respo
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Ticket not found' } });
     return;
   }
-  if (
-    existing.ticket.merchant_id &&
-    session &&
-    existing.ticket.merchant_id !== session.merchantId &&
-    existing.ticket.pi_uid !== session.piUid
-  ) {
+  if (ticketAccessDenied(existing.ticket, session)) {
     res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Not authorized to reply to this ticket' } });
     return;
   }

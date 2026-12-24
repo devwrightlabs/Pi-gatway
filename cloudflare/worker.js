@@ -1,5 +1,6 @@
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
+import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
@@ -115,7 +116,7 @@ function proPlanPayload(piUsdRate, source) {
     stroops: quoted.stroops.toString(),
     piUsdRate,
     source,
-    display: "~" + quoted.piAmount.toFixed(2) + " π / mo",
+    display: "~" + quoted.piAmount.toFixed(2) + " Pi / mo",
   };
 }
 function scaledToNumber(n, scale) {
@@ -446,7 +447,7 @@ const PRICING_BODY = [
   '  <div class="row"><span class="k"><strong>Transaction fee</strong><br /><span class="muted">0% PegPay transaction fee — funds settle directly from customer Pi Wallet to your Pi Developer Portal app wallet</span></span><span class="v">0%</span></div>',
   '  <div class="row"><span class="k"><strong>Starter</strong><br /><span class="muted">Unlimited Test Mode (sandbox.minepi.com), up to 25 Live checkouts/mo, hosted links, 1 webhook</span></span><span class="v">Free</span></div>',
   '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
-  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v">$49/mo</span></div>',
+  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v stack"><span data-studio-pi>$49/mo</span><span class="muted">$49.00 USD value · paid in Pi</span></span></div>',
   '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate for 90s (1:30) during checkout</span></span><span class="v">+2%</span></div>',
   '</section>',
   '<section class="card">',
@@ -539,13 +540,19 @@ const PRO_PLAN_PRICE_JS = [
     "(function () {",
     "  'use strict';",
     "  var nodes = document.querySelectorAll('[data-pro-pi]');",
-    "  if (!nodes.length) return;",
+    "  var studioNodes = document.querySelectorAll('[data-studio-pi]');",
+    "  if (!nodes.length && !studioNodes.length) return;",
+    "  function toPi(label) { return label ? String(label).split('π').join('Pi') : ''; }",
+    "  function apply(list, label) {",
+    "    label = toPi(label);",
+    "    if (!label || label.indexOf('Pi') === -1) return;",
+    "    for (var i = 0; i < list.length; i++) list[i].textContent = label;",
+    "  }",
     "  fetch('/v1/pricing', { headers: { Accept: 'application/json' } })",
     "    .then(function (res) { return res.ok ? res.json() : null; })",
     "    .then(function (data) {",
-    "      var label = data && data.proPlan && data.proPlan.display;",
-    "      if (!label || label.indexOf('π') === -1) return;",
-    "      for (var i = 0; i < nodes.length; i++) nodes[i].textContent = label;",
+    "      apply(nodes, data && data.proPlan && data.proPlan.display);",
+    "      apply(studioNodes, data && data.studioPlan && data.studioPlan.display);",
     "    })",
     "    .catch(function () {});",
     "}());",
@@ -1763,6 +1770,10 @@ async function verifyWorkerChargeClientToken(env, chargeId, clientToken, expecte
 async function createWorkerPublicCharge(env, { merchantId, usdAmount, productId = null, metadata = {}, mode = null, productRef = null }) {
   await ensureV2Tables(env);
   await ensureV3WorkerTables(env);
+  {
+    const limitErr = await workerCheckLiveCheckoutLimit(env, merchantId, (mode || "live") === "live" ? "live" : "test");
+    if (limitErr) return { error: limitErr };
+  }
   const price = await getPiUsdPrice(env);
   if (!price) return { error: errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503) };
   const now = Date.now();
@@ -1995,16 +2006,99 @@ function piApiUnconfiguredJson(extra = {}) {
   }, 200);
 }
 
-async function grantWorkerProTier(env, session, piPaymentId, quoteId, piAmount, txid) {
+/**
+ * Resolve the requested paid tier from Pi payment metadata and/or the confirm body.
+ * Accepts pipeg_pro_upgrade (with plan/targetTier) and pipeg_studio_upgrade.
+ */
+function workerRequestedUpgradeTier(meta, body) {
+  const m = meta && typeof meta === "object" ? meta : {};
+  const b = body && typeof body === "object" ? body : {};
+  if (m.type === "pipeg_studio_upgrade") return "studio";
+  const plan = String(m.plan || m.targetTier || b.plan || b.targetTier || "").toLowerCase();
+  return plan === "studio" ? "studio" : "pro";
+}
+
+function workerIsUpgradeMetadataType(meta) {
+  return Boolean(meta && (meta.type === "pipeg_pro_upgrade" || meta.type === "pipeg_studio_upgrade"));
+}
+
+/**
+ * Bind the granted tier to the SERVER-LOCKED quote: a $14.99 Pro quote can never grant Studio.
+ * Returns { tier } or { error }.
+ */
+/**
+ * The client does not forward quoteId in Pi metadata, so fall back to the merchant's most recent
+ * server-locked plan quote whose Pi amount matches what was actually paid.
+ */
+async function workerFindLockedPlanQuote(env, session, paidPi) {
+  if (!session || !session.merchant_id || !Number.isFinite(Number(paidPi)) || Number(paidPi) <= 0) return null;
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT id, usd_amount, pi_amount, merchant_id, created_at FROM quotes WHERE merchant_id = ? AND usd_amount IN (?, ?) ORDER BY created_at DESC LIMIT 50"
+    ).bind(session.merchant_id, PRO_PLAN_USD_VALUE, WORKER_STUDIO_PLAN_USD_VALUE).all();
+    for (const r of rows.results ?? []) {
+      const qp = Number(r.pi_amount);
+      if (qp > 0 && Math.abs(qp - Number(paidPi)) <= qp * 0.0001 + 1e-9) return r;
+    }
+  } catch {}
+  return null;
+}
+
+async function workerResolveUpgradeTierFromQuote(env, session, quoteId, requestedTier, paidPi) {
+  let q = null;
+  if (quoteId) {
+    try {
+      q = await env.DB.prepare("SELECT id, usd_amount, pi_amount, merchant_id FROM quotes WHERE id = ?").bind(quoteId).first();
+    } catch { q = null; }
+  } else {
+    q = await workerFindLockedPlanQuote(env, session, paidPi);
+  }
+  if (!q) {
+    if (requestedTier === "studio") {
+      return { error: errJson("TIER_MISMATCH", "Studio upgrades require a server-locked $49.00 Studio quote matching the Pi amount paid.", 422) };
+    }
+    return { tier: "pro" };
+  }
+  if (session && session.merchant_id && q.merchant_id && q.merchant_id !== session.merchant_id) {
+    return { error: errJson("PAYMENT_VERIFICATION_FAILED", "This plan quote belongs to another merchant", 403) };
+  }
+  const usd = Number(q.usd_amount);
+  const quoteTier = Math.abs(usd - WORKER_STUDIO_PLAN_USD_VALUE) < 0.005 ? "studio" : Math.abs(usd - PRO_PLAN_USD_VALUE) < 0.005 ? "pro" : null;
+  if (!quoteTier) {
+    return { error: errJson("TIER_MISMATCH", "Locked quote ($" + usd.toFixed(2) + ") does not match a PegPay Pro or Studio plan.", 422) };
+  }
+  if (requestedTier === "studio" && quoteTier !== "studio") {
+    return { error: errJson("TIER_MISMATCH", "This Pi payment is locked to the $" + usd.toFixed(2) + " Pro quote and cannot claim Studio ($49.00).", 422) };
+  }
+  const expectedPi = Number(q.pi_amount);
+  if (Number.isFinite(expectedPi) && expectedPi > 0 && Number(paidPi) < expectedPi * 0.9999) {
+    return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + paidPi + " Pi) is less than the " + quoteTier + " quote (" + expectedPi + " Pi)", quotedPi: expectedPi, paidPi } }, 422) };
+  }
+  return { tier: quoteTier };
+}
+
+/** Grant Pro or Studio for a 30-day cycle (extends an unexpired paid cycle). */
+async function grantWorkerTier(env, session, piPaymentId, quoteId, piAmount, txid, targetTier = "pro") {
+  const tier = targetTier === "studio" ? "studio" : "pro";
   const now = Date.now();
   await ensureProUpgradeTables(env);
+  await ensureWorkerMerchantVaultColumns(env);
   await env.DB.prepare(
     "INSERT INTO pro_upgrades (id, pi_uid, merchant_id, pi_payment_id, quote_id, pi_amount, txid, status, created_at, completed_at) VALUES (?,?,?,?,?,?,?,'completed',?,?) ON CONFLICT(pi_payment_id) DO UPDATE SET status = 'completed', txid = excluded.txid, completed_at = excluded.completed_at"
   ).bind(crypto.randomUUID(), session.pi_uid, session.merchant_id || null, piPaymentId, quoteId || null, Number(piAmount) || 0, txid || null, now, now).run();
+  let tierExpiresAt = now + WORKER_PLAN_CYCLE_MS;
   if (session.merchant_id) {
-    await env.DB.prepare("UPDATE merchants SET subscription_tier = 'pro', rate_limit_tier = 'premium', updated_at = ? WHERE id = ?").bind(now, session.merchant_id).run();
+    const cur = await env.DB.prepare("SELECT tier_expires_at FROM merchants WHERE id = ?").bind(session.merchant_id).first();
+    tierExpiresAt = Math.max(Number((cur && cur.tier_expires_at) || 0), now) + 30 * 86400_000;
+    await env.DB.prepare("UPDATE merchants SET subscription_tier = ?, rate_limit_tier = ?, tier_expires_at = ?, updated_at = ? WHERE id = ?")
+      .bind(tier, tier === "studio" ? "enterprise" : "premium", tierExpiresAt, now, session.merchant_id).run();
   }
-  await env.DB.prepare("UPDATE pi_sessions SET tier = 'pro' WHERE pi_uid = ?").bind(session.pi_uid).run();
+  await env.DB.prepare("UPDATE pi_sessions SET tier = ? WHERE pi_uid = ?").bind(tier, session.pi_uid).run();
+  return { tier, tierExpiresAt };
+}
+
+async function grantWorkerProTier(env, session, piPaymentId, quoteId, piAmount, txid) {
+  return grantWorkerTier(env, session, piPaymentId, quoteId, piAmount, txid, "pro");
 }
 
 /**
@@ -2070,7 +2164,7 @@ async function handleWorkerIncompletePayment(request, env) {
     }
   } catch { /* keep charge as resolved above */ }
   let upgrade = null;
-  if (!charge && meta.type === "pipeg_pro_upgrade") {
+  if (!charge && workerIsUpgradeMetadataType(meta)) {
     try {
       await ensureProUpgradeTables(env);
       upgrade = await env.DB.prepare("SELECT * FROM pro_upgrades WHERE pi_payment_id = ? LIMIT 1").bind(identifier).first();
@@ -2119,8 +2213,11 @@ async function handleWorkerIncompletePayment(request, env) {
   if (upgrade && upgrade.status !== "completed") {
     const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid });
     if (c.error) return c.error;
-    await grantWorkerProTier(env, { pi_uid: upgrade.pi_uid, merchant_id: upgrade.merchant_id }, identifier, upgrade.quote_id, upgrade.pi_amount, txid);
-    return json({ ok: true, identifier, resolved: true, status: "completed", kind: "pro_upgrade" });
+    const upSession = { pi_uid: upgrade.pi_uid, merchant_id: upgrade.merchant_id };
+    const resolvedTier = await workerResolveUpgradeTierFromQuote(env, upSession, upgrade.quote_id || (meta.quoteId ? String(meta.quoteId) : null), workerRequestedUpgradeTier(meta, null), Number(payment.amount));
+    if (resolvedTier.error) return resolvedTier.error;
+    const granted = await grantWorkerTier(env, upSession, identifier, upgrade.quote_id, upgrade.pi_amount, txid, resolvedTier.tier);
+    return json({ ok: true, identifier, resolved: true, status: "completed", kind: granted.tier === "studio" ? "studio_upgrade" : "pro_upgrade", newTier: granted.tier, tierExpiresAt: granted.tierExpiresAt });
   }
 
   // Unknown payment: do not complete on Pi (would mark an unverified order as delivered).
@@ -2148,13 +2245,17 @@ async function handleWorkerProUpgradeConfirm(request, env) {
 
   const existing = await env.DB.prepare("SELECT * FROM pro_upgrades WHERE pi_payment_id = ? LIMIT 1").bind(piPaymentId).first();
   if (existing && existing.pi_uid !== session.pi_uid) return errJson("PAYMENT_VERIFICATION_FAILED", "This Pi payment belongs to another account", 403);
-  if (existing && existing.status === "completed") return json({ success: true, newTier: "pro", paymentId: piPaymentId });
+  if (existing && existing.status === "completed") {
+    await ensureWorkerMerchantVaultColumns(env);
+    const m = session.merchant_id ? await env.DB.prepare("SELECT subscription_tier, tier_expires_at FROM merchants WHERE id = ?").bind(session.merchant_id).first() : null;
+    return json({ success: true, newTier: m && m.subscription_tier === "studio" ? "studio" : "pro", tierExpiresAt: m && m.tier_expires_at ? Number(m.tier_expires_at) : null, paymentId: piPaymentId });
+  }
 
   const got = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET");
   if (got.error) return got.error;
   const payment = got.payment || {};
   const meta = payment.metadata && typeof payment.metadata === "object" ? payment.metadata : {};
-  if (meta.type !== "pipeg_pro_upgrade") return errJson("PAYMENT_VERIFICATION_FAILED", "This Pi payment is not a PegPay Pro upgrade", 422);
+  if (!workerIsUpgradeMetadataType(meta)) return errJson("PAYMENT_VERIFICATION_FAILED", "This Pi payment is not a PegPay Pro or Studio upgrade", 422);
   if (payment.status?.cancelled || payment.status?.user_cancelled) return errJson("PAYMENT_CANCELLED", "This Pi payment was cancelled. You were not charged.", 409);
 
   // Amount check against the locked quote (stroops precision, 0.01% tolerance like charges).
@@ -2174,6 +2275,9 @@ async function handleWorkerProUpgradeConfirm(request, env) {
   if (expectedPi !== null && paidPi < expectedPi * 0.9999) {
     return json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + paidPi + " Pi) is less than the Pro quote (" + expectedPi + " Pi)", quotedPi: expectedPi, paidPi } }, 422);
   }
+  const tierResolution = await workerResolveUpgradeTierFromQuote(env, session, quoteId || (existing && existing.quote_id) || null, workerRequestedUpgradeTier(meta, body), paidPi);
+  if (tierResolution.error) return tierResolution.error;
+  const targetTier = tierResolution.tier;
 
   if (!txid) {
     if (!payment.status?.developer_approved) {
@@ -2198,8 +2302,8 @@ async function handleWorkerProUpgradeConfirm(request, env) {
     const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/complete", "POST", { txid });
     if (c.error) return c.error;
   }
-  await grantWorkerProTier(env, session, piPaymentId, quoteId, paidPi, txid);
-  return json({ success: true, newTier: "pro", paymentId: piPaymentId });
+  const granted = await grantWorkerTier(env, session, piPaymentId, quoteId, paidPi, txid, targetTier);
+  return json({ success: true, newTier: granted.tier, tierExpiresAt: granted.tierExpiresAt, paymentId: piPaymentId });
 }
 
 export default {
@@ -2992,6 +3096,12 @@ export default {
         return errJson("QUOTE_EXPIRED", "Quote has expired", 409);
       }
 
+      const chargeKeyMode = auth.apiKey?.env === "live" || String(auth.apiKey?.key_prefix || "").startsWith("sk_live_") ? "live" : "test";
+      {
+        const limitErr = await workerCheckLiveCheckoutLimit(env, auth.merchant.id, chargeKeyMode);
+        if (limitErr) return limitErr;
+      }
+
       const now = Date.now();
       const chargeId = crypto.randomUUID();
       const lockRes = await env.DB.prepare(
@@ -3332,6 +3442,7 @@ export default {
       const basePi = computePiAmountStroops(link.usd_amount, price.piUsdRate, 0);
       const totalPi = computePiAmountStroops(link.usd_amount, price.piUsdRate, buf);
       return json({
+        branding: (await workerGetMerchantBrandingIfEntitled(env, link.merchant_id)).branding,
         checkout: { id: link.id, slug: link.slug, title: link.title, description: link.description, displayName: link.display_name, payeeUsername: link.pi_payee_username, brandColor: link.brand_color, usdAmount: link.usd_amount, mode: link.mode },
         quotePreview: { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi, piUsdRate: price.piUsdRate, source: price.source, fetchedAt: price.fetchedAt },
       });
@@ -3414,6 +3525,10 @@ export default {
       const existing = await env.DB.prepare("SELECT * FROM invoices WHERE id = ? AND merchant_id = ?").bind(invRemindMatch[1], s.session.merchant_id).first();
       if (!existing) return errJson("NOT_FOUND", "Invoice not found", 404);
       if (existing.status === "paid" || existing.status === "cancelled") return errJson("INVOICE_CLOSED", "Cannot remind closed invoice", 409);
+      if (existing.mode === "live") {
+        const ent = await workerGetMerchantBrandingIfEntitled(env, s.session.merchant_id);
+        if (!ent.isPaid) return json({ error: { code: "TIER_UPGRADE_REQUIRED", message: "Shareable Live invoice reminders require PegPay Pro or Studio.", upgradeUrl: "/pricing" } }, 402);
+      }
       const now = Date.now();
       await env.DB.prepare("UPDATE invoices SET reminder_sent_at = ?, reminder_count = reminder_count + 1, updated_at = ? WHERE id = ?").bind(now, now, existing.id).run();
       const updated = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(existing.id).first();
@@ -3450,6 +3565,7 @@ export default {
       const basePi = computePiAmountStroops(inv.usd_amount, price.piUsdRate, 0);
       const totalPi = computePiAmountStroops(inv.usd_amount, price.piUsdRate, buf);
       return json({
+        branding: (await workerGetMerchantBrandingIfEntitled(env, inv.merchant_id)).branding,
         invoice: { id: inv.id, title: inv.title, description: inv.description, customerHandle: inv.customer_handle, usdAmount: inv.usd_amount, interval: inv.interval, dueDate: inv.due_date, status: inv.status, chargeId: inv.charge_id, mode: inv.mode, merchantName: inv.merchant_name, payeeUsername: inv.pi_payee_username },
         quotePreview: { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi, piUsdRate: price.piUsdRate, source: price.source, fetchedAt: price.fetchedAt },
       });
@@ -3886,13 +4002,13 @@ export default {
       await ensureV2Tables(env);
       await ensureWorkerMerchantVaultColumns(env);
       const row = await env.DB.prepare(
-        "SELECT c.id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.entitlement_granted, c.created_at, c.completed_at, c.metadata, q.expires_at AS quote_expires_at, cl.title AS link_title, m.name AS merchant_name, m.pi_payee_username, m.pi_api_key_test_enc, m.pi_api_key_live_enc FROM charges c JOIN merchants m ON m.id = c.merchant_id LEFT JOIN quotes q ON q.id = c.quote_id LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug WHERE c.id = ?"
+        "SELECT c.id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, COALESCE(c.mode,'live') AS mode, c.entitlement_granted, c.created_at, c.completed_at, c.metadata, c.merchant_id, q.expires_at AS quote_expires_at, cl.title AS link_title, m.name AS merchant_name, m.pi_payee_username, m.pi_api_key_test_enc, m.pi_api_key_live_enc FROM charges c JOIN merchants m ON m.id = c.merchant_id LEFT JOIN quotes q ON q.id = c.quote_id LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug WHERE c.id = ?"
       ).bind(pubRcptMatch[1]).first();
       if (!row) return errJson("NOT_FOUND", "Receipt not found", 404);
       const rfs = (await env.DB.prepare("SELECT id, usd_amount, pi_amount, reason, status, created_at FROM refunds WHERE charge_id = ? ORDER BY created_at DESC").bind(row.id).all()).results || [];
       return json({
         receipt: {
-          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", itemTitle: workerResolveItemTitle(row.product_ref, row.link_title, row.metadata), usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: workerComputeEffectiveStatus(row.status, row.created_at, row.quote_expires_at), mode: row.mode, merchantPiKeyConnected: Boolean(row.mode === "test" ? row.pi_api_key_test_enc : row.pi_api_key_live_enc), entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
+          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, branding: (await workerGetMerchantBrandingIfEntitled(env, row.merchant_id)).branding, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", itemTitle: workerResolveItemTitle(row.product_ref, row.link_title, row.metadata), usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: workerComputeEffectiveStatus(row.status, row.created_at, row.quote_expires_at), mode: row.mode, merchantPiKeyConnected: Boolean(row.mode === "test" ? row.pi_api_key_test_enc : row.pi_api_key_live_enc), entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
           refundedUsd: round2(rfs.reduce((a, b) => a + Number(b.usd_amount), 0)), refundedPi: round6(rfs.reduce((a, b) => a + Number(b.pi_amount), 0)),
           refunds: rfs.map((r) => ({ id: r.id, usdAmount: r.usd_amount, piAmount: r.pi_amount, reason: r.reason, status: r.status, payoutNote: "Recorded — manual Pi payout required", createdAt: r.created_at })),
         },
@@ -4252,8 +4368,259 @@ export default {
       return json({ subscription: updated });
     }
 
+
+    // ── Portable Support & Feedback Hub (mirrors Express src/support/routes.ts) ──
+    if (path === "/v1/support/tickets" || path.startsWith("/v1/support/tickets/") || path === "/v1/support/feedback" || path.startsWith("/v1/support/feedback/") || path === "/v1/admin/support/tickets" || path.startsWith("/v1/admin/support/")) {
+      await ensureSupportWorkerTables(env);
+      const url = new URL(request.url);
+      const supportSession = async () => {
+        const a = await requireSession(request, env);
+        return a.error ? null : a.session;
+      };
+      // Owned tickets (merchant_id or pi_uid set) require a session matching the owner; anonymous tickets are accessible by id.
+      const workerTicketAccessDenied = (ticket, session) => {
+        const isOwned = Boolean(ticket.merchant_id || ticket.pi_uid);
+        const matchesOwner = Boolean(
+          session && (
+            (ticket.merchant_id && ticket.merchant_id === session.merchant_id) ||
+            (ticket.pi_uid && ticket.pi_uid === session.pi_uid)
+          )
+        );
+        return isOwned && !matchesOwner;
+      };
+      const ticketWithMessages = async (id) => {
+        const ticket = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(id).first();
+        if (!ticket) return null;
+        const msgs = await env.DB.prepare("SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC").bind(id).all();
+        return { ticket, messages: msgs.results ?? [] };
+      };
+      const CATS = ["payment_issue", "bug_report", "feature_request", "account_api_help"];
+      const STATUSES = ["open", "in_review", "resolved"];
+      const PRIORITIES = ["low", "normal", "high", "urgent"];
+      const FB_STATUSES = ["planned", "building", "live"];
+      const str = (v) => (typeof v === "string" ? v.trim() : "");
+
+      if (method === "POST" && path === "/v1/support/tickets") {
+        const b = (await parseBody(request)) || {};
+        if (!CATS.includes(b.category)) return errJson("INVALID_REQUEST", "Invalid category", 400);
+        const subject = str(b.subject), bodyText = str(b.body);
+        if (subject.length < 3 || subject.length > 160) return errJson("INVALID_REQUEST", "subject must be 3-160 characters", 400);
+        if (bodyText.length < 5 || bodyText.length > 4000) return errJson("INVALID_REQUEST", "body must be 5-4000 characters", 400);
+        if (b.linkedChargeId != null && (typeof b.linkedChargeId !== "string" || b.linkedChargeId.trim().length > 80)) return errJson("INVALID_REQUEST", "linkedChargeId too long", 400);
+        const att = workerValidateSupportAttachment(b.attachmentData);
+        if (!att.ok) return errJson("INVALID_ATTACHMENT", att.error, 400);
+        const session = await supportSession();
+        const now = Date.now();
+        const id = "tkt_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const msgId = "tmsg_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const app = (str(b.app) || "pegpay").toLowerCase().slice(0, 40);
+        const priority = b.category === "payment_issue" ? "high" : "normal";
+        const ctx = b.context && typeof b.context === "object" ? JSON.stringify(b.context).slice(0, 4000) : null;
+        await env.DB.prepare("INSERT INTO support_tickets (id, app, merchant_id, pi_uid, pi_username, category, subject, body, linked_charge_id, context_json, status, priority, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?)")
+          .bind(id, app, session?.merchant_id ?? null, session?.pi_uid ?? null, session?.pi_username ?? null, b.category, subject.slice(0, 160), bodyText.slice(0, 4000), str(b.linkedChargeId).slice(0, 80) || null, ctx, priority, now, now).run();
+        await env.DB.prepare("INSERT INTO ticket_messages (id, ticket_id, author_role, body, attachment_data, created_at) VALUES (?,?,'user',?,?,?)")
+          .bind(msgId, id, bodyText.slice(0, 4000), att.value, now).run();
+        const ticket = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(id).first();
+        const initialMessage = await env.DB.prepare("SELECT * FROM ticket_messages WHERE id = ?").bind(msgId).first();
+        const hook = String(env.SUPPORT_ALERT_WEBHOOK_URL || "").trim();
+        if (hook) {
+          try { await fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "[" + ticket.app.toUpperCase() + " Support · " + ticket.category + "] " + ticket.subject + " (Ticket " + ticket.id + ")" }) }); } catch {}
+        }
+        return json({ ticket, initialMessage }, 201);
+      }
+
+      if (method === "GET" && path === "/v1/support/tickets") {
+        const session = await supportSession();
+        const app = (url.searchParams.get("app") || "pegpay").trim().toLowerCase();
+        const ids = (url.searchParams.get("ids") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 20);
+        const ph = ids.map(() => "?").join(",");
+        let tickets = [];
+        if (session && (session.merchant_id || session.pi_uid)) {
+          const owned = await env.DB.prepare("SELECT * FROM support_tickets WHERE app = ? AND ((merchant_id IS NOT NULL AND merchant_id = ?) OR (pi_uid IS NOT NULL AND pi_uid = ?)) ORDER BY updated_at DESC LIMIT 50")
+            .bind(app, session.merchant_id ?? "__none__", session.pi_uid ?? "__none__").all();
+          tickets = owned.results ?? [];
+          if (ids.length > 0) {
+            const anon = await env.DB.prepare("SELECT * FROM support_tickets WHERE app = ? AND id IN (" + ph + ") AND merchant_id IS NULL AND pi_uid IS NULL").bind(app, ...ids).all();
+            const seen = new Set(tickets.map((t) => t.id));
+            tickets = [...tickets, ...(anon.results ?? []).filter((t) => !seen.has(t.id))].sort((a, b) => b.updated_at - a.updated_at);
+          }
+        } else if (ids.length > 0) {
+          // Unauthenticated: ?ids= lookups are restricted strictly to anonymous tickets.
+          const anon = await env.DB.prepare("SELECT * FROM support_tickets WHERE app = ? AND id IN (" + ph + ") AND merchant_id IS NULL AND pi_uid IS NULL ORDER BY updated_at DESC").bind(app, ...ids).all();
+          tickets = anon.results ?? [];
+        }
+        return json({ tickets });
+      }
+
+      const tGet = path.match(/^\/v1\/support\/tickets\/([^/]+)$/);
+      if (method === "GET" && tGet) {
+        const session = await supportSession();
+        const found = await ticketWithMessages(decodeURIComponent(tGet[1]));
+        if (!found) return errJson("NOT_FOUND", "Ticket not found", 404);
+        if (workerTicketAccessDenied(found.ticket, session)) return errJson("FORBIDDEN", "Not authorized to view this ticket", 403);
+        return json(found);
+      }
+
+      const tMsg = path.match(/^\/v1\/support\/tickets\/([^/]+)\/messages$/);
+      if (method === "POST" && tMsg) {
+        const b = (await parseBody(request)) || {};
+        const bodyText = str(b.body);
+        if (bodyText.length < 1 || bodyText.length > 4000) return errJson("INVALID_REQUEST", "Reply body must be 1-4000 characters", 400);
+        const att = workerValidateSupportAttachment(b.attachmentData);
+        if (!att.ok) return errJson("INVALID_ATTACHMENT", att.error, 400);
+        const session = await supportSession();
+        const ticketId = decodeURIComponent(tMsg[1]);
+        const existing = await ticketWithMessages(ticketId);
+        if (!existing) return errJson("NOT_FOUND", "Ticket not found", 404);
+        if (workerTicketAccessDenied(existing.ticket, session)) return errJson("FORBIDDEN", "Not authorized to reply to this ticket", 403);
+        const msgId = "tmsg_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const now = Date.now();
+        await env.DB.prepare("INSERT INTO ticket_messages (id, ticket_id, author_role, body, attachment_data, created_at) VALUES (?,?,'user',?,?,?)")
+          .bind(msgId, ticketId, bodyText.slice(0, 4000), att.value, now).run();
+        await env.DB.prepare("UPDATE support_tickets SET updated_at = ? WHERE id = ?").bind(now, ticketId).run();
+        const message = await env.DB.prepare("SELECT * FROM ticket_messages WHERE id = ?").bind(msgId).first();
+        return json({ message }, 201);
+      }
+
+      const listFeedback = async (app, voterKey) => {
+        const rows = await env.DB.prepare(
+          "SELECT fp.*, (SELECT COUNT(*) FROM feedback_votes fv WHERE fv.post_id = fp.id) AS vote_count, CASE WHEN ? IS NOT NULL AND EXISTS (SELECT 1 FROM feedback_votes fv2 WHERE fv2.post_id = fp.id AND fv2.voter_key = ?) THEN 1 ELSE 0 END AS voted FROM feedback_posts fp WHERE fp.app = ? ORDER BY vote_count DESC, fp.created_at DESC LIMIT 60"
+        ).bind(voterKey ?? null, voterKey ?? null, app).all();
+        return (rows.results ?? []).map((r) => ({ ...r, vote_count: Number(r.vote_count ?? 0), voted: Number(r.voted) === 1 }));
+      };
+
+      if (method === "GET" && path === "/v1/support/feedback") {
+        const session = await supportSession();
+        const app = (url.searchParams.get("app") || "pegpay").trim().toLowerCase() || "pegpay";
+        const queryVoter = (url.searchParams.get("voterKey") || "").trim();
+        const voterKey = session?.pi_uid ? "pi:" + session.pi_uid : queryVoter || null;
+        return json({ posts: await listFeedback(app, voterKey) });
+      }
+
+      if (method === "POST" && path === "/v1/support/feedback") {
+        const b = (await parseBody(request)) || {};
+        const title = str(b.title), desc = str(b.description);
+        if (title.length < 3 || title.length > 140) return errJson("INVALID_REQUEST", "title must be 3-140 characters", 400);
+        if (desc.length < 5 || desc.length > 1500) return errJson("INVALID_REQUEST", "description must be 5-1500 characters", 400);
+        const session = await supportSession();
+        const voterKey = session?.pi_uid ? "pi:" + session.pi_uid : (str(b.voterKey).slice(0, 120) || null);
+        const app = (str(b.app) || "pegpay").toLowerCase().slice(0, 40);
+        const id = "fb_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+        const now = Date.now();
+        await env.DB.prepare("INSERT INTO feedback_posts (id, app, title, description, status, created_by, created_at) VALUES (?,?,?,?,'planned',?,?)")
+          .bind(id, app, title, desc, session?.pi_username ?? null, now).run();
+        if (voterKey) await env.DB.prepare("INSERT OR IGNORE INTO feedback_votes (post_id, voter_key, created_at) VALUES (?,?,?)").bind(id, voterKey, now).run();
+        const post = (await listFeedback(app, voterKey)).find((p) => p.id === id);
+        return json({ post }, 201);
+      }
+
+      const fbVote = path.match(/^\/v1\/support\/feedback\/([^/]+)\/vote$/);
+      if (method === "POST" && fbVote) {
+        const b = (await parseBody(request)) || {};
+        const session = await supportSession();
+        const voterKey = session?.pi_uid ? "pi:" + session.pi_uid : str(b.voterKey).slice(0, 120);
+        if (!voterKey) return errJson("VOTER_KEY_REQUIRED", "Sign in or supply voterKey to vote", 400);
+        const postId = decodeURIComponent(fbVote[1]);
+        const post = await env.DB.prepare("SELECT id, app FROM feedback_posts WHERE id = ?").bind(postId).first();
+        if (!post) return errJson("NOT_FOUND", "Feedback post not found", 404);
+        const existingVote = await env.DB.prepare("SELECT 1 AS x FROM feedback_votes WHERE post_id = ? AND voter_key = ?").bind(postId, voterKey).first();
+        let voted;
+        if (existingVote) {
+          await env.DB.prepare("DELETE FROM feedback_votes WHERE post_id = ? AND voter_key = ?").bind(postId, voterKey).run();
+          voted = false;
+        } else {
+          await env.DB.prepare("INSERT OR IGNORE INTO feedback_votes (post_id, voter_key, created_at) VALUES (?,?,?)").bind(postId, voterKey, Date.now()).run();
+          voted = true;
+        }
+        const updated = (await listFeedback(post.app, voterKey)).find((p) => p.id === postId);
+        return json({ post: updated, voted });
+      }
+
+      if (path === "/v1/admin/support/tickets" || path.startsWith("/v1/admin/support/")) {
+        const adminErr = workerRequireSupportAdmin(request, env);
+        if (adminErr) return adminErr;
+
+        if (method === "GET" && path === "/v1/admin/support/tickets") {
+          const appF = (url.searchParams.get("app") || "").trim().toLowerCase();
+          const stF = (url.searchParams.get("status") || "").trim();
+          const clauses = [], args = [];
+          if (appF) { clauses.push("app = ?"); args.push(appF); }
+          if (stF && STATUSES.includes(stF)) { clauses.push("status = ?"); args.push(stF); }
+          const rows = await env.DB.prepare("SELECT * FROM support_tickets " + (clauses.length ? "WHERE " + clauses.join(" AND ") + " " : "") + "ORDER BY updated_at DESC LIMIT 100").bind(...args).all();
+          return json({ tickets: rows.results ?? [] });
+        }
+
+        const aReply = path.match(/^\/v1\/admin\/support\/tickets\/([^/]+)\/reply$/);
+        if (method === "POST" && aReply) {
+          const b = (await parseBody(request)) || {};
+          const bodyText = str(b.body);
+          if (bodyText.length < 1 || bodyText.length > 4000) return errJson("INVALID_REQUEST", "Invalid reply", 400);
+          const ticketId = decodeURIComponent(aReply[1]);
+          const ticket = await env.DB.prepare("SELECT id, status FROM support_tickets WHERE id = ?").bind(ticketId).first();
+          if (!ticket) return errJson("NOT_FOUND", "Ticket not found", 404);
+          const msgId = "tmsg_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+          const now = Date.now();
+          await env.DB.prepare("INSERT INTO ticket_messages (id, ticket_id, author_role, body, attachment_data, created_at) VALUES (?,?,'team',?,NULL,?)").bind(msgId, ticketId, bodyText.slice(0, 4000), now).run();
+          await env.DB.prepare("UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?").bind(ticket.status === "open" ? "in_review" : ticket.status, now, ticketId).run();
+          const message = await env.DB.prepare("SELECT * FROM ticket_messages WHERE id = ?").bind(msgId).first();
+          const updated = await ticketWithMessages(ticketId);
+          return json({ message, ticket: updated?.ticket }, 201);
+        }
+
+        const aPatch = path.match(/^\/v1\/admin\/support\/tickets\/([^/]+)$/);
+        if (method === "PATCH" && aPatch) {
+          const b = (await parseBody(request)) || {};
+          if (b.status !== undefined && !STATUSES.includes(b.status)) return errJson("INVALID_REQUEST", "Invalid status or priority", 400);
+          if (b.priority !== undefined && !PRIORITIES.includes(b.priority)) return errJson("INVALID_REQUEST", "Invalid status or priority", 400);
+          const ticketId = decodeURIComponent(aPatch[1]);
+          const existing = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
+          if (!existing) return errJson("NOT_FOUND", "Ticket not found", 404);
+          await env.DB.prepare("UPDATE support_tickets SET status = ?, priority = ?, updated_at = ? WHERE id = ?")
+            .bind(b.status ?? existing.status, b.priority ?? existing.priority, Date.now(), ticketId).run();
+          return json({ ticket: await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first() });
+        }
+
+        const fPatch = path.match(/^\/v1\/admin\/support\/feedback\/([^/]+)$/);
+        if (method === "PATCH" && fPatch) {
+          const b = (await parseBody(request)) || {};
+          if (!FB_STATUSES.includes(b.status)) return errJson("INVALID_REQUEST", "Invalid feedback status", 400);
+          const postId = decodeURIComponent(fPatch[1]);
+          const existing = await env.DB.prepare("SELECT id, app FROM feedback_posts WHERE id = ?").bind(postId).first();
+          if (!existing) return errJson("NOT_FOUND", "Feedback post not found", 404);
+          await env.DB.prepare("UPDATE feedback_posts SET status = ? WHERE id = ?").bind(b.status, postId).run();
+          const post = (await listFeedback(existing.app, null)).find((p) => p.id === postId) ?? null;
+          return json({ post });
+        }
+      }
+    }
+
+    // ── Pro+ Custom Checkout & Receipt Branding (mirrors Express dashboard routes) ──
+    if (path === "/v1/dashboard/branding" && (method === "GET" || method === "PUT")) {
+      const auth = await requireSession(request, env);
+      if (auth.error) return auth.error;
+      await ensureWorkerMerchantVaultColumns(env);
+      const { isPaid, effective, branding } = await workerGetMerchantBrandingIfEntitled(env, auth.session.merchant_id);
+      if (method === "GET") return json({ branding, allowed: isPaid, tier: effective.tier });
+      if (!auth.session.merchant_id) return errJson("NO_MERCHANT", "No merchant linked to session", 403);
+      if (!isPaid) return json({ error: { code: "TIER_UPGRADE_REQUIRED", message: "Custom checkout & receipt branding requires PegPay Pro or Studio.", upgradeUrl: "/pricing" } }, 402);
+      let validated;
+      try { validated = workerValidateBrandingInput((await parseBody(request)) || {}); }
+      catch (e) { return errJson("INVALID_BRANDING", e instanceof Error ? e.message : "Invalid branding settings", 400); }
+      await env.DB.prepare("UPDATE merchants SET brand_logo_url = ?, brand_accent_color = ?, brand_thank_you = ?, updated_at = ? WHERE id = ?")
+        .bind(validated.logoUrl, validated.accentColor, validated.thankYou, Date.now(), auth.session.merchant_id).run();
+      return json({ branding: validated, saved: true });
+    }
+
     if (path.startsWith("/v1/")) {
       return errJson("NOT_FOUND", "Endpoint not found", 404);
+    }
+
+    // Serve the real WooCommerce PHP plugin file (mirrors Express app.ts)
+    if ((method === "GET" || method === "HEAD") && path === "/downloads/pegpay-woocommerce.php") {
+      return new Response(method === "HEAD" ? null : WOOCOMMERCE_PLUGIN_PHP, {
+        status: 200,
+        headers: { "Content-Type": "application/x-httpd-php; charset=utf-8", "Content-Disposition": 'attachment; filename="pegpay-woocommerce.php"' },
+      });
     }
 
     // ── Static Assets & SPA Fallback ──────────────────────────────────────────
