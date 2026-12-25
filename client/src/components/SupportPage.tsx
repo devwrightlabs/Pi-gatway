@@ -335,13 +335,13 @@ export const SupportPage: React.FC<{
           <form onSubmit={handleSubmitTicket} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-4">
             <div>
               <p className="text-[13px] font-semibold text-[#0F172A] mb-2">What do you need help with?</p>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 auto-rows-fr gap-2">
                 {CATEGORIES.map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => setCategory(c.id)}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-[13px] font-semibold text-left transition ${
+                    className={`h-full min-h-[52px] px-3 py-2 flex items-center rounded-xl border text-[13px] font-semibold text-left transition ${
                       category === c.id
                         ? 'bg-[#F5EFE6] border-[#0F6B70] text-[#0F172A]'
                         : 'bg-white border-[#E2E8F0] text-[#475569]'
@@ -415,16 +415,47 @@ export const SupportPage: React.FC<{
               <label htmlFor="sup-file" className="block text-[13px] font-semibold text-[#0F172A] mb-1">
                 Screenshot (optional, PNG/JPG/WebP up to 250KB)
               </label>
-              <input
-                id="sup-file"
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleFileChange}
-                className="block w-full text-[13px] text-[#475569] min-h-[44px] py-2"
-              />
-              {attachmentName && (
-                <p className="text-[12px] text-[#047857] mt-1">Attached: {attachmentName}</p>
-              )}
+              <div className="flex items-center gap-2" data-support-upload>
+                <input
+                  id="sup-file"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleFileChange}
+                  className="hidden"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                />
+                <label
+                  htmlFor="sup-file"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      document.getElementById('sup-file')?.click();
+                    }
+                  }}
+                  className="inline-flex items-center justify-center shrink-0 min-h-[44px] min-w-[44px] px-4 rounded-xl border border-[#0F6B70] bg-[#F5EFE6] text-[#0F6B70] text-[14px] font-semibold cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F6B70]"
+                >
+                  {attachmentName ? 'Replace screenshot' : 'Choose screenshot'}
+                </label>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-[#475569]" data-support-filename>
+                  {attachmentName ?? 'No file chosen'}
+                </span>
+                {attachmentName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachmentData(null);
+                      setAttachmentName(null);
+                      const el = document.getElementById('sup-file') as HTMLInputElement | null;
+                      if (el) el.value = '';
+                    }}
+                    className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 rounded-xl text-[13px] font-semibold text-[#0F6B70]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-[12px] text-[#64748B]">

@@ -683,8 +683,18 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       }
       for (const p of PUBLIC_PAGES) {
         const e = (await request(app).get(p)).text;
-        for (const href of ['/pricing', '/docs', '/checkout', '/terms', '/privacy', '/refund']) {
+        // Craft Loop: the hosted buyer checkout footer keeps only the legal links (Terms, Privacy).
+        const hrefs = p === '/checkout' ? ['/terms', '/privacy'] : ['/pricing', '/docs', '/checkout', '/terms', '/privacy', '/refund'];
+        for (const href of hrefs) {
           expect(e).toContain(`href="${href}"`);
+        }
+        if (p === '/checkout') {
+          const footer = e.slice(e.indexOf('<footer class="site">'));
+          for (const href of ['/', '/pricing', '/docs', '/checkout', '/refund', '/support']) {
+            expect(footer).not.toContain(`href="${href}"`);
+          }
+          expect(e).toContain('data-checkout-steps');
+          expect(e.split('Sandbox Preview</span>').length - 1).toBe(1);
         }
         expect(e).toContain('<style>');
       }

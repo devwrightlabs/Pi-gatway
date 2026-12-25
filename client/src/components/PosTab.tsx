@@ -189,7 +189,7 @@ export const PosTab: React.FC<{
               </div>
               <p className="text-[20px] font-bold text-[#0F172A]">Paid ✓</p>
               <p className="text-[15px] font-semibold text-[#047857]">
-                ${(activePos.pos.usdAmount ?? activePos.pos.usd_amount ?? 0).toFixed(2)} USD · {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} π
+                ${(activePos.pos.usdAmount ?? activePos.pos.usd_amount ?? 0).toFixed(2)} USD · {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
               </p>
               {activePos.pos.note && <p className="text-[13px] text-[#475569]">{activePos.pos.note}</p>}
               <div className="flex flex-col gap-2 pt-2">
@@ -216,7 +216,7 @@ export const PosTab: React.FC<{
                   ${(activePos.pos.usdAmount ?? activePos.pos.usd_amount ?? 0).toFixed(2)}
                 </p>
                 <p className="text-[15px] font-semibold text-[#0F6B70]">
-                  {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} π
+                  {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
                 </p>
                 {activePos.pos.note && <p className="text-[13px] text-[#475569] mt-1">{activePos.pos.note}</p>}
               </div>
@@ -328,7 +328,7 @@ export const PosTab: React.FC<{
                 <div key={p.id} className="rounded-xl bg-white border border-[#E2E8F0] px-3.5 py-3 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">
-                      ${usd.toFixed(2)} · {fmtPi(pi)} π
+                      ${usd.toFixed(2)} · {fmtPi(pi)} Pi
                     </p>
                     <p className="text-[12px] text-[#64748B] truncate">{p.note || 'POS Counter Sale'}</p>
                   </div>
@@ -358,7 +358,7 @@ export const PosTab: React.FC<{
           </div>
           {!authed ? (
             <section className="rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-4 mt-6" aria-labelledby="pos-signin-title">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F5EFE6] text-[#0F6B70] flex items-center justify-center text-[24px]" aria-hidden="true">π</div>
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F5EFE6] text-[#0F6B70] flex items-center justify-center text-[18px] font-bold" aria-hidden="true">Pi</div>
               <h1 id="pos-signin-title" className="text-[20px] font-bold text-[#0F172A]">Sign in to open your POS</h1>
               <p className="text-[14px] text-[#475569] leading-relaxed">Use your Pi account to take counter payments and check offline receipts for your shop.</p>
               {signInError && <p role="alert" className="text-[13px] font-medium text-[#B91C1C]">{signInError}</p>}
@@ -375,6 +375,10 @@ export const PosTab: React.FC<{
           ) : (
             content
           )}
+          <footer className="mt-6 border-t border-[#E2E8F0] pt-2 flex justify-center gap-2" aria-label="Legal">
+            <a href="/terms" className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Terms</a>
+            <a href="/privacy" className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Privacy</a>
+          </footer>
         </div>
       </div>
     );

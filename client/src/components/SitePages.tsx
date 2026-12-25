@@ -19,10 +19,10 @@ const FOOTER_LINKS: Array<[string, string]> = [
   ['/support', 'Support'],
 ];
 
-export const SiteFooter: React.FC = () => (
+export const SiteFooter: React.FC<{ checkout?: boolean }> = ({ checkout }) => (
   <footer className="border-t border-[#E2E8F0] pt-3 text-center">
     <nav aria-label="Footer" className="flex flex-wrap justify-center gap-x-1">
-      {FOOTER_LINKS.map(([href, label]) => (
+      {(checkout ? FOOTER_LINKS.filter(([href]) => href === '/terms' || href === '/privacy') : FOOTER_LINKS).map(([href, label]) => (
         <a key={href} href={href} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
           {label}
         </a>
@@ -32,26 +32,29 @@ export const SiteFooter: React.FC = () => (
   </footer>
 );
 
-const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean }> = ({ children, checkoutHeader }) => (
+const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pricingHeader?: boolean }> = ({ children, checkoutHeader, pricingHeader }) => (
   <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
     <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
       <header className="flex items-center justify-between min-h-[48px]">
         {checkoutHeader ? (
           <>
             <a href="/" className="inline-flex items-center min-h-[44px] text-[16px] font-semibold text-[#0F172A]">‹ Pay Demo Merchant</a>
-            <span className="px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[12px] font-bold">Sandbox Preview</span>
           </>
         ) : (
           <>
             <a href="/" className="inline-flex items-center gap-2 min-h-[44px] text-[17px] font-bold text-[#0F172A]">
               <PiMarkIcon className="w-8 h-8" /> PegPay
             </a>
-            <a href="/pricing" className="inline-flex items-center min-h-[44px] text-[14px] font-medium text-[#475569]">Pricing</a>
+            {pricingHeader ? (
+              <a href="/" className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-semibold text-[#0F6B70]">← Back</a>
+            ) : (
+              <a href="/pricing" className="inline-flex items-center min-h-[44px] text-[14px] font-medium text-[#475569]">Pricing</a>
+            )}
           </>
         )}
       </header>
       <main className="flex-1 pt-4 pb-6">{children}</main>
-      <SiteFooter />
+      <SiteFooter checkout={checkoutHeader} />
     </div>
   </div>
 );
@@ -121,7 +124,7 @@ export const PricingCard: React.FC = () => {
 export const PricingPage: React.FC = () => {
   const proLabel = useProPlanLabel();
   return (
-  <Shell>
+  <Shell pricingHeader>
     <h1 className="text-[26px] font-bold text-[#0F172A] leading-tight">Simple, upfront pricing</h1>
     <p className="text-[15px] text-[#475569] mt-2">Every fee is shown here before you sign up. No hidden charges.</p>
     <PricingCard />
@@ -254,6 +257,14 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
 
   return (
     <Shell checkoutHeader>
+      <ol aria-label="Checkout steps" data-checkout-steps className="flex items-center gap-1.5 mb-3 list-none p-0">
+        {([['1.', 'Review'], ['2.', 'Pi Wallet'], ['3.', 'Receipt']] as Array<[string, string]>).map(([n, label], i) => (
+          <li key={label} aria-current={i === 0 ? 'step' : undefined} className={'flex-1 flex items-center justify-center gap-1.5 min-h-[36px] px-1 py-1.5 rounded-full border text-[13px] font-semibold whitespace-nowrap ' + (i === 0 ? 'bg-[#F5EFE6] border-[#0F6B70] text-[#0F172A]' : 'bg-white border-[#E2E8F0] text-[#64748B]')}>
+            <span className={'inline-flex items-center justify-center min-w-[20px] h-5 px-0.5 rounded-full text-[12px] font-bold ' + (i === 0 ? 'bg-[#0F6B70] text-white' : 'bg-[#F1F5F9] text-[#475569]')}>{n}</span>
+            {label}
+          </li>
+        ))}
+      </ol>
       <h1 className="text-[22px] font-bold text-[#0F172A]">Checkout preview</h1>
       <p className="text-[15px] text-[#475569] mt-2">
         <span className="px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[12px] font-bold">Sandbox Preview</span>{' '}

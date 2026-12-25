@@ -73,13 +73,17 @@ const PAGE_CSS = [
   "footer.site nav{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}",
   "footer.site nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:500;color:#475569;text-decoration:none}",
   "footer.site p{font-size:12px;color:#64748B;margin:4px 0 0}",
+  ".steps{list-style:none;display:flex;align-items:center;gap:6px;margin:0 0 12px;padding:0}.steps .step{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 4px;border-radius:999px;background:#fff;border:1px solid #E2E8F0;color:#64748B;font-size:13px;font-weight:600;white-space:nowrap}.steps .step .n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:12px;font-weight:700}.steps .step.active{background:#F5EFE6;border-color:#0F6B70;color:#0F172A}.steps .step.active .n{background:#0F6B70;color:#fff}",
 ].join('\n');
 
-export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string): string {
+export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string, variant?: 'pricing' | 'checkout'): string {
   const header = headerBack
-    ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
-    : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
-  const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
+    ? '<a class="back" href="/">' + headerBack + '</a>'
+    : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a>' + (variant === 'pricing' ? '<a class="quiet" style="width:auto;padding:0 8px" href="/">&larr; Back</a>' : '<a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>');
+  const isCheckout = variant === 'checkout' || Boolean(headerBack);
+  const links = isCheckout
+    ? '<a href="/terms">Terms</a>\n        <a href="/privacy">Privacy</a>'
+    : '<a href="/">Home</a>\n        ' + PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -99,7 +103,6 @@ export function renderPublicShell(title: string, bodyHtml: string, headerBack?: 
     '    </main>',
     '    <footer class="site">',
     '      <nav aria-label="Footer">',
-    '        <a href="/">Home</a>',
     '        ' + links,
     '      </nav>',
     '      <p>PegPay by DevWright Labs. Effective ' + EFFECTIVE_DATE + '.</p>',
@@ -185,6 +188,7 @@ export const DOCS_BODY = [
 
 export function checkoutPreviewBody(): string {
   return [
+    '<ol class="steps" aria-label="Checkout steps" data-checkout-steps><li class="step active" aria-current="step"><span class="n">1.</span> Review</li><li class="step"><span class="n">2.</span> Pi Wallet</li><li class="step"><span class="n">3.</span> Receipt</li></ol>',
     '<h1 style="font-size:22px">Checkout preview</h1>',
     '<p class="lead"><span class="pill">Sandbox Preview</span> &nbsp;Demo only — no Pi is sent and no live funds move.</p>',
     '<section class="sand" aria-label="Payment summary" data-sandbox-quote data-state="loading">',
@@ -386,13 +390,13 @@ export function isAssetPath(pathname: string): boolean {
 const router = Router();
 
 router.get(['/pricing', '/pricing/'], (_req, res) => {
-  res.status(200).type('html').send(renderPublicShell('Pricing', PRICING_BODY));
+  res.status(200).type('html').send(renderPublicShell('Pricing', PRICING_BODY, undefined, 'pricing'));
 });
 router.get(['/docs', '/docs/'], (_req, res) => {
   res.status(200).type('html').send(renderPublicShell('Docs & Quickstart', DOCS_BODY));
 });
 router.get(['/checkout', '/checkout/'], (_req, res) => {
-  res.status(200).type('html').send(renderPublicShell('Sandbox Checkout Preview', checkoutPreviewBody(), '‹ Pay Demo Merchant'));
+  res.status(200).type('html').send(renderPublicShell('Sandbox Checkout Preview', checkoutPreviewBody(), '‹ Pay Demo Merchant', 'checkout'));
 });
 router.get(['/refund', '/refund/'], (_req, res) => {
   res.status(200).type('html').send(renderPublicShell('Refund Policy', REFUND_BODY));

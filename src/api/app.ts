@@ -27,7 +27,11 @@ export const CONTENT_SECURITY_POLICY = [
   "img-src 'self' data: https:",
   "connect-src 'self' https://socialchain.app",
   "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com",
+  "base-uri 'self'",
+  "form-action 'self'",
 ].join('; ');
+
+export const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()';
 
 export function createApp() {
   const app = express();
@@ -46,6 +50,7 @@ export function createApp() {
     // (PiNet). Framing is controlled solely by CSP frame-ancestors below.
     res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', PERMISSIONS_POLICY);
     next();
   });
 

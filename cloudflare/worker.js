@@ -8,7 +8,8 @@ const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
 // Pi App Studio Pi Auth spec: framing controlled only via CSP frame-ancestors (no X-Frame-Options).
 const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
+  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com; base-uri 'self'; form-action 'self'";
+const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=()";
 const SESSION_COOKIE_NAME = "pipeg_session";
 
 function sessionCookie(token) {
@@ -420,12 +421,16 @@ const PAGE_CSS = [
     "footer.site nav{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}",
     "footer.site nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:500;color:#475569;text-decoration:none}",
     "footer.site p{font-size:12px;color:#64748B;margin:4px 0 0}",
+    ".steps{list-style:none;display:flex;align-items:center;gap:6px;margin:0 0 12px;padding:0}.steps .step{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 4px;border-radius:999px;background:#fff;border:1px solid #E2E8F0;color:#64748B;font-size:13px;font-weight:600;white-space:nowrap}.steps .step .n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:12px;font-weight:700}.steps .step.active{background:#F5EFE6;border-color:#0F6B70;color:#0F172A}.steps .step.active .n{background:#0F6B70;color:#fff}",
 ].join('\n');
-function renderPublicShell(title, bodyHtml, headerBack) {
+function renderPublicShell(title, bodyHtml, headerBack, variant) {
     const header = headerBack
-        ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
-        : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
-    const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
+        ? '<a class="back" href="/">' + headerBack + '</a>'
+        : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a>' + (variant === 'pricing' ? '<a class="quiet" style="width:auto;padding:0 8px" href="/">&larr; Back</a>' : '<a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>');
+    const isCheckout = variant === 'checkout' || Boolean(headerBack);
+    const links = isCheckout
+        ? '<a href="/terms">Terms</a>\n        <a href="/privacy">Privacy</a>'
+        : '<a href="/">Home</a>\n        ' + PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
     return [
         '<!doctype html>',
         '<html lang="en">',
@@ -445,7 +450,6 @@ function renderPublicShell(title, bodyHtml, headerBack) {
         '    </main>',
         '    <footer class="site">',
         '      <nav aria-label="Footer">',
-        '        <a href="/">Home</a>',
         '        ' + links,
         '      </nav>',
         '      <p>PegPay by DevWright Labs. Effective ' + PUBLIC_PAGES_EFFECTIVE_DATE + '.</p>',
@@ -527,6 +531,7 @@ const DOCS_BODY = [
 // clearly labeled unavailable state instead.
 function checkoutPreviewBody() {
     return [
+        '<ol class="steps" aria-label="Checkout steps" data-checkout-steps><li class="step active" aria-current="step"><span class="n">1.</span> Review</li><li class="step"><span class="n">2.</span> Pi Wallet</li><li class="step"><span class="n">3.</span> Receipt</li></ol>',
         '<h1 style="font-size:22px">Checkout preview</h1>',
         '<p class="lead"><span class="pill">Sandbox Preview</span> &nbsp;Demo only — no Pi is sent and no live funds move.</p>',
         '<section class="sand" aria-label="Payment summary" data-sandbox-quote data-state="loading">',
@@ -2414,7 +2419,15 @@ export default {
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
     return run;
   },
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    const response = await this.route(request, env, ctx);
+    // Wave 2 P2: Permissions-Policy on every Worker response (including feature-flag routes).
+    if (!response || response.status === 101 || response.webSocket) return response;
+    const headers = new Headers(response.headers);
+    if (!headers.has("Permissions-Policy")) headers.set("Permissions-Policy", PERMISSIONS_POLICY);
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  },
+  async route(request, env) {
     const url = new URL(request.url);
     // Wave 1A fail-closed feature flags (/api/features, /api/admin/features). Handled on the raw
     // pathname before the /api/v1 alias rewrite so the canonical /api/features paths match exactly.
@@ -2510,9 +2523,9 @@ export default {
     // ── Public pricing / docs / sandbox checkout preview / refund policy ─────
     if (method === "GET" || method === "HEAD") {
       const pub = normalizePath(path);
-      if (pub === "/pricing") return html(renderPublicShell("Pricing", PRICING_BODY));
+      if (pub === "/pricing") return html(renderPublicShell("Pricing", PRICING_BODY, undefined, "pricing"));
       if (pub === "/docs") return html(renderPublicShell("Docs & Quickstart", DOCS_BODY));
-      if (pub === "/checkout") return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(), "‹ Pay Demo Merchant"));
+      if (pub === "/checkout") return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(), "‹ Pay Demo Merchant", "checkout"));
       if (pub === "/refund") return html(renderPublicShell("Refund Policy", REFUND_BODY));
       if (path === "/sandbox-preview.js") {
         return new Response(method === "HEAD" ? null : SANDBOX_PREVIEW_JS, {

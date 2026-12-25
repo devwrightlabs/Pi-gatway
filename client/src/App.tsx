@@ -232,7 +232,7 @@ const MerchantShell: React.FC = () => {
     return (
       <div className="min-h-screen bg-[var(--pp-bg-canvas)] flex flex-col">
         <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col justify-between gap-6">
-          <header className="flex items-center justify-between min-h-[56px]">
+          <header data-landing-topbar className="sticky top-0 z-30 -mx-4 px-4 flex items-center justify-between min-h-[56px] bg-[var(--pp-bg-canvas)]/95 backdrop-blur border-b border-[var(--pp-border-hairline)]">
             <div className="flex items-center gap-2.5">
               <PegPayLogo className="w-8 h-8" />
               <span className="text-[18px] font-bold tracking-tight text-[var(--pp-ink-primary)]">PegPay</span>
@@ -263,6 +263,16 @@ const MerchantShell: React.FC = () => {
               </p>
             </div>
 
+            <button
+              data-landing-cta="true"
+              type="button"
+              disabled={signingIn}
+              onClick={handlePiSignIn}
+              className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pp-accent-teal)] focus-visible:ring-offset-2"
+            >
+              {signingIn ? 'Opening Pi Wallet…' : 'Sign in with Pi'}
+            </button>
+
             {/* Live quote preview with custom USD amount (reconciled 2-decimal math) */}
             <LandingQuotePreview />
 
@@ -286,14 +296,7 @@ const MerchantShell: React.FC = () => {
           </main>
 
           <footer className="space-y-3">
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={handlePiSignIn}
-              className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pp-accent-teal)] focus-visible:ring-offset-2"
-            >
-              {signingIn ? 'Opening Pi Wallet…' : 'Sign in with Pi'}
-            </button>
+
             <p className="text-center text-[12px] text-[var(--pp-ink-muted)]">
               Non-custodial · 0% PegPay transaction fee · PegPay never asks for your passphrase.
             </p>
