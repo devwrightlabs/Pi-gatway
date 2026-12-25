@@ -421,6 +421,9 @@ const PAGE_CSS = [
     "footer.site nav{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}",
     "footer.site nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:500;color:#475569;text-decoration:none}",
     "footer.site p{font-size:12px;color:#475569;margin:4px 0 0}",
+    ".skip-to-content{position:fixed;top:8px;left:-10000px;z-index:50;display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border-radius:12px;background:#0F6B70;color:#fff;font-size:15px;font-weight:600;text-decoration:none;box-shadow:0 4px 12px rgba(15,23,42,0.18)}",
+    ".skip-to-content:focus,.skip-to-content:focus-visible{left:12px;outline:3px solid #0F172A;outline-offset:2px}",
+  "main:focus{outline:none}",
     ".steps{list-style:none;display:flex;align-items:center;gap:6px;margin:0 0 12px;padding:0}.steps .step{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 4px;border-radius:999px;background:#fff;border:1px solid #E2E8F0;color:#475569;font-size:13px;font-weight:600;white-space:nowrap}.steps .step .n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:12px;font-weight:700}.steps .step.active{background:#F5EFE6;border-color:#0F6B70;color:#0F172A}.steps .step.active .n{background:#0F6B70;color:#fff}",
 ].join('\n');
 function renderPublicShell(title, bodyHtml, headerBack, variant) {
@@ -443,9 +446,10 @@ function renderPublicShell(title, bodyHtml, headerBack, variant) {
         '  <style>' + PAGE_CSS + '</style>',
         '</head>',
         '<body>',
+        '  <a href="#main" class="skip-to-content">Skip to content</a>',
         '  <div class="wrap">',
         '    <header class="top">' + header + '</header>',
-        '    <main>',
+        '    <main id="main" tabindex="-1">',
         bodyHtml,
         '    </main>',
         '    <footer class="site">',
@@ -717,6 +721,26 @@ function isSpaRoute(pathname) {
     if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug')
         return true;
     return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
+}
+/** Unique <title> for each SPA route, applied to index.html when it is served. */
+function spaRouteTitle(pathname) {
+    const p = normalizePath(pathname);
+    if (p === '/support') return 'Help & Support — PegPay';
+    if (p === '/pos') return 'Point of Sale — PegPay';
+    if (p === '/admin/features') return 'Feature flags · PegPay';
+    if (p === '/pi-debug') return 'Pi SDK Debug — PegPay';
+    if (/^\/pay\/pos\/[^/]+$/.test(p)) return 'POS Payment — PegPay';
+    if (/^\/pay\/[^/]+$/.test(p)) return 'Checkout — PegPay';
+    if (/^\/invoice\/[^/]+$/.test(p)) return 'Invoice — PegPay';
+    if (/^\/receipt\/[^/]+$/.test(p)) return 'Payment Receipt — PegPay';
+    return 'PegPay — Dollar-Pegged Pi Payments';
+}
+const DEFAULT_SPA_TITLE = '<title>PegPay — Dollar-Pegged Pi Payments</title>';
+/** Replace the SPA shell's default <title> with the route-specific title. */
+function withSpaRouteTitle(html, pathname) {
+    const title = spaRouteTitle(pathname);
+    if (!html.includes(DEFAULT_SPA_TITLE)) return html;
+    return html.replace(DEFAULT_SPA_TITLE, '<title>' + escapeHtml(title) + '</title>');
 }
 function isAssetPath(pathname) {
     return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/icons.svg' || pathname === '/favicon.ico';
@@ -4767,7 +4791,7 @@ export default {
       // Only known SPA routes get the app shell; unknown paths return a real HTTP 404.
       if (isSpaRoute(path)) {
       const indexAsset = ASSETS["/index.html"];
-      return new Response(method === "HEAD" ? null : indexAsset.body, {
+      return new Response(method === "HEAD" ? null : withSpaRouteTitle(indexAsset.body, path), {
         status: 200,
         headers: {
           "Content-Type": "text/html; charset=utf-8",

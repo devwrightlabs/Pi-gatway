@@ -133,18 +133,26 @@ export const ErrorState: React.FC<{
   message: string;
   reassurance?: string;
   onRetry?: () => void;
+  /** Use 1 when this error is the whole page, so the page keeps a top-level heading. */
+  headingLevel?: 1 | 3;
+  /** Extra navigation shown under the retry button (e.g. a way back home). */
+  actions?: React.ReactNode;
 }> = ({
   title = 'Something went wrong',
   message,
   reassurance = 'Your data is safe.',
   onRetry,
-}) => (
+  headingLevel = 3,
+  actions,
+}) => {
+  const Heading = headingLevel === 1 ? 'h1' : 'h3';
+  return (
   <div className="rounded-2xl bg-[var(--pp-status-failed-bg)] border border-[#FECACA] p-4 flex items-start gap-3" role="alert">
     <div className="text-[var(--pp-status-failed-ink)] mt-0.5 shrink-0">
       <AlertIcon className="w-5 h-5" />
     </div>
     <div className="flex-1 min-w-0">
-      <h3 className="text-[15px] font-semibold text-[#7F1D1D]">{title}</h3>
+      <Heading className="text-[15px] font-semibold text-[#7F1D1D]">{title}</Heading>
       <p className="text-[13px] text-[#991B1B] mt-0.5 leading-relaxed">{message}</p>
       <p className="text-[12px] text-[#B91C1C] mt-1">{reassurance}</p>
       {onRetry && (
@@ -156,9 +164,11 @@ export const ErrorState: React.FC<{
           Try again
         </button>
       )}
+      {actions}
     </div>
   </div>
-);
+  );
+};
 
 export const SuccessToast: React.FC<{ message: string | null }> = ({ message }) => {
   if (!message) return null;

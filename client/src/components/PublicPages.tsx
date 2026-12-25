@@ -42,12 +42,12 @@ function buyerCancelBack(): boolean {
 }
 
 const BuyerCancelled: React.FC<{ what: string }> = ({ what }) => (
-  <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center px-4">
+  <main id="main" tabIndex={-1} className="focus:outline-none min-h-screen bg-[#F8FAFC] flex items-center justify-center px-4">
     <div className="w-full max-w-[430px] rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-3">
       <h1 className="text-[20px] font-bold text-[#0F172A]">{what} cancelled</h1>
       <p className="text-[14px] text-[#475569]">You were not charged and no Pi was sent. You can close this page, or reopen the {what.toLowerCase()} link from the merchant to pay later.</p>
     </div>
-  </div>
+  </main>
 );
 
 function fmtCountdown(secs: number): string {
@@ -339,7 +339,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
     };
 
     return (
-      <div className="min-h-screen bg-[var(--pp-bg-canvas)] flex flex-col">
+      <main id="main" tabIndex={-1} className="focus:outline-none min-h-screen bg-[var(--pp-bg-canvas)] flex flex-col">
         <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col justify-between gap-6 py-6">
           <div className="space-y-5">
             <div className="flex flex-col items-center text-center space-y-3 pt-4">
@@ -435,7 +435,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
           </div>
         </div>
         <SuccessToast message={toast} />
-      </div>
+      </main>
     );
   }
 
@@ -461,7 +461,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
           )}
         </header>
 
-        <main className="flex-1 flex flex-col justify-between gap-5">
+        <main id="main" tabIndex={-1} className="focus:outline-none flex-1 flex flex-col justify-between gap-5">
           {loading && <LoadingSkeleton variant="checkout" />}
           {!loading && error && (
             <ErrorState
@@ -469,6 +469,23 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
               message={error}
               reassurance="You were not charged. Contact the merchant if this link expired."
               onRetry={load}
+              headingLevel={1}
+              actions={
+                <nav aria-label="Missing checkout options" className="mt-3 flex flex-wrap gap-2">
+                  <a
+                    href="/"
+                    className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-white border border-[#FCA5A5] text-[#991B1B] text-[14px] font-semibold hover:bg-[#FEF2F2] transition"
+                  >
+                    Back to PegPay
+                  </a>
+                  <a
+                    href="/support"
+                    className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl text-[#991B1B] text-[14px] font-semibold underline underline-offset-2 hover:bg-[#FEF2F2] transition"
+                  >
+                    Contact support
+                  </a>
+                </nav>
+              }
             />
           )}
           {!loading && !error && data && (
@@ -762,7 +779,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
           )}
         </header>
 
-        <main className="flex-1 flex flex-col justify-between gap-6">
+        <main id="main" tabIndex={-1} className="focus:outline-none flex-1 flex flex-col justify-between gap-6">
           {loading && <LoadingSkeleton variant="checkout" />}
           {!loading && error && <ErrorState title="Invoice unavailable" message={error} onRetry={load} />}
           {!loading && !error && data && (
@@ -887,9 +904,31 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
           <ReceiptIcon className="w-5 h-5 text-[#0F6B70]" />
         </header>
 
-        <main className="flex-1 space-y-4">
+        <main id="main" tabIndex={-1} className="focus:outline-none flex-1 space-y-4">
           {loading && <LoadingSkeleton variant="checkout" />}
-          {!loading && error && <ErrorState title="Receipt not found" message={error} reassurance="You were not charged." onRetry={load} />}
+          {!loading && error && <ErrorState
+            title="Receipt not found"
+            message={error}
+            reassurance="You were not charged."
+            onRetry={load}
+            headingLevel={1}
+              actions={
+                <nav aria-label="Missing receipt options" className="mt-3 flex flex-wrap gap-2">
+                  <a
+                    href="/"
+                    className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-white border border-[#FCA5A5] text-[#991B1B] text-[14px] font-semibold hover:bg-[#FEF2F2] transition"
+                  >
+                    Back to PegPay
+                  </a>
+                  <a
+                    href="/support"
+                    className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl text-[#991B1B] text-[14px] font-semibold underline underline-offset-2 hover:bg-[#FEF2F2] transition"
+                  >
+                    Contact support
+                  </a>
+                </nav>
+              }
+          />}
           {!loading && !error && data && (
             <>
               <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4">
@@ -1130,7 +1169,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
           <span className="text-[12px] font-medium text-[#475569]">Pi Wallet Checkout</span>
         </header>
 
-        <main className="space-y-4 my-auto">
+        <main id="main" tabIndex={-1} className="focus:outline-none space-y-4 my-auto">
           {loading ? (
             <LoadingSkeleton variant="list" />
           ) : error || !pos ? (

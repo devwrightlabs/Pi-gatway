@@ -82,7 +82,7 @@ export const PiDebugPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
-      <div className="mx-auto w-full max-w-[430px] px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))]">
+      <main id="main" tabIndex={-1} className="focus:outline-none mx-auto w-full max-w-[430px] px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))]">
         <header className="flex items-center justify-between min-h-[48px] mb-4">
           <a href="/" className="inline-flex items-center min-h-[44px] text-[14px] font-semibold text-[#0F6B70]">
             ‹ PegPay
@@ -155,7 +155,7 @@ export const PiDebugPage: React.FC = () => {
         <p className="text-[12px] text-[#475569] text-center">
           Tip: open <a href="/" className="font-semibold text-[#0F6B70]">the sign-in screen</a>, complete Pi sign-in, then come back here to see the authenticate result.
         </p>
-      </div>
+      </main>
     </div>
   );
 };

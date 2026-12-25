@@ -78,8 +78,29 @@ function resolvePublicRoute(): PublicRoute {
   return { type: 'not_found', param: path };
 }
 
+// Unique document titles per route (the SPA shell ships one default <title>).
+const ROUTE_TITLES: Record<PublicRoute['type'], string> = {
+  home: 'PegPay — Dollar-Pegged Pi Payments',
+  pricing: 'Pricing — PegPay (DevWright Labs)',
+  docs: 'Docs & Quickstart — PegPay (DevWright Labs)',
+  checkout_preview: 'Sandbox Checkout Preview — PegPay (DevWright Labs)',
+  refund: 'Refund Policy — PegPay (DevWright Labs)',
+  support: 'Help & Support — PegPay',
+  admin_features: 'Feature flags · PegPay',
+  pos_terminal: 'Point of Sale — PegPay',
+  pi_debug: 'Pi SDK Debug — PegPay',
+  pos_pay: 'POS Payment — PegPay',
+  checkout: 'Checkout — PegPay',
+  invoice: 'Invoice — PegPay',
+  receipt: 'Payment Receipt — PegPay',
+  not_found: 'Page not found — PegPay (DevWright Labs)',
+};
+
 export default function App() {
   const publicRoute = resolvePublicRoute();
+  useEffect(() => {
+    document.title = ROUTE_TITLES[publicRoute.type];
+  }, [publicRoute.type]);
   if (publicRoute.type === 'pos_pay') return <PublicPosPage id={publicRoute.param} />;
   if (publicRoute.type === 'pos_terminal') return <PosTab mode="test" onToast={() => {}} standalone />;
   if (publicRoute.type === 'checkout') return <PublicCheckoutPage slug={publicRoute.param} />;
@@ -254,7 +275,7 @@ const MerchantShell: React.FC = () => {
             </div>
           </header>
 
-          <main className="space-y-5">
+          <main id="main" tabIndex={-1} className="focus:outline-none space-y-5">
             <div className="space-y-2.5">
               <h1 className="text-[28px] leading-[34px] font-bold tracking-tight text-[var(--pp-ink-primary)]">
                 Stop losing margin to Pi price swings or chasing payment screenshots.
@@ -392,7 +413,7 @@ const MerchantShell: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="w-full max-w-[430px] mx-auto px-4 pt-4 pb-28 flex-1">
+      <main id="main" tabIndex={-1} className="focus:outline-none w-full max-w-[430px] mx-auto px-4 pt-4 pb-28 flex-1">
         {loadingMe ? (
           <LoadingSkeleton variant="home" />
         ) : (

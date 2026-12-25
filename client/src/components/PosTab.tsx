@@ -351,11 +351,14 @@ export const PosTab: React.FC<{
   if (standalone) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-        <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-5 flex-1">
-          <div className="mb-4 flex items-center justify-between">
-            {authed ? <a href="/" className="text-[13px] font-semibold text-[#0F6B70]">← Dashboard</a> : <span />}
+        <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-5 flex-1 flex flex-col">
+          <header className="mb-4 flex items-center justify-between">
+            <nav aria-label="POS" className="flex items-center">
+              {authed ? <a href="/" className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">← Dashboard</a> : <a href="/" className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">← PegPay</a>}
+            </nav>
             <span className="text-[13px] font-bold text-[#0F172A]">PegPay POS</span>
-          </div>
+          </header>
+          <main id="main" tabIndex={-1} className="focus:outline-none flex-1">
           {!authed ? (
             <section className="rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-4 mt-6" aria-labelledby="pos-signin-title">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F5EFE6] text-[#0F6B70] flex items-center justify-center text-[18px] font-bold" aria-hidden="true">Pi</div>
@@ -375,6 +378,7 @@ export const PosTab: React.FC<{
           ) : (
             content
           )}
+          </main>
           <footer className="mt-6 border-t border-[#E2E8F0] pt-2 flex justify-center gap-2" aria-label="Legal">
             <a href="/terms" className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Terms</a>
             <a href="/privacy" className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Privacy</a>

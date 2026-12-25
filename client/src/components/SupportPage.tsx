@@ -291,6 +291,7 @@ export const SupportPage: React.FC<{
           </a>
         </header>
 
+        <main id="main" tabIndex={-1} className="focus:outline-none flex-1">
         <div className="mb-4">
           <h1 className="text-[24px] font-bold text-[#0F172A] leading-tight">Help &amp; feedback</h1>
           <p className="text-[14px] text-[#475569] mt-1">
@@ -624,6 +625,7 @@ export const SupportPage: React.FC<{
           </div>
         )}
 
+        </main>
         <SiteFooter />
       </div>
     </div>

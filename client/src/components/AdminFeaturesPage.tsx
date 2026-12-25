@@ -343,7 +343,7 @@ export const AdminFeaturesPage: React.FC = () => {
     );
 
   return (
-    <main style={page} data-testid="admin-features-page" data-state={state}>
+    <main id="main" tabIndex={-1} style={page} data-testid="admin-features-page" data-state={state}>
       <div style={{ maxWidth: 560, margin: '0 auto' }}>
         <header style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <a href="/" aria-label="Back to PegPay home" style={{ ...buttonBase, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#0F172A', textDecoration: 'none', border: '1px solid #E2E8F0', background: '#fff', padding: 0 }}>

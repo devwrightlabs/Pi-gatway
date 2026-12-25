@@ -181,3 +181,31 @@ button:disabled:active {
     transform: none;
   }
 }
+
+/* Keyboard skip link: offscreen until focused, then pinned top-left above the sticky header. */
+.skip-to-content {
+  position: fixed;
+  top: 8px;
+  left: -10000px;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: #0F6B70;
+  color: #FFFFFF;
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+}
+.skip-to-content:focus,
+.skip-to-content:focus-visible {
+  left: 12px;
+  outline: 3px solid #0F172A;
+  outline-offset: 2px;
+}
+#main:focus {
+  outline: none;
+}

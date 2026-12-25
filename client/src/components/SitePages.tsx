@@ -53,7 +53,7 @@ const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pri
           </>
         )}
       </header>
-      <main className="flex-1 pt-4 pb-6">{children}</main>
+      <main id="main" tabIndex={-1} className="focus:outline-none flex-1 pt-4 pb-6">{children}</main>
       <SiteFooter checkout={checkoutHeader} />
     </div>
   </div>

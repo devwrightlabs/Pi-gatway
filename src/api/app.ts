@@ -11,7 +11,7 @@ import { adminRouter } from './routes/admin';
 import { dashboardRouter } from './routes/dashboard';
 import { seedRouter } from './routes/seed';
 import { legalRouter } from './routes/legal';
-import { publicPagesRouter, isSpaRoute, isAssetPath, renderNotFoundHtml } from './routes/public-pages';
+import { publicPagesRouter, isSpaRoute, isAssetPath, renderNotFoundHtml, withSpaRouteTitle } from './routes/public-pages';
 import { featuresRouter } from './routes/features';
 import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
@@ -130,7 +130,7 @@ export function createApp() {
     const index = path.join(clientDist, 'index.html');
     if (serveSpa && isSpaRoute(p) && fs.existsSync(index)) {
       res.setHeader('Cache-Control', 'no-cache');
-      return res.sendFile(index);
+      return res.status(200).type('html').send(withSpaRouteTitle(fs.readFileSync(index, 'utf8'), p));
     }
     if (serveSpa && isAssetPath(p)) {
       return res.status(404).type('text').send('Not found');
