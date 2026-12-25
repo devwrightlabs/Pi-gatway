@@ -231,8 +231,9 @@ const MerchantShell: React.FC = () => {
   if (!authed) {
     return (
       <div className="min-h-screen bg-[var(--pp-bg-canvas)] flex flex-col">
-        <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col justify-between gap-6">
-          <header data-landing-topbar className="sticky top-0 z-30 -mx-4 px-4 flex items-center justify-between min-h-[56px] bg-[var(--pp-bg-canvas)]/95 backdrop-blur border-b border-[var(--pp-border-hairline)]">
+        {/* safe-top lives on the sticky header (not this wrapper) so the top bar starts at y=0 and pins flush to the viewport top. */}
+        <div className="w-full max-w-[430px] mx-auto px-4 safe-bottom flex-1 flex flex-col justify-between gap-6">
+          <header data-landing-topbar className="sticky top-0 z-30 -mx-4 px-4 safe-top flex items-center justify-between min-h-[56px] bg-[var(--pp-bg-canvas)]/95 backdrop-blur border-b border-[var(--pp-border-hairline)]">
             <div className="flex items-center gap-2.5">
               <PegPayLogo className="w-8 h-8" />
               <span className="text-[18px] font-bold tracking-tight text-[var(--pp-ink-primary)]">PegPay</span>

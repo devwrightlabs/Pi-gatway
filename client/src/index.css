@@ -75,7 +75,9 @@ html,
 body,
 #root {
   max-width: 100%;
-  overflow-x: hidden;
+  /* overflow-x: clip (not hidden) keeps horizontal clipping without turning the
+     root into a scroll container, so position: sticky headers stay pinned. */
+  overflow-x: clip;
   background-color: var(--pp-bg-canvas);
   color: var(--pp-ink-primary);
   font-family: var(--pp-font-sans);
