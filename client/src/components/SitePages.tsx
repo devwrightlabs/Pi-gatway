@@ -116,20 +116,20 @@ export const PricingCard: React.FC = () => {
   return (
     <section aria-label="Pricing and fees" data-pricing-card className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 pt-3 pb-5 my-3 divide-y divide-[#E6DAC8] overflow-visible">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#475569]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
-        <span className="font-semibold text-[#0F172A] whitespace-nowrap">Free</span>
+        <span className="min-w-0 flex-1 text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#475569]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
+        <span className="font-semibold text-[#0F172A] whitespace-nowrap shrink-0">Free</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro</strong><br /><span className="text-[13px] text-[#475569]">{PRO_PLAN_SUBTITLE} · Unlimited Live checkouts &amp; branding</span></span>
-        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">{proLabel}</span>
+        <span className="min-w-0 flex-1 text-[#475569]"><strong className="text-[#0F172A]">Pro</strong><br /><span className="text-[13px] text-[#475569]">{PRO_PLAN_SUBTITLE} · Unlimited Live checkouts &amp; branding</span></span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap shrink-0 min-w-[7rem]">{proLabel}</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#475569]">Paid in Pi · Multi-app workspaces &amp; x402</span></span>
-        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap" data-studio-pi>{studioLabel}</span>
+        <span className="min-w-0 flex-1 text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#475569]">Paid in Pi · Multi-app workspaces &amp; x402</span></span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap shrink-0 min-w-[7rem]" data-studio-pi>{studioLabel}</span>
       </div>
       <div data-quote-protection-row className="flex items-start justify-between gap-3 pt-2 pb-1 text-[14px] leading-snug">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#475569]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
-        <span className="font-semibold text-[#0F172A] whitespace-nowrap">+2%</span>
+        <span className="min-w-0 flex-1 text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#475569]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
+        <span className="font-semibold text-[#0F172A] whitespace-nowrap shrink-0">+2%</span>
       </div>
     </section>
   );
