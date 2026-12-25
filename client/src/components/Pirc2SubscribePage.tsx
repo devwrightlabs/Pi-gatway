@@ -8,6 +8,7 @@ import {
   type Pirc2PublicPlan,
   type Pirc2SubscriptionRecord,
 } from '../api';
+import { authenticateWithPi } from '../utils/piPayments';
 import {
   PIRC2_MAX_APPROVE_DAYS,
   PIRC2_PERIOD_LIMITS,
@@ -37,6 +38,17 @@ function saveSub(slug: string, sub: Pirc2SubscriptionRecord | null): void {
     else window.localStorage.setItem(STORAGE_KEY_PREFIX + slug, JSON.stringify(sub));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+async function verifiedPiAccessToken(): Promise<string | undefined> {
+  try {
+    const auth = await authenticateWithPi();
+    const token = auth?.accessToken?.trim();
+    return token || undefined;
+  } catch {
+    // Fall back to an existing PegPay session cookie/bearer if Pi.authenticate is unavailable.
+    return undefined;
   }
 }
 
@@ -121,10 +133,10 @@ export const Pirc2SubscribePage: React.FC<{ slug: string }> = ({ slug }) => {
         metadata: { slug: plan.slug },
       });
 
+      const piAccessToken = await verifiedPiAccessToken();
       const recorded = await recordPublicPirc2Subscription({
         planSlug: plan.slug,
-        subscriberPiUid: onchain.subscriberPiUid,
-        subscriberUsername: onchain.subscriberUsername,
+        piAccessToken,
         onchainSubscriptionId: onchain.subscriptionId,
         txId: onchain.txId,
         approvedPeriods: approvePeriods,
@@ -160,8 +172,9 @@ export const Pirc2SubscribePage: React.FC<{ slug: string }> = ({ slug }) => {
         networkPassphrase: config.networkPassphrase,
         subscriptionId: activeSub.onchainSubscriptionId,
       });
+      const piAccessToken = await verifiedPiAccessToken();
       const res = await cancelPublicPirc2Subscription(activeSub.id, {
-        subscriberPiUid: activeSub.subscriberPiUid,
+        piAccessToken,
         txId: onchain.txId,
       });
       setActiveSub(res.subscription);
@@ -200,8 +213,9 @@ export const Pirc2SubscribePage: React.FC<{ slug: string }> = ({ slug }) => {
         subscriptionId: activeSub.onchainSubscriptionId,
         additionalPeriods: extendPeriods,
       });
+      const piAccessToken = await verifiedPiAccessToken();
       const res = await extendPublicPirc2Subscription(activeSub.id, {
-        subscriberPiUid: activeSub.subscriberPiUid,
+        piAccessToken,
         additionalPeriods: extendPeriods,
         txId: onchain.txId,
       });
@@ -523,6 +537,12 @@ export const Pirc2SubscribePage: React.FC<{ slug: string }> = ({ slug }) => {
             </a>
             <a href="/support" className="min-h-[44px] inline-flex items-center hover:text-[#0F172A]">
               Support
+            </a>
+            <a href="/terms" className="min-h-[44px] inline-flex items-center hover:text-[#0F172A]">
+              Terms
+            </a>
+            <a href="/privacy" className="min-h-[44px] inline-flex items-center hover:text-[#0F172A]">
+              Privacy
             </a>
           </nav>
         </div>

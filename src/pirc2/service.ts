@@ -15,6 +15,50 @@ import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, nowMs } from '../db';
 
+export interface VerifiedPiIdentity {
+  uid: string;
+  username: string;
+}
+
+export type Pirc2PiMeVerifier = (accessToken: string) => Promise<VerifiedPiIdentity | null>;
+
+let injectedPiMeVerifier: Pirc2PiMeVerifier | null = null;
+
+/** Test seam: inject a /v2/me verifier. Pass null to restore the network verifier. */
+export function setPirc2PiMeVerifier(fn: Pirc2PiMeVerifier | null): void {
+  injectedPiMeVerifier = fn;
+}
+
+export async function verifyPiAccessTokenViaMe(
+  accessToken: string,
+  env: Pirc2Env & { PI_API_BASE?: string; PI_API_BASE_URL?: string } = process.env,
+): Promise<VerifiedPiIdentity | null> {
+  const token = accessToken.trim();
+  if (!token) return null;
+  if (injectedPiMeVerifier) return injectedPiMeVerifier(token);
+  const base = String(env.PI_API_BASE || env.PI_API_BASE_URL || 'https://api.minepi.com').replace(/\/$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`${base}/v2/me`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (res.status !== 200) return null;
+    const body = (await res.json()) as { uid?: unknown; username?: unknown };
+    const uid = typeof body?.uid === 'string' ? body.uid.trim() : '';
+    if (!uid) return null;
+    const username = typeof body?.username === 'string' ? body.username.trim().slice(0, 64) : '';
+    return { uid, username };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
 export type Pirc2BillingPeriod = 'daily' | 'weekly' | 'monthly';
 
 export const PIRC2_TESTNET_BADGE = 'Testnet v1 — Mainnet contract swap ready';
@@ -516,18 +560,20 @@ export function recordPirc2Subscription(
     txId?: unknown;
     approvedPeriods?: unknown;
   },
+  verified: VerifiedPiIdentity,
   env: Pirc2Env = process.env,
 ) {
   const cfg = resolvePirc2Config(env);
   const planSlug = typeof input.planSlug === 'string' ? input.planSlug.trim() : '';
-  const subscriberPiUid = typeof input.subscriberPiUid === 'string' ? input.subscriberPiUid.trim() : '';
-  const subscriberUsername = typeof input.subscriberUsername === 'string' ? input.subscriberUsername.trim().slice(0, 64) : '';
+  // Identity is taken ONLY from the server-verified Pi user. Client-supplied UID/username are ignored.
+  const subscriberPiUid = verified?.uid?.trim() || '';
+  const subscriberUsername = (verified?.username || '').trim().slice(0, 64);
   const onchainSubscriptionId =
     typeof input.onchainSubscriptionId === 'string' ? input.onchainSubscriptionId.trim() : '';
   const txId = typeof input.txId === 'string' ? input.txId.trim().slice(0, 128) : '';
 
   if (!planSlug) throw new Pirc2Error('INVALID_PLAN_SLUG', 'planSlug is required.', 400);
-  if (!subscriberPiUid) throw new Pirc2Error('INVALID_SUBSCRIBER', 'subscriberPiUid is required.', 400);
+  if (!subscriberPiUid) throw new Pirc2Error('UNAUTHORIZED', 'A verified Pi identity is required.', 401);
   if (!onchainSubscriptionId) {
     throw new Pirc2Error('INVALID_ONCHAIN_SUBSCRIPTION_ID', 'onchainSubscriptionId is required.', 400);
   }
@@ -539,6 +585,20 @@ export function recordPirc2Subscription(
       .get(planSlug) as Pirc2PlanRow | undefined;
     if (!plan) {
       throw new Pirc2Error('PLAN_NOT_FOUND', 'Subscription plan not found or no longer active.', 404);
+    }
+
+    const existing = db
+      .prepare('SELECT * FROM pirc2_subscriptions WHERE plan_id = ? AND onchain_subscription_id = ?')
+      .get(plan.id, onchainSubscriptionId) as Pirc2SubscriptionRow | undefined;
+    if (existing) {
+      if (existing.subscriber_pi_uid !== subscriberPiUid) {
+        throw new Pirc2Error(
+          'SUBSCRIPTION_OWNER_MISMATCH',
+          'This on-chain subscription is already recorded for another subscriber.',
+          409,
+        );
+      }
+      return { subscription: formatSubscriptionResponse(existing), created: false };
     }
 
     const approvedPeriods = validateApprovePeriods(
@@ -571,8 +631,29 @@ export function recordPirc2Subscription(
     );
 
     const row = db.prepare('SELECT * FROM pirc2_subscriptions WHERE id = ?').get(id) as Pirc2SubscriptionRow;
-    return formatSubscriptionResponse(row);
+    return { subscription: formatSubscriptionResponse(row), created: true };
   } catch (err) {
+    if (err instanceof Pirc2Error) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      const db = getDb();
+      const plan = db.prepare('SELECT * FROM pirc2_plans WHERE slug = ? AND active = 1').get(planSlug) as Pirc2PlanRow | undefined;
+      const existing = plan
+        ? (db
+            .prepare('SELECT * FROM pirc2_subscriptions WHERE plan_id = ? AND onchain_subscription_id = ?')
+            .get(plan.id, onchainSubscriptionId) as Pirc2SubscriptionRow | undefined)
+        : undefined;
+      if (existing) {
+        if (existing.subscriber_pi_uid !== subscriberPiUid) {
+          throw new Pirc2Error(
+            'SUBSCRIPTION_OWNER_MISMATCH',
+            'This on-chain subscription is already recorded for another subscriber.',
+            409,
+          );
+        }
+        return { subscription: formatSubscriptionResponse(existing), created: false };
+      }
+    }
     wrapDbError(err);
   }
 }
@@ -580,8 +661,9 @@ export function recordPirc2Subscription(
 export function cancelPirc2Subscription(
   subscriptionId: string,
   input: { subscriberPiUid?: unknown; txId?: unknown },
+  verified: VerifiedPiIdentity,
 ) {
-  const subscriberPiUid = typeof input.subscriberPiUid === 'string' ? input.subscriberPiUid.trim() : '';
+  const verifiedUid = verified?.uid?.trim() || '';
   const txId = typeof input.txId === 'string' ? input.txId.trim().slice(0, 128) : '';
 
   try {
@@ -592,8 +674,11 @@ export function cancelPirc2Subscription(
     if (!row) {
       throw new Pirc2Error('SUBSCRIPTION_NOT_FOUND', 'Subscription record not found.', 404);
     }
-    if (subscriberPiUid && row.subscriber_pi_uid !== subscriberPiUid) {
-      throw new Pirc2Error('FORBIDDEN', 'Only the subscriber can cancel this subscription.', 403);
+    if (!verifiedUid) {
+      throw new Pirc2Error('UNAUTHORIZED', 'A verified Pi identity is required.', 401);
+    }
+    if (row.subscriber_pi_uid !== verifiedUid) {
+      throw new Pirc2Error('SUBSCRIPTION_OWNER_MISMATCH', 'Only the subscriber can cancel this subscription.', 403);
     }
     const now = nowMs();
     db.prepare(
@@ -612,10 +697,11 @@ export function cancelPirc2Subscription(
 export function extendPirc2Subscription(
   subscriptionId: string,
   input: { subscriberPiUid?: unknown; additionalPeriods?: unknown; txId?: unknown },
+  verified: VerifiedPiIdentity,
   env: Pirc2Env = process.env,
 ) {
   resolvePirc2Config(env);
-  const subscriberPiUid = typeof input.subscriberPiUid === 'string' ? input.subscriberPiUid.trim() : '';
+  const verifiedUid = verified?.uid?.trim() || '';
   const txId = typeof input.txId === 'string' ? input.txId.trim().slice(0, 128) : '';
 
   try {
@@ -626,8 +712,11 @@ export function extendPirc2Subscription(
     if (!row) {
       throw new Pirc2Error('SUBSCRIPTION_NOT_FOUND', 'Subscription record not found.', 404);
     }
-    if (subscriberPiUid && row.subscriber_pi_uid !== subscriberPiUid) {
-      throw new Pirc2Error('FORBIDDEN', 'Only the subscriber can extend this subscription.', 403);
+    if (!verifiedUid) {
+      throw new Pirc2Error('UNAUTHORIZED', 'A verified Pi identity is required.', 401);
+    }
+    if (row.subscriber_pi_uid !== verifiedUid) {
+      throw new Pirc2Error('SUBSCRIPTION_OWNER_MISMATCH', 'Only the subscriber can extend this subscription.', 403);
     }
     if (row.status !== 'active') {
       throw new Pirc2Error('SUBSCRIPTION_NOT_ACTIVE', 'Only active subscriptions can be extended.', 400);

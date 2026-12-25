@@ -1126,28 +1126,30 @@ export const getPublicPirc2Plan = (slug: string) =>
 
 export const recordPublicPirc2Subscription = (input: {
   planSlug: string;
-  subscriberPiUid: string;
-  subscriberUsername?: string;
+  piAccessToken?: string;
   onchainSubscriptionId: string;
   txId?: string;
   approvedPeriods?: number;
 }) =>
   apiFetch<{ subscription: Pirc2SubscriptionRecord }>('/public/pirc2/subscriptions', {
     method: 'POST',
+    headers: input.piAccessToken ? { 'X-Pi-Access-Token': input.piAccessToken } : undefined,
     body: JSON.stringify(input),
   });
 
-export const cancelPublicPirc2Subscription = (id: string, input: { subscriberPiUid?: string; txId?: string }) =>
+export const cancelPublicPirc2Subscription = (id: string, input: { piAccessToken?: string; txId?: string }) =>
   apiFetch<{ subscription: Pirc2SubscriptionRecord }>(`/public/pirc2/subscriptions/${encodeURIComponent(id)}/cancel`, {
     method: 'POST',
+    headers: input.piAccessToken ? { 'X-Pi-Access-Token': input.piAccessToken } : undefined,
     body: JSON.stringify(input),
   });
 
 export const extendPublicPirc2Subscription = (
   id: string,
-  input: { subscriberPiUid?: string; additionalPeriods: number; txId?: string },
+  input: { piAccessToken?: string; additionalPeriods: number; txId?: string },
 ) =>
   apiFetch<{ subscription: Pirc2SubscriptionRecord }>(`/public/pirc2/subscriptions/${encodeURIComponent(id)}/extend`, {
     method: 'POST',
+    headers: input.piAccessToken ? { 'X-Pi-Access-Token': input.piAccessToken } : undefined,
     body: JSON.stringify(input),
   });

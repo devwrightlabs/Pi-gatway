@@ -291,6 +291,87 @@ function isMissingTableErr(err) {
   return /no such table/i.test(msg);
 }
 
+
+function readCookieToken(request) {
+  const cookie = request.headers.get("Cookie") || "";
+  for (const part of cookie.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === "pipeg_session") {
+      const raw = part.slice(idx + 1).trim();
+      try { return decodeURIComponent(raw) || null; } catch { return raw || null; }
+    }
+  }
+  return null;
+}
+
+function bearerToken(request) {
+  const auth = request.headers.get("Authorization") || "";
+  if (auth.startsWith("Bearer ")) return auth.slice(7).trim();
+  return "";
+}
+
+async function lookupWorkerSession(env, token) {
+  if (!token || !env || !env.DB) return null;
+  try {
+    const row = await env.DB.prepare("SELECT * FROM pi_sessions WHERE token = ? LIMIT 1").bind(token).first();
+    if (!row) return null;
+    if (row.expires_at && Number(row.expires_at) < Date.now()) return null;
+    const uid = String(row.pi_uid || "").trim();
+    if (!uid) return null;
+    return { uid, username: String(row.pi_username || "").trim() };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyPiAccessTokenViaMe(accessToken, env) {
+  const token = String(accessToken || "").trim();
+  if (!token) return null;
+  if (env && typeof env.PIRC2_PI_ME_VERIFIER === "function") {
+    return env.PIRC2_PI_ME_VERIFIER(token);
+  }
+  const base = String((env && (env.PI_API_BASE || env.PI_API_BASE_URL)) || "https://api.minepi.com").replace(/\/$/, "");
+  try {
+    const res = await fetch(base + "/v2/me", {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+    });
+    if (res.status !== 200) return null;
+    const body = await res.json();
+    const uid = typeof body?.uid === "string" ? body.uid.trim() : "";
+    if (!uid) return null;
+    const username = typeof body?.username === "string" ? body.username.trim().slice(0, 64) : "";
+    return { uid, username };
+  } catch {
+    return null;
+  }
+}
+
+async function requireVerifiedPiIdentity(request, env, body) {
+  const headerToken = (request.headers.get("X-Pi-Access-Token") || "").trim();
+  const bodyToken = body && typeof body.piAccessToken === "string" ? body.piAccessToken.trim() : "";
+  const explicit = headerToken || bodyToken;
+  if (explicit) {
+    const verified = await verifyPiAccessTokenViaMe(explicit, env);
+    if (!verified || !verified.uid) {
+      throw new Pirc2Error("UNAUTHORIZED", "Pi access token could not be verified.", 401);
+    }
+    return verified;
+  }
+
+  const bearer = bearerToken(request);
+  const cookie = readCookieToken(request);
+  const session = (await lookupWorkerSession(env, bearer)) || (await lookupWorkerSession(env, cookie));
+  if (session) return session;
+
+  if (bearer) {
+    const verified = await verifyPiAccessTokenViaMe(bearer, env);
+    if (verified && verified.uid) return verified;
+  }
+  throw new Pirc2Error("UNAUTHORIZED", "A verified Pi identity is required.", 401);
+}
+
 export async function handlePirc2Routes(request, env, path, method, helpers) {
   const { json, errJson, parseBody, requireSession } = helpers;
 
@@ -457,12 +538,9 @@ export async function handlePirc2Routes(request, env, path, method, helpers) {
       const body = await parseBody(request);
       if (!body) return errJson("INVALID_JSON", "Invalid JSON body", 400);
       const planSlug = typeof body.planSlug === "string" ? body.planSlug.trim() : "";
-      const subscriberPiUid =
-        typeof body.subscriberPiUid === "string" ? body.subscriberPiUid.trim() : "";
-      const subscriberUsername =
-        typeof body.subscriberUsername === "string"
-          ? body.subscriberUsername.trim().slice(0, 64)
-          : "";
+      const verified = await requireVerifiedPiIdentity(request, env, body);
+      const subscriberPiUid = verified.uid;
+      const subscriberUsername = (verified.username || "").slice(0, 64);
       const onchainSubscriptionId =
         typeof body.onchainSubscriptionId === "string"
           ? body.onchainSubscriptionId.trim()
@@ -470,7 +548,7 @@ export async function handlePirc2Routes(request, env, path, method, helpers) {
       const txId = typeof body.txId === "string" ? body.txId.trim().slice(0, 128) : "";
 
       if (!planSlug) return errJson("INVALID_PLAN_SLUG", "planSlug is required.", 400);
-      if (!subscriberPiUid) return errJson("INVALID_SUBSCRIBER", "subscriberPiUid is required.", 400);
+      if (!subscriberPiUid) return errJson("UNAUTHORIZED", "A verified Pi identity is required.", 401);
       if (!onchainSubscriptionId) {
         return errJson("INVALID_ONCHAIN_SUBSCRIPTION_ID", "onchainSubscriptionId is required.", 400);
       }
@@ -482,6 +560,22 @@ export async function handlePirc2Routes(request, env, path, method, helpers) {
         .first();
       if (!plan) {
         return errJson("PLAN_NOT_FOUND", "Subscription plan not found or no longer active.", 404);
+      }
+
+      const existing = await env.DB.prepare(
+        "SELECT * FROM pirc2_subscriptions WHERE plan_id = ? AND onchain_subscription_id = ?"
+      )
+        .bind(plan.id, onchainSubscriptionId)
+        .first();
+      if (existing) {
+        if (existing.subscriber_pi_uid !== subscriberPiUid) {
+          return errJson(
+            "SUBSCRIPTION_OWNER_MISMATCH",
+            "This on-chain subscription is already recorded for another subscriber.",
+            409
+          );
+        }
+        return json({ subscription: formatSub(existing) }, 200);
       }
 
       const approvedPeriods = validateApprovePeriods(
@@ -525,16 +619,17 @@ export async function handlePirc2Routes(request, env, path, method, helpers) {
     if (cancelMatch && method === "POST") {
       const subId = decodeURIComponent(cancelMatch[1]);
       const body = (await parseBody(request)) || {};
-      const subscriberPiUid =
-        typeof body.subscriberPiUid === "string" ? body.subscriberPiUid.trim() : "";
+      const verified = await requireVerifiedPiIdentity(request, env, body);
+      const verifiedUid = verified && verified.uid ? String(verified.uid).trim() : "";
       const txId = typeof body.txId === "string" ? body.txId.trim().slice(0, 128) : "";
 
       const row = await env.DB.prepare("SELECT * FROM pirc2_subscriptions WHERE id = ?")
         .bind(subId)
         .first();
       if (!row) return errJson("SUBSCRIPTION_NOT_FOUND", "Subscription record not found.", 404);
-      if (subscriberPiUid && row.subscriber_pi_uid !== subscriberPiUid) {
-        return errJson("FORBIDDEN", "Only the subscriber can cancel this subscription.", 403);
+      if (!verifiedUid) return errJson("UNAUTHORIZED", "A verified Pi identity is required.", 401);
+      if (row.subscriber_pi_uid !== verifiedUid) {
+        return errJson("SUBSCRIPTION_OWNER_MISMATCH", "Only the subscriber can cancel this subscription.", 403);
       }
       const now = Date.now();
       await env.DB.prepare(
@@ -554,16 +649,17 @@ export async function handlePirc2Routes(request, env, path, method, helpers) {
       resolvePirc2Config(env);
       const subId = decodeURIComponent(extendMatch[1]);
       const body = (await parseBody(request)) || {};
-      const subscriberPiUid =
-        typeof body.subscriberPiUid === "string" ? body.subscriberPiUid.trim() : "";
+      const verified = await requireVerifiedPiIdentity(request, env, body);
+      const verifiedUid = verified && verified.uid ? String(verified.uid).trim() : "";
       const txId = typeof body.txId === "string" ? body.txId.trim().slice(0, 128) : "";
 
       const row = await env.DB.prepare("SELECT * FROM pirc2_subscriptions WHERE id = ?")
         .bind(subId)
         .first();
       if (!row) return errJson("SUBSCRIPTION_NOT_FOUND", "Subscription record not found.", 404);
-      if (subscriberPiUid && row.subscriber_pi_uid !== subscriberPiUid) {
-        return errJson("FORBIDDEN", "Only the subscriber can extend this subscription.", 403);
+      if (!verifiedUid) return errJson("UNAUTHORIZED", "A verified Pi identity is required.", 401);
+      if (row.subscriber_pi_uid !== verifiedUid) {
+        return errJson("SUBSCRIPTION_OWNER_MISMATCH", "Only the subscriber can extend this subscription.", 403);
       }
       if (row.status !== "active") {
         return errJson("SUBSCRIPTION_NOT_ACTIVE", "Only active subscriptions can be extended.", 400);

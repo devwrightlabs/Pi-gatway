@@ -201,15 +201,18 @@ describe('PiRC2 Express API & Zero-DDL Migration Safety', () => {
     // Record on-chain subscription
     const subRes = await request(app)
       .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', cookie)
       .send({
         planSlug: plan.slug,
-        subscriberPiUid: 'pi-user-42',
-        subscriberUsername: 'pioneer42',
+        subscriberPiUid: 'spoofed-uid',
+        subscriberUsername: 'spoofed-name',
         onchainSubscriptionId: 'onchain-sub-001',
         txId: 'tx-sub-001',
         approvedPeriods: 3,
       })
       .expect(201);
+    expect(subRes.body.subscription.subscriberPiUid).not.toBe('spoofed-uid');
+    expect(subRes.body.subscription.subscriberUsername).toBe('testmerchant');
     const subId = subRes.body.subscription.id;
     expect(subRes.body.subscription.status).toBe('active');
     expect(subRes.body.subscription.approvedPeriods).toBe(3);
@@ -221,21 +224,24 @@ describe('PiRC2 Express API & Zero-DDL Migration Safety', () => {
     // Extend within cap (3 + 2 = 5 <= 5) succeeds
     const extOk = await request(app)
       .post(`/v1/public/pirc2/subscriptions/${subId}/extend`)
-      .send({ subscriberPiUid: 'pi-user-42', additionalPeriods: 2, txId: 'tx-ext-001' })
+      .set('Cookie', cookie)
+      .send({ subscriberPiUid: 'spoofed-uid', additionalPeriods: 2, txId: 'tx-ext-001' })
       .expect(200);
     expect(extOk.body.subscription.approvedPeriods).toBe(5);
 
     // Extending further (5 + 1 = 6 > 5) rejected with 400
     const extOver = await request(app)
       .post(`/v1/public/pirc2/subscriptions/${subId}/extend`)
-      .send({ subscriberPiUid: 'pi-user-42', additionalPeriods: 1 })
+      .set('Cookie', cookie)
+      .send({ additionalPeriods: 1 })
       .expect(400);
     expect(extOver.body.error.code).toBe('APPROVE_PERIODS_EXCEEDS_CAP');
 
     // Cancel subscription
     const cancelRes = await request(app)
       .post(`/v1/public/pirc2/subscriptions/${subId}/cancel`)
-      .send({ subscriberPiUid: 'pi-user-42', txId: 'tx-cancel-001' })
+      .set('Cookie', cookie)
+      .send({ txId: 'tx-cancel-001' })
       .expect(200);
     expect(cancelRes.body.subscription.status).toBe('cancelled');
     expect(cancelRes.body.subscription.cancelledAt).toBeGreaterThan(0);
@@ -355,5 +361,261 @@ describe('PiRC2 Cloudflare Worker Parity', () => {
     expect(res.sub404HasCanonical).toBe(false);
     expect(res.chkStatus).toBe(200);
     expect(res.chkHasTip).toBe(true);
+  });
+});
+
+
+describe('PiRC2 subscriber auth & ownership (Express)', () => {
+  it('rejects unauthenticated subscribe, cancel, and extend with 401, including missing-UID cancel/extend', async () => {
+    const { cookie } = seedMerchantAndCookie();
+    const created = await request(app)
+      .post('/v1/pirc2/plans')
+      .set('Cookie', cookie)
+      .send({ name: 'Auth Plan', piAmount: 4, billingPeriod: 'monthly', approvePeriods: 2 })
+      .expect(201);
+    const slug = created.body.plan.slug;
+
+    await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .send({ planSlug: slug, subscriberPiUid: 'attacker', onchainSubscriptionId: 'onchain-x' })
+      .expect(401);
+
+    const sub = await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', cookie)
+      .send({ planSlug: slug, onchainSubscriptionId: 'onchain-x', approvedPeriods: 2 })
+      .expect(201);
+
+    await request(app)
+      .post(`/v1/public/pirc2/subscriptions/${sub.body.subscription.id}/cancel`)
+      .send({})
+      .expect(401);
+    await request(app)
+      .post(`/v1/public/pirc2/subscriptions/${sub.body.subscription.id}/extend`)
+      .send({ additionalPeriods: 1 })
+      .expect(401);
+  });
+
+  it('ignores spoofed body subscriberPiUid and stores the server-verified session UID', async () => {
+    const owner = seedMerchantAndCookie();
+    const created = await request(app)
+      .post('/v1/pirc2/plans')
+      .set('Cookie', owner.cookie)
+      .send({ name: 'Spoof Plan', piAmount: 3, billingPeriod: 'weekly', approvePeriods: 2 })
+      .expect(201);
+    const res = await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', owner.cookie)
+      .send({
+        planSlug: created.body.plan.slug,
+        subscriberPiUid: 'victim-uid',
+        subscriberUsername: 'victim',
+        onchainSubscriptionId: 'onchain-spoof',
+      })
+      .expect(201);
+    expect(res.body.subscription.subscriberPiUid).not.toBe('victim-uid');
+    expect(res.body.subscription.subscriberUsername).toBe('testmerchant');
+  });
+
+  it('returns 403 when a different verified subscriber cancels or extends', async () => {
+    const owner = seedMerchantAndCookie();
+    const other = seedMerchantAndCookie();
+    const created = await request(app)
+      .post('/v1/pirc2/plans')
+      .set('Cookie', owner.cookie)
+      .send({ name: 'Owner Plan', piAmount: 2, billingPeriod: 'monthly', approvePeriods: 3 })
+      .expect(201);
+    const sub = await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', owner.cookie)
+      .send({ planSlug: created.body.plan.slug, onchainSubscriptionId: 'onchain-owner', approvedPeriods: 2 })
+      .expect(201);
+    const id = sub.body.subscription.id;
+
+    const cancel = await request(app)
+      .post(`/v1/public/pirc2/subscriptions/${id}/cancel`)
+      .set('Cookie', other.cookie)
+      .send({ subscriberPiUid: sub.body.subscription.subscriberPiUid })
+      .expect(403);
+    expect(cancel.body.error.code).toBe('SUBSCRIPTION_OWNER_MISMATCH');
+
+    const extend = await request(app)
+      .post(`/v1/public/pirc2/subscriptions/${id}/extend`)
+      .set('Cookie', other.cookie)
+      .send({ additionalPeriods: 1, subscriberPiUid: sub.body.subscription.subscriberPiUid })
+      .expect(403);
+    expect(extend.body.error.code).toBe('SUBSCRIPTION_OWNER_MISMATCH');
+  });
+
+  it('returns the existing record on idempotent retry by the same subscriber and 409 for another subscriber', async () => {
+    const owner = seedMerchantAndCookie();
+    const other = seedMerchantAndCookie();
+    const created = await request(app)
+      .post('/v1/pirc2/plans')
+      .set('Cookie', owner.cookie)
+      .send({ name: 'Idem Plan', piAmount: 2, billingPeriod: 'daily', approvePeriods: 2 })
+      .expect(201);
+    const payload = { planSlug: created.body.plan.slug, onchainSubscriptionId: 'onchain-idem', approvedPeriods: 1 };
+    const first = await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', owner.cookie)
+      .send(payload)
+      .expect(201);
+    const retry = await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', owner.cookie)
+      .send(payload)
+      .expect(200);
+    expect(retry.body.subscription.id).toBe(first.body.subscription.id);
+    const count = getDb()
+      .prepare('SELECT COUNT(*) AS n FROM pirc2_subscriptions WHERE onchain_subscription_id = ?')
+      .get('onchain-idem') as { n: number };
+    expect(count.n).toBe(1);
+
+    const conflict = await request(app)
+      .post('/v1/public/pirc2/subscriptions')
+      .set('Cookie', other.cookie)
+      .send(payload)
+      .expect(409);
+    expect(conflict.body.error.code).toBe('SUBSCRIPTION_OWNER_MISMATCH');
+  });
+
+  it('accepts a piAccessToken verified via injected /v2/me and ignores spoofed body UID', async () => {
+    const { setPirc2PiMeVerifier } = await import('../../src/pirc2/service');
+    setPirc2PiMeVerifier(async (token) => {
+      if (token === 'good-pi-token') return { uid: 'verified-pi-uid', username: 'verifieduser' };
+      return null;
+    });
+    try {
+      const owner = seedMerchantAndCookie();
+      const created = await request(app)
+        .post('/v1/pirc2/plans')
+        .set('Cookie', owner.cookie)
+        .send({ name: 'Token Plan', piAmount: 1, billingPeriod: 'monthly', approvePeriods: 1 })
+        .expect(201);
+      const bad = await request(app)
+        .post('/v1/public/pirc2/subscriptions')
+        .send({ planSlug: created.body.plan.slug, piAccessToken: 'bad-token', onchainSubscriptionId: 'onchain-tok' })
+        .expect(401);
+      expect(bad.body.error.code).toBe('UNAUTHORIZED');
+
+      const ok = await request(app)
+        .post('/v1/public/pirc2/subscriptions')
+        .send({
+          planSlug: created.body.plan.slug,
+          piAccessToken: 'good-pi-token',
+          subscriberPiUid: 'spoofed',
+          subscriberUsername: 'spoofed',
+          onchainSubscriptionId: 'onchain-tok',
+        })
+        .expect(201);
+      expect(ok.body.subscription.subscriberPiUid).toBe('verified-pi-uid');
+      expect(ok.body.subscription.subscriberUsername).toBe('verifieduser');
+    } finally {
+      setPirc2PiMeVerifier(null);
+    }
+  });
+});
+
+describe('PiRC2 Cloudflare Worker subscriber auth & ownership', () => {
+  it('enforces verified identity, ignores spoofed UIDs, blocks cross-subscriber mutations, and is idempotent', () => {
+    const workerUrl = path.resolve(__dirname, '../../cloudflare/worker.js');
+    const mig = path.resolve(__dirname, '../../cloudflare/migrations/006_pirc2_subscriptions.sql');
+    const schema = path.resolve(__dirname, '../../src/db/schema.sql');
+    const script = `
+      import { createRequire } from 'module';
+      import fs from 'fs';
+      const require = createRequire(import.meta.url);
+      const Database = require('better-sqlite3');
+      const worker = (await import(${JSON.stringify('file://' + workerUrl)})).default;
+      const db = new Database(':memory:');
+      db.exec(fs.readFileSync(${JSON.stringify(schema)}, 'utf8'));
+      db.exec(fs.readFileSync(${JSON.stringify(mig)}, 'utf8'));
+      db.exec("CREATE TABLE IF NOT EXISTS pi_sessions (id TEXT PRIMARY KEY, token TEXT, pi_uid TEXT, pi_username TEXT, merchant_id TEXT, tier TEXT, created_at INTEGER, expires_at INTEGER)");
+      const now = Date.now();
+      db.prepare("INSERT INTO merchants (id, name, pi_payee_username, status, created_at, updated_at) VALUES ('m1','M','merchant','active',?,?)").run(now, now);
+      db.prepare(\`INSERT INTO pirc2_plans (id, merchant_id, slug, name, description, pi_amount, billing_period, trial_days, approve_periods, contract_address, network_passphrase, active, created_at, updated_at)
+        VALUES ('p1','m1','worker-plan','Worker Plan','',5,'monthly',0,3,'CPIRC2TESTNETSUBSCRIPTIONCONTRACTV2AAAAAAAAAAAAAAAAAAAAA','Pi Testnet',1,?,?)\`).run(now, now);
+      db.prepare("INSERT INTO pi_sessions (id, token, pi_uid, pi_username, merchant_id, tier, created_at, expires_at) VALUES ('s1','ppsg_owner','uid-owner','owner',null,'free',?,?)").run(now, now + 86400000);
+      db.prepare("INSERT INTO pi_sessions (id, token, pi_uid, pi_username, merchant_id, tier, created_at, expires_at) VALUES ('s2','ppsg_other','uid-other','other',null,'free',?,?)").run(now, now + 86400000);
+
+      const env = {
+        DB: {
+          prepare(sql) {
+            const stmt = db.prepare(sql);
+            let args = [];
+            const api = {
+              bind(...a) { args = a; return api; },
+              async first() { return stmt.get(...args) ?? null; },
+              async all() { return { results: stmt.all(...args) }; },
+              async run() { const info = stmt.run(...args); return { success: true, meta: info }; },
+            };
+            return api;
+          },
+        },
+        PIRC2_PI_ME_VERIFIER: async (token) => token === 'good-pi-token' ? { uid: 'uid-token', username: 'tokenuser' } : null,
+      };
+
+      const post = (url, body, headers = {}) => worker.fetch(new Request('https://pi-gateway-app.pages.dev' + url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      }), env);
+
+      const unauth = await post('/v1/public/pirc2/subscriptions', { planSlug: 'worker-plan', subscriberPiUid: 'attacker', onchainSubscriptionId: 'oc-1' });
+      const created = await post('/v1/public/pirc2/subscriptions', { planSlug: 'worker-plan', subscriberPiUid: 'spoof', subscriberUsername: 'spoof', onchainSubscriptionId: 'oc-1', approvedPeriods: 2 }, { Authorization: 'Bearer ppsg_owner' });
+      const createdJson = await created.json();
+      const id = createdJson.subscription.id;
+      const retry = await post('/v1/public/pirc2/subscriptions', { planSlug: 'worker-plan', onchainSubscriptionId: 'oc-1' }, { Authorization: 'Bearer ppsg_owner' });
+      const retryJson = await retry.json();
+      const conflict = await post('/v1/public/pirc2/subscriptions', { planSlug: 'worker-plan', onchainSubscriptionId: 'oc-1' }, { Authorization: 'Bearer ppsg_other' });
+      const missingCancel = await post('/v1/public/pirc2/subscriptions/' + id + '/cancel', {});
+      const missingExtend = await post('/v1/public/pirc2/subscriptions/' + id + '/extend', { additionalPeriods: 1 });
+      const crossCancel = await post('/v1/public/pirc2/subscriptions/' + id + '/cancel', { subscriberPiUid: 'uid-owner' }, { Authorization: 'Bearer ppsg_other' });
+      const crossExtend = await post('/v1/public/pirc2/subscriptions/' + id + '/extend', { additionalPeriods: 1, subscriberPiUid: 'uid-owner' }, { Authorization: 'Bearer ppsg_other' });
+      const tokenCreate = await post('/v1/public/pirc2/subscriptions', { planSlug: 'worker-plan', piAccessToken: 'good-pi-token', subscriberPiUid: 'spoof', onchainSubscriptionId: 'oc-token' });
+      const tokenJson = await tokenCreate.json();
+      const badToken = await post('/v1/public/pirc2/subscriptions', { planSlug: 'worker-plan', piAccessToken: 'bad', onchainSubscriptionId: 'oc-bad' });
+      const count = db.prepare("SELECT COUNT(*) AS n FROM pirc2_subscriptions WHERE onchain_subscription_id = 'oc-1'").get().n;
+      console.log(JSON.stringify({
+        unauth: unauth.status,
+        created: created.status,
+        storedUid: createdJson.subscription.subscriberPiUid,
+        storedName: createdJson.subscription.subscriberUsername,
+        retry: retry.status,
+        retryId: retryJson.subscription.id,
+        firstId: id,
+        conflict: conflict.status,
+        missingCancel: missingCancel.status,
+        missingExtend: missingExtend.status,
+        crossCancel: crossCancel.status,
+        crossExtend: crossExtend.status,
+        tokenCreate: tokenCreate.status,
+        tokenUid: tokenJson.subscription && tokenJson.subscription.subscriberPiUid,
+        badToken: badToken.status,
+        count,
+      }));
+    `;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      cwd: path.resolve(__dirname, '../..'),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const res = JSON.parse(out.trim().split('\n').pop() as string);
+    expect(res.unauth).toBe(401);
+    expect(res.created).toBe(201);
+    expect(res.storedUid).toBe('uid-owner');
+    expect(res.storedName).toBe('owner');
+    expect(res.retry).toBe(200);
+    expect(res.retryId).toBe(res.firstId);
+    expect(res.conflict).toBe(409);
+    expect(res.missingCancel).toBe(401);
+    expect(res.missingExtend).toBe(401);
+    expect(res.crossCancel).toBe(403);
+    expect(res.crossExtend).toBe(403);
+    expect(res.tokenCreate).toBe(201);
+    expect(res.tokenUid).toBe('uid-token');
+    expect(res.badToken).toBe(401);
+    expect(res.count).toBe(1);
   });
 });

@@ -161,6 +161,9 @@ function applySchema(db: Db): void {
     );
     CREATE INDEX IF NOT EXISTS idx_pirc2_subs_plan ON pirc2_subscriptions(plan_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_pirc2_subs_merchant ON pirc2_subscriptions(merchant_id, status);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pirc2_subs_plan_onchain
+      ON pirc2_subscriptions(plan_id, onchain_subscription_id)
+      WHERE onchain_subscription_id IS NOT NULL AND onchain_subscription_id <> '';
   `);
 }
 
