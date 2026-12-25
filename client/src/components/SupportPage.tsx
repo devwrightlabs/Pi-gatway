@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createFeedbackPostApi,
   createSupportTicketApi,
@@ -99,6 +99,9 @@ export const SupportPage: React.FC<{
   const [attachmentData, setAttachmentData] = useState<string | null>(null);
   const [attachmentName, setAttachmentName] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<'subject' | 'body' | null>(null);
+  const subjectRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
   const [submitting, setSubmitting] = useState(false);
   const [createdBanner, setCreatedBanner] = useState<string | null>(null);
 
@@ -179,13 +182,18 @@ export const SupportPage: React.FC<{
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setInvalidField(null);
     setCreatedBanner(null);
     if (subject.trim().length < 3) {
       setFormError('Please enter a short subject (at least 3 characters).');
+      setInvalidField('subject');
+      subjectRef.current?.focus();
       return;
     }
     if (body.trim().length < 5) {
       setFormError('Please describe what happened (at least 5 characters).');
+      setInvalidField('body');
+      bodyRef.current?.focus();
       return;
     }
     setSubmitting(true);
@@ -300,7 +308,7 @@ export const SupportPage: React.FC<{
         </div>
 
         {/* 3-tab mobile switcher */}
-        <div role="tablist" className="grid grid-cols-3 gap-1.5 bg-[#E2E8F0]/60 p-1 rounded-2xl mb-4">
+        <div role="tablist" aria-label="Support sections" className="grid grid-cols-3 gap-1.5 bg-[#E2E8F0]/60 p-1 rounded-2xl mb-4">
           {(
             [
               ['new', 'New ticket'],
@@ -312,7 +320,10 @@ export const SupportPage: React.FC<{
               key={id}
               type="button"
               role="tab"
+              id={`support-tab-${id}`}
+              aria-controls={`support-panel-${id}`}
               aria-selected={tab === id}
+              tabIndex={tab === id ? 0 : -1}
               onClick={() => setTab(id)}
               className={`min-h-[44px] rounded-xl text-[13px] font-semibold transition px-2 ${
                 tab === id
@@ -332,7 +343,13 @@ export const SupportPage: React.FC<{
         )}
 
         {/* TAB 1: NEW TICKET */}
-        {tab === 'new' && (
+        <div
+          role="tabpanel"
+          id="support-panel-new"
+          aria-labelledby="support-tab-new"
+          hidden={tab !== 'new'}
+          tabIndex={0}
+        >
           <form onSubmit={handleSubmitTicket} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-4">
             <div>
               <p className="text-[13px] font-semibold text-[#0F172A] mb-2">What do you need help with?</p>
@@ -359,10 +376,19 @@ export const SupportPage: React.FC<{
                 Subject
               </label>
               <input
+                ref={subjectRef}
                 id="sup-subject"
                 type="text"
                 value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                onChange={(e) => {
+                  setSubject(e.target.value);
+                  if (invalidField === 'subject') {
+                    setInvalidField(null);
+                    setFormError(null);
+                  }
+                }}
+                aria-invalid={invalidField === 'subject' ? true : undefined}
+                aria-describedby={invalidField === 'subject' ? 'support-form-error' : undefined}
                 placeholder="e.g. Buyer payment still syncing"
                 className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] text-[#0F172A] bg-white"
               />
@@ -373,10 +399,19 @@ export const SupportPage: React.FC<{
                 Details
               </label>
               <textarea
+                ref={bodyRef}
                 id="sup-body"
                 rows={4}
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                onChange={(e) => {
+                  setBody(e.target.value);
+                  if (invalidField === 'body') {
+                    setInvalidField(null);
+                    setFormError(null);
+                  }
+                }}
+                aria-invalid={invalidField === 'body' ? true : undefined}
+                aria-describedby={invalidField === 'body' ? 'support-form-error' : undefined}
                 placeholder="Tell us what happened and what you expected..."
                 className="w-full px-3 py-2.5 rounded-xl border border-[#CBD5E1] text-[15px] text-[#0F172A] bg-white"
               />
@@ -464,7 +499,11 @@ export const SupportPage: React.FC<{
               {piUsername ? ` · @${piUsername}` : ''}
             </div>
 
-            {formError && <p className="text-[13px] font-medium text-[#DC2626]">{formError}</p>}
+            {formError && (
+              <p id="support-form-error" role="alert" aria-live="assertive" className="text-[13px] font-medium text-[#DC2626]">
+                {formError}
+              </p>
+            )}
 
             <button
               type="submit"
@@ -474,11 +513,17 @@ export const SupportPage: React.FC<{
               {submitting ? 'Sending…' : 'Send support ticket'}
             </button>
           </form>
-        )}
+        </div>
 
         {/* TAB 2: MY TICKETS */}
-        {tab === 'tickets' && (
-          <div className="space-y-3">
+        <div
+          role="tabpanel"
+          id="support-panel-tickets"
+          aria-labelledby="support-tab-tickets"
+          hidden={tab !== 'tickets'}
+          tabIndex={0}
+          className="space-y-3"
+        >
             {tickets.length === 0 ? (
               <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 text-center space-y-2">
                 <p className="text-[15px] font-semibold text-[#0F172A]">No tickets yet</p>
@@ -554,11 +599,16 @@ export const SupportPage: React.FC<{
               })
             )}
           </div>
-        )}
 
         {/* TAB 3: FEATURE REQUEST BOARD */}
-        {tab === 'feedback' && (
-          <div className="space-y-4">
+        <div
+          role="tabpanel"
+          id="support-panel-feedback"
+          aria-labelledby="support-tab-feedback"
+          hidden={tab !== 'feedback'}
+          tabIndex={0}
+          className="space-y-4"
+        >
             <form onSubmit={handleCreateFeedback} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
               <p className="text-[14px] font-semibold text-[#0F172A]">Suggest a feature</p>
               <input
@@ -623,7 +673,6 @@ export const SupportPage: React.FC<{
               )}
             </div>
           </div>
-        )}
 
         </main>
         <SiteFooter />

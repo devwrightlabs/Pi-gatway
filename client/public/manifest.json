@@ -1,0 +1,30 @@
+{
+  "name": "PegPay",
+  "short_name": "PegPay",
+  "description": "PegPay is a pure SaaS checkout and SDK for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0F6B70",
+  "background_color": "#F5EFE6",
+  "icons": [
+    {
+      "src": "/pegpay-logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pegpay-logo-64.png",
+      "sizes": "64x64",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -18,6 +18,7 @@ function walk(dir) {
   }
 }
 walk(dist);
+if (assets['/manifest.json']) assets['/manifest.json'].contentType = 'application/manifest+json; charset=utf-8';
 const ordered = Object.fromEntries(Object.entries(assets).sort(([a], [b]) => (a === '/index.html') - (b === '/index.html') || a.localeCompare(b)));
 fs.writeFileSync(path.join(root, 'cloudflare', 'assets.js'), 'export const ASSETS = ' + JSON.stringify(ordered) + ';\n');
 console.log('cloudflare/assets.js written with', Object.keys(ordered).length, 'assets:', Object.keys(ordered).join(', '));

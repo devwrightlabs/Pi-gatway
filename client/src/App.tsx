@@ -100,6 +100,15 @@ export default function App() {
   const publicRoute = resolvePublicRoute();
   useEffect(() => {
     document.title = ROUTE_TITLES[publicRoute.type];
+    // Keep <link rel="canonical"> in sync with the current route (server injects it on first load).
+    const canonicalPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.rel = 'canonical';
+      document.head.appendChild(canonical);
+    }
+    canonical.href = 'https://pi-gateway-app.pages.dev' + (publicRoute.type === 'home' ? '/' : canonicalPath);
   }, [publicRoute.type]);
   if (publicRoute.type === 'pos_pay') return <PublicPosPage id={publicRoute.param} />;
   if (publicRoute.type === 'pos_terminal') return <PosTab mode="test" onToast={() => {}} standalone />;

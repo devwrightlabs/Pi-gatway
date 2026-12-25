@@ -426,6 +426,71 @@ const PAGE_CSS = [
   "main:focus{outline:none}",
     ".steps{list-style:none;display:flex;align-items:center;gap:6px;margin:0 0 12px;padding:0}.steps .step{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 4px;border-radius:999px;background:#fff;border:1px solid #E2E8F0;color:#475569;font-size:13px;font-weight:600;white-space:nowrap}.steps .step .n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:12px;font-weight:700}.steps .step.active{background:#F5EFE6;border-color:#0F6B70;color:#0F172A}.steps .step.active .n{background:#0F6B70;color:#fff}",
 ].join('\n');
+const SITE_ORIGIN = 'https://pi-gateway-app.pages.dev';
+
+/** Per-page SEO descriptions for the static shell pages (keyed by the shell title). */
+const PUBLIC_PAGE_SEO = {
+  'Pricing': { path: '/pricing', description: 'PegPay pricing for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee and payments that settle directly to the merchant app wallet.' },
+  'Docs & Quickstart': { path: '/docs', description: 'PegPay docs and quickstart: integrate dollar-pegged Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
+  'Sandbox Checkout Preview': { path: '/checkout', description: 'Preview the PegPay sandbox checkout: see how a dollar price is locked in Pi with a 0% PegPay transaction fee before going live.' },
+  'Refund Policy': { path: '/refund', description: 'PegPay refund policy for Pi Network merchant payments.' },
+  'Terms of Service': { path: '/terms', description: 'PegPay terms of service for merchants using dollar-pegged Pi checkout.' },
+  'Privacy Policy': { path: '/privacy', description: 'PegPay privacy policy for merchants and customers using dollar-pegged Pi checkout.' },
+  'Page not found': { path: null, description: 'The requested PegPay page could not be found. Head back to the PegPay home, pricing, or docs.' },
+};
+
+/** Description, Open Graph, Twitter card, canonical, and manifest tags for a static shell page. */
+function publicPageSeoTags(title) {
+  const seo = PUBLIC_PAGE_SEO[title] ?? { path: null, description: 'PegPay is a pure SaaS checkout and SDK for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee.' };
+  const fullTitle = escapeHtml(title + ' — PegPay (DevWright Labs)');
+  const desc = escapeHtml(seo.description);
+  const image = SITE_ORIGIN + '/og-pegpay.png';
+  const tags = [
+    '  <meta name="description" content="' + desc + '" />',
+    '  <meta property="og:title" content="' + fullTitle + '" />',
+    '  <meta property="og:description" content="' + desc + '" />',
+    '  <meta property="og:type" content="website" />',
+    '  <meta property="og:site_name" content="PegPay" />',
+  ];
+  if (seo.path) tags.push('  <meta property="og:url" content="' + SITE_ORIGIN + seo.path + '" />');
+  tags.push(
+    '  <meta property="og:image" content="' + image + '" />',
+    '  <meta property="og:image:type" content="image/png" />',
+    '  <meta property="og:image:width" content="1200" />',
+    '  <meta property="og:image:height" content="630" />',
+    '  <meta property="og:image:alt" content="PegPay — 0% fee Pi checkout &amp; SDK for merchants" />',
+    '  <meta name="twitter:card" content="summary_large_image" />',
+    '  <meta name="twitter:title" content="' + fullTitle + '" />',
+    '  <meta name="twitter:description" content="' + desc + '" />',
+    '  <meta name="twitter:image" content="' + image + '" />',
+    '  <meta name="twitter:image:alt" content="PegPay — 0% fee Pi checkout &amp; SDK for merchants" />',
+  );
+  if (seo.path) tags.push('  <link rel="canonical" href="' + SITE_ORIGIN + seo.path + '" />');
+  else tags.push('  <meta name="robots" content="noindex" />');
+  tags.push('  <link rel="manifest" href="/manifest.json" />');
+  return tags;
+}
+
+/** Public routes listed in /sitemap.xml. */
+const SITEMAP_PATHS = ['/', '/pricing', '/docs', '/checkout', '/support', '/pos'];
+
+function renderSitemapXml() {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...SITEMAP_PATHS.map((p) => '  <url><loc>' + SITE_ORIGIN + p + '</loc></url>'),
+    '</urlset>',
+    '',
+  ].join('\n');
+}
+
+/** Canonical path for an SPA route (dynamic ids keep their own path). */
+function spaCanonicalPath(pathname) {
+  const p = normalizePath(pathname);
+  if (p === '/' || p === '/index.html') return '/';
+  return p;
+}
+
 function renderPublicShell(title, bodyHtml, headerBack, variant) {
     const header = headerBack
         ? '<a class="back" href="/">' + headerBack + '</a>'
@@ -443,6 +508,7 @@ function renderPublicShell(title, bodyHtml, headerBack, variant) {
         '  <meta name="theme-color" content="#F8FAFC" />',
         '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />',
         '  <title>' + title + ' — PegPay (DevWright Labs)</title>',
+        ...publicPageSeoTags(title),
         '  <style>' + PAGE_CSS + '</style>',
         '</head>',
         '<body>',
@@ -740,7 +806,13 @@ const DEFAULT_SPA_TITLE = '<title>PegPay — Dollar-Pegged Pi Payments</title>';
 function withSpaRouteTitle(html, pathname) {
     const title = spaRouteTitle(pathname);
     if (!html.includes(DEFAULT_SPA_TITLE)) return html;
-    return html.replace(DEFAULT_SPA_TITLE, '<title>' + escapeHtml(title) + '</title>');
+    const canonical = '<link rel="canonical" href="' + SITE_ORIGIN + escapeHtml(spaCanonicalPath(pathname)) + '" />';
+    const manifest = '<link rel="manifest" href="/manifest.json" />';
+    let out = html.replace(DEFAULT_SPA_TITLE, '<title>' + escapeHtml(title) + '</title>');
+    const existingCanonical = /<link rel="canonical" href="[^"]*" \/>/;
+    out = existingCanonical.test(out) ? out.replace(existingCanonical, canonical) : out.replace('</title>', '</title>\n    ' + canonical);
+    if (!out.includes('rel="manifest"')) out = out.replace('</title>', '</title>\n    ' + manifest);
+    return out;
 }
 function isAssetPath(pathname) {
     return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/icons.svg' || pathname === '/favicon.ico';
@@ -2547,6 +2619,12 @@ export default {
     // ── Public pricing / docs / sandbox checkout preview / refund policy ─────
     if (method === "GET" || method === "HEAD") {
       const pub = normalizePath(path);
+      if (pub === "/sitemap.xml") {
+        return new Response(method === "HEAD" ? null : renderSitemapXml(), {
+          status: 200,
+          headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
+        });
+      }
       if (pub === "/pricing") return html(renderPublicShell("Pricing", PRICING_BODY, undefined, "pricing"));
       if (pub === "/docs") return html(renderPublicShell("Docs & Quickstart", DOCS_BODY));
       if (pub === "/checkout") return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(), "‹ Pay Demo Merchant", "checkout"));
