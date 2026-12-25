@@ -374,6 +374,7 @@ function normalizePath(pathname: string): string {
 export function isSpaRoute(pathname: string): boolean {
   if (pathname === '/support' || pathname === '/support/') return true;
   const p = normalizePath(pathname);
+  if (p === '/admin/features') return true;
   if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug') return true;
   return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }

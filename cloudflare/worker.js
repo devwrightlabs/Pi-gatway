@@ -2,6 +2,7 @@ import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
 import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from "./docs-dropin.js";
+import { handleFeatureFlagRoutes } from "./feature-flags.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
@@ -148,7 +149,7 @@ function buildCorsHeaders(req) {
   return {
     "Access-Control-Allow-Origin": allowedOrigin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Admin-Token",
     "Access-Control-Expose-Headers": "X-Payment-Required, X-Payment-Settled, WWW-Authenticate",
     "Vary": "Origin",
   };
@@ -707,6 +708,7 @@ function normalizePath(pathname) {
 function isSpaRoute(pathname) {
   if (pathname === "/support" || pathname === "/support/") return true;
     const p = normalizePath(pathname);
+    if (p === "/admin/features") return true;
     if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug')
         return true;
     return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
@@ -2414,6 +2416,16 @@ export default {
   },
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Wave 1A fail-closed feature flags (/api/features, /api/admin/features). Handled on the raw
+    // pathname before the /api/v1 alias rewrite so the canonical /api/features paths match exactly.
+    {
+      const rawPath = url.pathname;
+      if (request.method.toUpperCase() !== "OPTIONS" && (rawPath === "/api/features" || rawPath.startsWith("/api/features/") || rawPath === "/api/admin/features" || rawPath.startsWith("/api/admin/features/"))) {
+        const flagRes = await handleFeatureFlagRoutes(request, env, rawPath, request.method.toUpperCase());
+        if (flagRes) return flagRes;
+      }
+    }
+
     // /api/v1/* is an alias of /v1/* (external clients and SDK docs use both).
     if (url.pathname === "/api/v1" || url.pathname.startsWith("/api/v1/")) {
       url.pathname = url.pathname.slice("/api".length);
@@ -2426,7 +2438,7 @@ export default {
       try {
         return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
       } catch {
-        return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof" } });
+        return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Admin-Token" } });
       }
     }
 

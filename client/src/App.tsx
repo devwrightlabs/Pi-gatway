@@ -3,6 +3,7 @@ import { getMe, isLoggedIn, signIn, signOut, type MeResult } from './api';
 import { authenticateWithPi, authenticateWithPiOnPageLoad, isPiSdkLoaded, recordSignInExchange } from './utils/piPayments';
 import { PiDebugPage } from './components/PiDebugPage';
 import { SupportPage } from './components/SupportPage';
+import { AdminFeaturesPage } from './components/AdminFeaturesPage';
 import { LandingQuotePreview } from './components/LandingQuotePreview';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { PosTab } from './components/PosTab';
@@ -50,7 +51,7 @@ declare global {
 
 type PublicRoute =
   | { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
-  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'support' | 'home' | 'not_found' | 'pi_debug'; param: string };
+  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'support' | 'admin_features' | 'home' | 'not_found' | 'pi_debug'; param: string };
 
 // Known SPA routes only. Anything else renders the styled "Page not found" view
 // (the server also answers unknown paths with HTTP 404).
@@ -63,6 +64,7 @@ function resolvePublicRoute(): PublicRoute {
   if (path === '/checkout') return { type: 'checkout_preview', param: '' };
   if (path === '/refund') return { type: 'refund', param: '' };
   if (path === '/support') return { type: 'support', param: '' };
+  if (path === '/admin/features') return { type: 'admin_features', param: '' };
   if (path === '/pos') return { type: 'pos_terminal', param: '' };
   if (path === '/pi-debug') return { type: 'pi_debug', param: '' };
   const posPayMatch = path.match(/^\/pay\/pos\/([^/]+)$/);
@@ -88,6 +90,7 @@ export default function App() {
   if (publicRoute.type === 'checkout_preview') return <SandboxCheckoutPreviewPage />;
   if (publicRoute.type === 'refund') return <RefundPolicyPage />;
   if (publicRoute.type === 'support') return <SupportPage />;
+  if (publicRoute.type === 'admin_features') return <AdminFeaturesPage />;
   if (publicRoute.type === 'pi_debug') return <PiDebugPage />;
   if (publicRoute.type === 'not_found') return <NotFoundPage />;
   return <MerchantShell />;

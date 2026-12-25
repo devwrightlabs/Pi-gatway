@@ -8,3 +8,9 @@ compatibility_date = "2026-01-01"
 # and run due subscription renewals.
 [triggers]
 crons = ["*/5 * * * *"]
+
+# Cloudflare D1 database binding (kept in config so future deploys cannot drop it).
+[[d1_databases]]
+binding = "DB"
+database_name = "pi-gateway-db"
+database_id = "46b1cc69-a4cb-4ef4-b950-458f21d6e9fc"

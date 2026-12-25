@@ -17,6 +17,7 @@ import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
 import { offlineReceiptsRouter } from './routes/offline-receipts';
 import { supportRouter } from '../support/routes';
+import { featureFlagsRouter } from '../features/flags/core';
 import { PEGPAY_SW_JS } from '../offline/service-worker';
 
 export const CONTENT_SECURITY_POLICY = [
@@ -62,7 +63,7 @@ export function createApp() {
       const origin = req.headers.origin;
       res.setHeader('Access-Control-Allow-Origin', origin && (origin.startsWith('https://') || origin.startsWith('http://localhost')) ? origin : '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Support-Admin-Token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Support-Admin-Token, X-Admin-Token');
       res.setHeader('Vary', 'Origin');
       res.status(204).end();
       return;
@@ -96,6 +97,8 @@ export function createApp() {
   app.use(v3Router);
   app.use(offlineReceiptsRouter);
   app.use(supportRouter);
+  // Wave 1A fail-closed feature flags (/api/features, /api/admin/features)
+  app.use(featureFlagsRouter);
 
   // Serve real WooCommerce PHP plugin file directly for download
   app.get('/downloads/pegpay-woocommerce.php', (_req, res) => {
