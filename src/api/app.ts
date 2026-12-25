@@ -11,7 +11,7 @@ import { adminRouter } from './routes/admin';
 import { dashboardRouter } from './routes/dashboard';
 import { seedRouter } from './routes/seed';
 import { legalRouter } from './routes/legal';
-import { publicPagesRouter, isSpaRoute, isAssetPath, renderNotFoundHtml, withSpaRouteTitle } from './routes/public-pages';
+import { publicPagesRouter, isSpaRoute, isAssetPath, renderNotFoundHtml, withSpaRouteTitle, isMissingPublicResource, withMissingSpaResource, NOT_FOUND_ROBOTS } from './routes/public-pages';
 import { featuresRouter } from './routes/features';
 import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
@@ -130,6 +130,11 @@ export function createApp() {
     const index = path.join(clientDist, 'index.html');
     if (serveSpa && isSpaRoute(p) && fs.existsSync(index)) {
       res.setHeader('Cache-Control', 'no-cache');
+      // Missing /pay/:slug or /receipt/:id: still render the friendly SPA recovery page, but as a real HTTP 404.
+      if (isMissingPublicResource(p)) {
+        res.setHeader('X-Robots-Tag', NOT_FOUND_ROBOTS);
+        return res.status(404).type('html').send(withMissingSpaResource(fs.readFileSync(index, 'utf8'), p));
+      }
       return res.status(200).type('html').send(withSpaRouteTitle(fs.readFileSync(index, 'utf8'), p));
     }
     if (serveSpa && isAssetPath(p)) {
@@ -139,12 +144,14 @@ export function createApp() {
     if (!serveSpa && isSpaRoute(p)) {
       return res.status(200).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>PegPay</title></head><body><div id="root"></div></body></html>');
     }
+    res.setHeader('X-Robots-Tag', NOT_FOUND_ROBOTS);
     return res.status(404).type('html').send(renderNotFoundHtml(p));
   });
 
   // 404 handler (API routes, non-GET methods)
   app.use((req, res) => {
     if ((req.method === 'GET' || req.method === 'HEAD') && !req.path.startsWith('/v1/') && req.accepts(['html', 'json']) === 'html') {
+      res.setHeader('X-Robots-Tag', NOT_FOUND_ROBOTS);
       res.status(404).type('html').send(renderNotFoundHtml(req.path));
       return;
     }

@@ -209,3 +209,10 @@ button:disabled:active {
 #main:focus {
   outline: none;
 }
+
+/* Wave 8: placeholder text contrast >= 4.5:1 (#596475 is 6.08:1 on #FFFFFF, 5.32:1 on #F5EFE6). */
+input::placeholder,
+textarea::placeholder {
+  color: #596475;
+  opacity: 1;
+}

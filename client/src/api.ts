@@ -126,8 +126,8 @@ export const getMe = () => apiFetch<MeResult>('/dashboard/me');
 
 // ── Price ─────────────────────────────────────────────────────────────────────
 
-export const PRO_PLAN_SUBTITLE = '$14.99 USD value · paid in Pi';
-export const PRO_PLAN_FALLBACK_LABEL = '$14.99 value in Pi / mo';
+export const PRO_PLAN_SUBTITLE = 'Paid in Pi';
+export const PRO_PLAN_FALLBACK_LABEL = 'Live Pi price / mo';
 
 export interface ProPlanQuote {
   usdValue: number;

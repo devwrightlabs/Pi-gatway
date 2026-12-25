@@ -224,7 +224,9 @@ describe('Phase 9: PegPay Cycle 2 PaaS, Encrypted Key Vault, 90s TTL & Gap Scann
       expect(htmlRes.status).toBe(200);
       expect(htmlRes.text).toContain('0% PegPay transaction fee');
       expect(htmlRes.text).toContain('Starter');
-      expect(htmlRes.text).toContain('$49/mo');
+      expect(htmlRes.text).toContain('Live Pi price / mo');
+      expect(htmlRes.text).not.toContain('$49/mo');
+      expect(htmlRes.text).not.toContain('14.99');
     });
 
     test('aligns /v1/dashboard/quote-preview to lockSeconds: 90 and does not add networkFeePi to totalPi', async () => {

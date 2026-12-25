@@ -64,7 +64,7 @@ describe('POST /v1/dashboard/upgrade bills Pro in Pi', () => {
 
     const pricing = await request(app).get('/v1/pricing').expect(200);
     expect(pricing.body.proPlan.display).toBe('~9.99 Pi / mo');
-    expect(pricing.body.proPlan.subtitle).toBe('$14.99 USD value · paid in Pi');
+    expect(pricing.body.proPlan.subtitle).toBe('Paid in Pi');
     expect(pricing.body.proPlan.stroops).toBe('99933340');
   });
 });

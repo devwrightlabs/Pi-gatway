@@ -86,8 +86,8 @@ function decimalToScaled(value, scale) {
 }
 function ceilDivBig(a, b) { return (a + b - 1n) / b; }
 const PRO_PLAN_USD_VALUE = 14.99;
-const PRO_PLAN_SUBTITLE = "$14.99 USD value · paid in Pi";
-const PRO_PLAN_FALLBACK = "$14.99 value in Pi / mo";
+const PRO_PLAN_SUBTITLE = "Paid in Pi";
+const PRO_PLAN_FALLBACK = "Live Pi price / mo";
 // Integer cents/stroops conversion. Buffer 0 bills the USD value itself; checkout quotes pass DEFAULT_BUFFER.
 function quoteUsdInPi(usdAmount, piUsdRate, buffer = 0) {
   const cents = decimalToScaled(usdAmount, 2);
@@ -466,7 +466,7 @@ function publicPageSeoTags(title) {
     '  <meta name="twitter:image:alt" content="PegPay — 0% fee Pi checkout &amp; SDK for merchants" />',
   );
   if (seo.path) tags.push('  <link rel="canonical" href="' + SITE_ORIGIN + seo.path + '" />');
-  else tags.push('  <meta name="robots" content="noindex" />');
+  else tags.push('  <meta name="robots" content="noindex, nofollow" />');
   tags.push('  <link rel="manifest" href="/manifest.json" />');
   return tags;
 }
@@ -548,15 +548,15 @@ const PRICING_BODY = [
   '<section class="sand" aria-label="Pricing and fees">',
   '  <div class="row"><span class="k"><strong>Transaction fee</strong><br /><span class="muted">0% PegPay transaction fee — funds settle directly from customer Pi Wallet to your Pi Developer Portal app wallet</span></span><span class="v">0%</span></div>',
   '  <div class="row"><span class="k"><strong>Starter</strong><br /><span class="muted">Unlimited Test Mode (sandbox.minepi.com), up to 25 Live checkouts/mo, hosted links, 1 webhook</span></span><span class="v">Free</span></div>',
-  '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
-  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v stack"><span data-studio-pi>$49/mo</span><span class="muted">$49.00 USD value · paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>Live Pi price / mo</span><span class="muted">Paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v stack"><span data-studio-pi>Live Pi price / mo</span><span class="muted">Paid in Pi</span></span></div>',
   '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate for 90s (1:30) during checkout</span></span><span class="v">+2%</span></div>',
   '</section>',
   '<section class="card">',
   '  <h2>Pure SaaS Pricing — 0% PegPay transaction fee</h2>',
-  '  <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99 USD value · paid in Pi), or scale with Studio ($49/mo).</p>',
-  '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
-  '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
+  '  <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro (paid in Pi), or scale with Studio (paid in Pi).</p>',
+  '  <h2>Pro Plan — <span data-pro-pi>Live Pi price / mo</span></h2>',
+  '  <p>An optional monthly plan priced and billed in Pi. <strong>Paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
   '  <h2>Quote Protection — +2% volatility buffer</h2>',
   '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
   '  <h2>Refunds</h2>',
@@ -605,7 +605,7 @@ const DOCS_BODY = [
   'const ok = crypto.timingSafeEqual(',
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
-  '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro $14.99 USD value · paid in Pi, Studio $49/mo — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
+  '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
   '</section>',
 ].join('\n');
 // Sandbox preview: $10.00 USD demo checkout. The Pi amounts are filled in on the client by
@@ -854,6 +854,61 @@ function withSpaRouteTitle(html, pathname) {
     if (!out.includes('rel="manifest"')) out = out.replace('</title>', '</title>\n    ' + manifest);
     return withSpaRouteSeo(out, pathname);
 }
+const NOT_FOUND_ROBOTS = 'noindex, nofollow';
+function publicResourceRoute(pathname) {
+    const p = normalizePath(pathname);
+    if (/^\/pay\/pos\/[^/]+$/.test(p)) return null;
+    let m = p.match(/^\/pay\/([^/]+)$/);
+    let kind = 'checkout';
+    if (!m) {
+        m = p.match(/^\/receipt\/([^/]+)$/);
+        kind = 'receipt';
+    }
+    if (!m) return null;
+    let id = m[1];
+    try {
+        id = decodeURIComponent(id);
+    } catch {}
+    return { kind, id };
+}
+/** Read-only existence check (D1). True only when the DB answered and the item is definitely missing; fail-safe false when DB is unavailable. */
+async function isMissingPublicResource(env, pathname) {
+    const target = publicResourceRoute(pathname);
+    if (!target) return false;
+    if (!env || !env.DB || typeof env.DB.prepare !== 'function') return false;
+    try {
+        const stmt = target.kind === 'checkout'
+            ? env.DB.prepare('SELECT 1 AS ok FROM checkout_links WHERE slug = ? AND active = 1')
+            : env.DB.prepare('SELECT 1 AS ok FROM charges WHERE id = ?');
+        const row = await stmt.bind(target.id).first();
+        return !row;
+    } catch (e) {
+        const msg = String((e && e.message) || e);
+        if (/no such table/i.test(msg)) return true;
+        return false;
+    }
+}
+function withMissingSpaResource(html, pathname) {
+    let out = withSpaRouteTitle(html, pathname);
+    out = out.replace(/\s*<link rel="canonical" href="[^"]*" \/>/g, '');
+    const robots = '<meta name="robots" content="' + NOT_FOUND_ROBOTS + '" />';
+    if (/<meta name="robots" content="[^"]*" \/>/.test(out)) out = out.replace(/<meta name="robots" content="[^"]*" \/>/, robots);
+    else out = out.replace('</title>', '</title>\n    ' + robots);
+    return out;
+}
+function notFoundHtml(body) {
+    return new Response(body, {
+        status: 404,
+        headers: {
+            "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+            "Content-Type": "text/html; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": NOT_FOUND_ROBOTS,
+        },
+    });
+}
+
 function isAssetPath(pathname) {
     return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/icons.svg' || pathname === '/favicon.ico';
 }
@@ -1308,8 +1363,8 @@ function workerStudioPlanPayload(piUsdRate, source) {
     paidIn: "PI",
     interval: "month",
     buffer: 0,
-    subtitle: "$49 USD value · paid in Pi",
-    fallbackLabel: "Live Pi rate ($49 value / mo)",
+    subtitle: "Paid in Pi",
+    fallbackLabel: "Live Pi price / mo",
   };
   if (!piUsdRate || !isFinite(piUsdRate) || piUsdRate <= 0) {
     return { ...base, piAmount: null, stroops: null, piUsdRate: null, source: null, display: base.fallbackLabel };
@@ -1581,8 +1636,8 @@ function workerResolveItemTitle(productRef, linkTitle, metadataJson) {
 
 const WORKER_SAAS_TIERS = [
   { id: "starter", name: "Starter", priceLabel: "Free", usdValue: 0, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Unlimited Test Mode (sandbox.minepi.com)", "Up to 25 Live checkouts / month", "Hosted payment links & 1 webhook endpoint"] },
-  { id: "pro", name: "Pro", priceLabel: "$14.99/mo", usdValue: 14.99, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Unlimited Live checkouts & custom branding", "POS QR terminal, WooCommerce & Shopify plugins", "Telegram/Discord alerts & full webhook retry log"] },
-  { id: "studio", name: "Studio", priceLabel: "$49/mo", usdValue: 49, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Multi-app workspaces (5+ apps) & team seats", "x402 AI-agent micro-payment middleware", "Higher rate limits & priority webhook SLA"] },
+  { id: "pro", name: "Pro", priceLabel: "Paid in Pi / mo", usdValue: 14.99, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Unlimited Live checkouts & custom branding", "POS QR terminal, WooCommerce & Shopify plugins", "Telegram/Discord alerts & full webhook retry log"] },
+  { id: "studio", name: "Studio", priceLabel: "Paid in Pi / mo", usdValue: 49, transactionFeePercent: 0, highlights: ["0% PegPay transaction fee", "Multi-app workspaces (5+ apps) & team seats", "x402 AI-agent micro-payment middleware", "Higher rate limits & priority webhook SLA"] },
 ];
 
 async function verifyPiNetworkApi(env, apiPath, method = "GET", body = undefined, apiKeyOverride = undefined, allowPlatformFallback = true) {
@@ -4909,6 +4964,20 @@ export default {
       // Only known SPA routes get the app shell; unknown paths return a real HTTP 404.
       if (isSpaRoute(path)) {
       const indexAsset = ASSETS["/index.html"];
+      // Missing /pay/:slug or /receipt/:id: still render the friendly SPA recovery page, but as a real HTTP 404.
+      if (await isMissingPublicResource(env, path)) {
+        return new Response(method === "HEAD" ? null : withMissingSpaResource(indexAsset.body, path), {
+          status: 404,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": NOT_FOUND_ROBOTS,
+          },
+        });
+      }
       return new Response(method === "HEAD" ? null : withSpaRouteTitle(indexAsset.body, path), {
         status: 200,
         headers: {
@@ -4923,7 +4992,7 @@ export default {
       if (isAssetPath(path)) {
         return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
       }
-      return html(renderNotFoundHtml(path), 404);
+      return notFoundHtml(renderNotFoundHtml(path));
     }
 
     return errJson("METHOD_NOT_ALLOWED", "Method not allowed", 405);

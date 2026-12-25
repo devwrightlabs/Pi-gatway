@@ -142,7 +142,7 @@ export const ProUpgradeCard: React.FC<{
             onClick={() => void handleUpgrade('pro', false)}
             className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F6B70] text-white text-[14px] font-semibold disabled:opacity-60"
           >
-            {busy ? 'Opening Pi Wallet…' : 'Upgrade to Pro ($14.99/mo in Pi)'}
+            {busy ? 'Opening Pi Wallet…' : 'Upgrade to Pro (pay in Pi)'}
           </button>
         ) : (
           <button
@@ -160,7 +160,7 @@ export const ProUpgradeCard: React.FC<{
           onClick={() => void handleUpgrade('studio', false)}
           className="w-full min-h-[44px] px-4 rounded-xl bg-white border border-[#0F6B70] text-[#0F6B70] text-[14px] font-semibold disabled:opacity-60"
         >
-          {busy ? 'Opening Pi Wallet…' : 'Upgrade to Studio ($49/mo in Pi · Multi-app + x402)'}
+          {busy ? 'Opening Pi Wallet…' : 'Upgrade to Studio (pay in Pi · Multi-app + x402)'}
         </button>
       </div>
       {note && <p className="text-[12px] text-[#475569]">{note}</p>}

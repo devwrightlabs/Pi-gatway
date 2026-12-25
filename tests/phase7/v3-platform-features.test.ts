@@ -616,8 +616,18 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
     });
 
     it('known SPA routes still return 200 and /login redirects to the Pi-only sign-in home on BOTH', () => {
-      for (const p of ['/', '/pos', '/pay/demo-slug', '/invoice/inv1', '/receipt/r1']) {
+      for (const p of ['/', '/pos', '/invoice/inv1']) {
         expect(expressProd[p].status).toBe(200);
+        expect(workerRes[p].status).toBe(200);
+      }
+      // Wave 8: /pay/:slug and /receipt/:id that do not exist answer HTTP 404 (SPA recovery page still rendered).
+      // The Express production subprocess has a real (empty) SQLite DB, so the missing demo-slug / r1 are 404 there.
+      for (const p of ['/pay/demo-slug', '/receipt/r1']) {
+        expect(expressProd[p].status).toBe(404);
+        expect(expressProd[p].body).toContain('<div id="root">');
+        expect(expressProd[p].body).toContain('<meta name="robots" content="noindex, nofollow" />');
+        expect(expressProd[p].body).not.toContain('rel="canonical"');
+        // The Worker harness passes DB: {} (no prepare), so the fail-safe keeps the previous 200 behavior.
         expect(workerRes[p].status).toBe(200);
       }
       expect(expressProd['/login'].status).toBe(302);
@@ -630,8 +640,11 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       for (const get of [async (p: string) => (await request(app).get(p)).text, (p: string) => workerRes[p].body]) {
         const pricing = await get('/pricing');
         expect(pricing).toContain('0%');
-        expect(pricing).toContain('$14.99 value in Pi / mo');
-        expect(pricing).toContain('$14.99 USD value · paid in Pi');
+        // Pi-only pricing: plans are shown as Pi prices, never a USD monthly price.
+        expect(pricing).toContain('Live Pi price / mo');
+        expect(pricing).toContain('Paid in Pi');
+        expect(pricing).not.toContain('14.99');
+        expect(pricing).not.toContain('$49');
         expect(pricing).not.toContain('$9.99/mo');
         expect(pricing).not.toContain('$14.99/mo');
         expect(pricing).toContain('+2%');
@@ -707,16 +720,17 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         'client/src/components/SitePages.tsx',
         'client/src/components/ProUpgradeCard.tsx',
       ].map((f) => fs.readFileSync(path.resolve(__dirname, '../../', f), 'utf8')).join('\n');
-      for (const s of ['Pricing &amp; fees, upfront', '0%', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '$49/mo', '+2%', "'/refund'"]) expect(src).toContain(s);
+      for (const s of ['Pricing &amp; fees, upfront', '0%', 'Live Pi price / mo', 'Paid in Pi', '+2%', "'/refund'"]) expect(src).toContain(s);
       expect(src).not.toContain('$9.99/mo');
       if (fs.existsSync(clientDist)) {
         const assetsDir = path.join(clientDist, 'assets');
         const js = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n');
-        for (const s of ['Pricing & fees, upfront', 'Starter', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
+        for (const s of ['Pricing & fees, upfront', 'Starter', 'Live Pi price / mo', 'Paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
         expect(js).not.toContain('$9.99/mo');
         const workerAssets = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/assets.js'), 'utf8');
         expect(workerAssets).toContain('Pricing & fees, upfront');
-        expect(workerAssets).toContain('$14.99 value in Pi / mo');
+        expect(workerAssets).toContain('Live Pi price / mo');
+        expect(workerAssets).not.toContain('14.99');
         expect(workerAssets).not.toContain('$9.99/mo');
       }
     });

@@ -8,6 +8,7 @@
  * markup; tests/phase7 compare the two.
  */
 import { Router } from 'express';
+import { getDb } from '../../db';
 import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from './docs-dropin';
 
 export const EFFECTIVE_DATE = 'December 18, 2026';
@@ -119,7 +120,7 @@ function publicPageSeoTags(title: string): string[] {
     '  <meta name="twitter:image:alt" content="PegPay — 0% fee Pi checkout &amp; SDK for merchants" />',
   );
   if (seo.path) tags.push('  <link rel="canonical" href="' + SITE_ORIGIN + seo.path + '" />');
-  else tags.push('  <meta name="robots" content="noindex" />');
+  else tags.push('  <meta name="robots" content="noindex, nofollow" />');
   tags.push('  <link rel="manifest" href="/manifest.json" />');
   return tags;
 }
@@ -203,15 +204,15 @@ export const PRICING_BODY = [
   '<section class="sand" aria-label="Pricing and fees">',
   '  <div class="row"><span class="k"><strong>Transaction fee</strong><br /><span class="muted">0% PegPay transaction fee — funds settle directly from customer Pi Wallet to your Pi Developer Portal app wallet</span></span><span class="v">0%</span></div>',
   '  <div class="row"><span class="k"><strong>Starter</strong><br /><span class="muted">Unlimited Test Mode (sandbox.minepi.com), up to 25 Live checkouts/mo, hosted links, 1 webhook</span></span><span class="v">Free</span></div>',
-  '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
-  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v stack"><span data-studio-pi>$49/mo</span><span class="muted">$49.00 USD value · paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>Live Pi price / mo</span><span class="muted">Paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v stack"><span data-studio-pi>Live Pi price / mo</span><span class="muted">Paid in Pi</span></span></div>',
   '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate for 90s (1:30) during checkout</span></span><span class="v">+2%</span></div>',
   '</section>',
   '<section class="card">',
   '  <h2>Pure SaaS Pricing — 0% PegPay transaction fee</h2>',
-  '  <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99 USD value · paid in Pi), or scale with Studio ($49/mo).</p>',
-  '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
-  '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
+  '  <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro (paid in Pi), or scale with Studio (paid in Pi).</p>',
+  '  <h2>Pro Plan — <span data-pro-pi>Live Pi price / mo</span></h2>',
+  '  <p>An optional monthly plan priced and billed in Pi. <strong>Paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
   '  <h2>Quote Protection — +2% volatility buffer</h2>',
   '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
   '  <h2>Refunds</h2>',
@@ -261,7 +262,7 @@ export const DOCS_BODY = [
   'const ok = crypto.timingSafeEqual(',
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
-  '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro $14.99 USD value · paid in Pi, Studio $49/mo — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
+  '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
   '</section>',
 ].join('\n');
 
@@ -521,6 +522,65 @@ export function withSpaRouteTitle(html: string, pathname: string): string {
   out = existingCanonical.test(out) ? out.replace(existingCanonical, canonical) : out.replace('</title>', '</title>\n    ' + canonical);
   if (!out.includes('rel="manifest"')) out = out.replace('</title>', '</title>\n    ' + manifest);
   return withSpaRouteSeo(out, pathname);
+}
+
+/** Robots directive used for every "not found" HTML response (missing pages, missing checkouts/receipts). */
+export const NOT_FOUND_ROBOTS = 'noindex, nofollow';
+
+/**
+ * Classify a /pay/:slug or /receipt/:id SPA path (never /pay/pos/:id, which keeps its existing behavior).
+ * Returns the kind + decoded identifier, or null for any other path.
+ */
+export function publicResourceRoute(pathname: string): { kind: 'checkout' | 'receipt'; id: string } | null {
+  const p = normalizePath(pathname);
+  if (/^\/pay\/pos\/[^/]+$/.test(p)) return null;
+  let m = p.match(/^\/pay\/([^/]+)$/);
+  let kind: 'checkout' | 'receipt' = 'checkout';
+  if (!m) {
+    m = p.match(/^\/receipt\/([^/]+)$/);
+    kind = 'receipt';
+  }
+  if (!m) return null;
+  let id = m[1] as string;
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // keep the raw segment
+  }
+  return { kind, id };
+}
+
+/**
+ * Read-only existence check for /pay/:slug (active checkout link) and /receipt/:id (charge).
+ * Returns true only when the database answered and the item is definitely missing.
+ * Fail-safe: if the database cannot be read, returns false so the page keeps its previous HTTP 200 behavior.
+ */
+export function isMissingPublicResource(pathname: string): boolean {
+  const target = publicResourceRoute(pathname);
+  if (!target) return false;
+  try {
+    const db = getDb();
+    const row =
+      target.kind === 'checkout'
+        ? db.prepare('SELECT 1 AS ok FROM checkout_links WHERE slug = ? AND active = 1').get(target.id)
+        : db.prepare('SELECT 1 AS ok FROM charges WHERE id = ?').get(target.id);
+    return !row;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // A missing table means nothing can exist yet.
+    if (/no such table/i.test(msg)) return true;
+    return false;
+  }
+}
+
+/** SPA shell for a missing /pay/:slug or /receipt/:id: route title kept, robots noindex,nofollow, no canonical. */
+export function withMissingSpaResource(html: string, pathname: string): string {
+  let out = withSpaRouteTitle(html, pathname);
+  out = out.replace(/\s*<link rel="canonical" href="[^"]*" \/>/g, '');
+  const robots = '<meta name="robots" content="' + NOT_FOUND_ROBOTS + '" />';
+  if (/<meta name="robots" content="[^"]*" \/>/.test(out)) out = out.replace(/<meta name="robots" content="[^"]*" \/>/, robots);
+  else out = out.replace('</title>', '</title>\n    ' + robots);
+  return out;
 }
 
 export function isAssetPath(pathname: string): boolean {

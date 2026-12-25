@@ -103,6 +103,14 @@ export default function App() {
     // Keep <link rel="canonical"> in sync with the current route (server injects it on first load).
     const canonicalPath = window.location.pathname.replace(/\/+$/, '') || '/';
     let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    // Missing /pay/:slug, /receipt/:id and 404 pages are served with robots "noindex, nofollow" and no canonical:
+    // never re-inject a canonical on those pages.
+    const robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    const isNoIndex = publicRoute.type === 'not_found' || /noindex/i.test(robotsMeta?.getAttribute('content') || '');
+    if (isNoIndex) {
+      canonical?.remove();
+      return;
+    }
     if (!canonical) {
       canonical = document.createElement('link');
       canonical.rel = 'canonical';

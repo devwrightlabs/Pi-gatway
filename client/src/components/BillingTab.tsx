@@ -20,7 +20,7 @@ import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
 import { ProUpgradeCard } from './ProUpgradeCard';
 
-// Pure SaaS Subscription Tiers: Starter (Free), Pro ($14.99/mo), Studio ($49/mo) — 0% PegPay transaction fee
+// Pure SaaS Subscription Tiers: Starter (Free), Pro (paid in Pi), Studio (paid in Pi) — 0% PegPay transaction fee
 export const BillingTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;

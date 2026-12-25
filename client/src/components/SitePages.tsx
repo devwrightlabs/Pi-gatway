@@ -94,7 +94,7 @@ export function useProPlanLabel(): string {
 }
 
 export function useStudioPlanLabel(): string {
-  const [label, setLabel] = useState('$49/mo');
+  const [label, setLabel] = useState('Live Pi price / mo');
   useEffect(() => {
     let cancelled = false;
     getProPlanPricing()
@@ -124,7 +124,7 @@ export const PricingCard: React.FC = () => {
         <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">{proLabel}</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#475569]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#475569]">Paid in Pi · Multi-app workspaces &amp; x402</span></span>
         <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap" data-studio-pi>{studioLabel}</span>
       </div>
       <div data-quote-protection-row className="flex items-start justify-between gap-3 pt-2 pb-1 text-[14px] leading-snug">
@@ -144,7 +144,7 @@ export const PricingPage: React.FC = () => {
     <PricingCard />
     <section className={cardCls}>
       <h2 className={h2Cls}>Pure SaaS Pricing — 0% PegPay transaction fee</h2>
-      <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99/mo · paid in Pi), or scale with Studio ($49/mo).</p>
+      <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro (paid in Pi), or scale with Studio (paid in Pi).</p>
       <h2 className={h2Cls}>Pro Plan — {proLabel}</h2>
       <p>An optional monthly plan priced and billed in Pi. {PRO_PLAN_SUBTITLE}. The Pi amount follows the live median exchange rate.</p>
       <h2 className={h2Cls}>Quote Protection — +2% volatility buffer</h2>
