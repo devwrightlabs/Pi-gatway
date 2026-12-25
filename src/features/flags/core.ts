@@ -7,12 +7,12 @@
  *  - Tier 2 / requires_legal_signoff rows stay disabled at runtime unless ALLOW_TIER2_FLAGS === "true"
  *    AND legal_signoff_ref is non-empty
  *  - Tier 1 (monetization) rows stay disabled at runtime unless ALLOW_TIER1_FLAGS === "true" (paused)
+ *  - NO DDL in request paths: tables come only from schema bootstrap (src/db/schema.sql) or
+ *    cloudflare/migrations/005_feature_flags.sql. A missing table fails closed.
  *  - admin routes: 503 ADMIN_UNAVAILABLE when no admin token (>= 16 chars) is configured; 401 on bad/missing token
  */
 
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { Router, type Request, type Response } from 'express';
 import { getDb } from '../../db';
 
@@ -32,28 +32,6 @@ export interface FeatureFlagRow {
 
 type EnvLike = Record<string, string | undefined>;
 
-const FEATURE_FLAG_MIGRATION_SQL = "-- PegPay Wave 1A: fail-closed feature-flag shell (FEATURE_FLAGS_SPEC.md §2A).\n-- Safe additive migration for Cloudflare D1 and SQLite. Idempotent: re-running is safe.\n-- All flags ship enabled = 0. Zero Tier 2 (regulated / legal-locked) flags are seeded.\n\nCREATE TABLE IF NOT EXISTS feature_flags (\n  key TEXT PRIMARY KEY,\n  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),\n  stage TEXT NOT NULL DEFAULT 'wave1' CHECK (stage IN ('draft', 'wave1', 'wave2', 'ga')),\n  compliance_tier INTEGER NOT NULL DEFAULT 0 CHECK (compliance_tier IN (0, 1, 2)),\n  requires_legal_signoff INTEGER NOT NULL DEFAULT 0 CHECK (requires_legal_signoff IN (0, 1)),\n  legal_signoff_ref TEXT,\n  description TEXT NOT NULL DEFAULT '',\n  updated_by TEXT NOT NULL DEFAULT 'system',\n  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),\n  CHECK (compliance_tier != 2 OR requires_legal_signoff = 1)\n);\n\nCREATE TABLE IF NOT EXISTS feature_flag_audit (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  flag_key TEXT NOT NULL,\n  previous_enabled INTEGER NOT NULL CHECK (previous_enabled IN (0, 1)),\n  new_enabled INTEGER NOT NULL CHECK (new_enabled IN (0, 1)),\n  actor TEXT NOT NULL,\n  reason TEXT NOT NULL DEFAULT '',\n  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),\n  FOREIGN KEY (flag_key) REFERENCES feature_flags(key)\n);\n\nCREATE INDEX IF NOT EXISTS idx_feature_flag_audit_key_created\n  ON feature_flag_audit (flag_key, created_at DESC);\n\n-- PegPay Wave 1 seeds (all enabled = 0):\n--   dropin_saved_presets       Wave 1A  Tier 0\n--   webhook_replay_inspector   Wave 1A  Tier 0\n--   pro_billing                Wave 1B  Tier 1 (monetization paused; seeded OFF only)\nINSERT OR IGNORE INTO feature_flags (key, enabled, stage, compliance_tier, requires_legal_signoff, description, updated_by) VALUES\n  ('dropin_saved_presets', 0, 'wave1', 0, 0, 'Wave 1A Tier 0: saved merchant checkout presets for the drop-in builder.', 'system'),\n  ('webhook_replay_inspector', 0, 'wave1', 0, 0, 'Wave 1A Tier 0: sandbox webhook payload and retry inspector.', 'system'),\n  ('pro_billing', 0, 'wave1', 1, 0, 'Wave 1B Tier 1: Pro billing. Paused until monetization is unpaused.', 'system');\n";
-
-function migrationSql(): string {
-  // Prefer the checked-in migration file; fall back to the identical embedded copy when the
-  // server runs from a bundle that does not ship cloudflare/migrations.
-  const candidates = [
-    path.resolve(__dirname, '../../../cloudflare/migrations/005_feature_flags.sql'),
-    path.resolve(process.cwd(), 'cloudflare/migrations/005_feature_flags.sql'),
-  ];
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) return fs.readFileSync(p, 'utf-8');
-    } catch { /* fall through to embedded copy */ }
-  }
-  return FEATURE_FLAG_MIGRATION_SQL;
-}
-
-export function ensureFeatureFlagTables(): void {
-  const db = getDb();
-  db.exec(migrationSql());
-}
-
 function rowIsOn(row: { enabled: unknown } | null | undefined): boolean {
   return Boolean(row) && (row!.enabled === 1 || row!.enabled === true);
 }
@@ -72,7 +50,6 @@ function runtimeLocked(env: EnvLike, row: FeatureFlagRow): boolean {
 export function isFeatureEnabled(key: unknown, env: EnvLike = process.env): boolean {
   if (!key || typeof key !== 'string') return false;
   try {
-    ensureFeatureFlagTables();
     const row = getDb().prepare('SELECT * FROM feature_flags WHERE key = ?').get(key) as FeatureFlagRow | undefined;
     if (!row) return false;
     if (!rowIsOn(row)) return false;
@@ -163,7 +140,6 @@ export const featureFlagsRouter = Router();
 featureFlagsRouter.get(['/api/features', '/api/features/'], (_req, res) => {
   noStore(res);
   try {
-    ensureFeatureFlagTables();
     const rows = getDb()
       .prepare('SELECT * FROM feature_flags ORDER BY compliance_tier ASC, key ASC')
       .all() as FeatureFlagRow[];
@@ -194,11 +170,14 @@ featureFlagsRouter.get(['/api/admin/features', '/api/admin/features/'], (req, re
   noStore(res);
   if (adminDenied(req, res)) return;
   try {
-    ensureFeatureFlagTables();
     const db = getDb();
     const rows = db.prepare('SELECT * FROM feature_flags ORDER BY compliance_tier ASC, key ASC').all() as FeatureFlagRow[];
     const audit = db.prepare('SELECT * FROM feature_flag_audit ORDER BY id DESC LIMIT 25').all() as AuditRow[];
-    res.status(200).json({ flags: rows.map(serializeRow), audit: audit.map(serializeAudit) });
+    res.status(200).json({
+      tier1_paused: process.env['ALLOW_TIER1_FLAGS'] !== 'true',
+      flags: rows.map(serializeRow),
+      audit: audit.map(serializeAudit),
+    });
   } catch {
     res.status(503).json({ error: 'FLAGS_UNAVAILABLE' });
   }
@@ -226,7 +205,6 @@ featureFlagsRouter.patch('/api/admin/features/:key', (req, res) => {
 
   let row: FeatureFlagRow | undefined;
   try {
-    ensureFeatureFlagTables();
     row = getDb().prepare('SELECT * FROM feature_flags WHERE key = ?').get(key) as FeatureFlagRow | undefined;
   } catch {
     res.status(503).json({ error: 'FLAGS_UNAVAILABLE' });

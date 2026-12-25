@@ -321,8 +321,135 @@ describe('Wave 1A feature flags — Cloudflare Worker parity', () => {
     expect(out.gateNoDb.status).toBe(503);
   });
 
+  it('fresh D1 without migration 005: every route fails closed and no table is created', () => {
+    const o = out as unknown as Record<string, any>;
+    expect(o.freshTablesBefore).toEqual([]);
+    expect(o.freshPublic.status).toBe(200);
+    expect(o.freshPublic.cache).toBe('no-store');
+    expect(o.freshPublic.data).toMatchObject({ flags: {}, degraded: true });
+    expect(typeof o.freshPublic.data.updatedAt).toBe('string');
+    expect(o.freshGate.status).toBe(503);
+    expect(o.freshGate.data).toEqual({ error: 'FEATURE_DISABLED', flag: 'dropin_saved_presets' });
+    expect(o.freshAdminGet.status).toBe(503);
+    expect(o.freshAdminGet.data).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+    expect(o.freshAdminPatch.status).toBe(503);
+    expect(o.freshAdminPatch.data).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+    expect(o.freshTablesAfter).toEqual([]);
+    expect(o.freshDdlStatements).toEqual([]);
+  });
+
+  it('missing feature_flag_audit: admin routes return 503 FLAGS_UNAVAILABLE without DDL', () => {
+    const o = out as unknown as Record<string, any>;
+    expect(o.noAuditAdminGet.status).toBe(503);
+    expect(o.noAuditAdminGet.data).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+    expect(o.noAuditAdminPatch.status).toBe(503);
+    expect(o.noAuditAdminPatch.data).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+    expect(o.noAuditTablesAfter).not.toContain('feature_flag_audit');
+    expect(o.noAuditDdlStatements).toEqual([]);
+    expect(o.normalDdlStatements).toEqual([]);
+  });
+
+  it('admin list reports tier1_paused from ALLOW_TIER1_FLAGS', () => {
+    const o = out as unknown as Record<string, any>;
+    expect(o.adminTier1PausedDefault.data.tier1_paused).toBe(true);
+    expect(o.adminTier1Unpaused.data.tier1_paused).toBe(false);
+  });
+
   it('serves the /admin/features SPA shell', () => {
     expect(out.adminPage.status).toBe(200);
     expect(String(out.adminPage.type)).toMatch(/html/);
+  });
+});
+
+function flagTablesExpress(): string[] {
+  return (getDb()
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('feature_flags', 'feature_flag_audit') ORDER BY name")
+    .all() as Array<{ name: string }>).map((r) => r.name);
+}
+
+/** Records any DDL executed through better-sqlite3 prepare()/exec() while installed. */
+function installDdlSpy(): { seen: string[]; restore: () => void } {
+  const db = getDb() as unknown as { prepare: (sql: string) => unknown; exec: (sql: string) => unknown };
+  const seen: string[] = [];
+  const isDdl = (sql: string) => /\b(CREATE\s+(TABLE|INDEX|UNIQUE)|ALTER\s+TABLE|DROP\s+(TABLE|INDEX)|INSERT\s+OR\s+IGNORE\s+INTO\s+feature_flags)\b/i.test(String(sql));
+  const op = db.prepare.bind(db);
+  const oe = db.exec.bind(db);
+  db.prepare = (sql: string) => { if (isDdl(sql)) seen.push(String(sql)); return op(sql); };
+  db.exec = (sql: string) => { if (isDdl(sql)) seen.push(String(sql)); return oe(sql); };
+  return { seen, restore: () => { db.prepare = op; db.exec = oe; } };
+}
+
+describe('Wave 1A feature flags — missing-table fail-closed, zero runtime DDL (Express)', () => {
+  it('fails closed on every route when feature_flags/feature_flag_audit do not exist, and creates nothing', async () => {
+    getDb();
+    getDb().exec('DROP TABLE IF EXISTS feature_flag_audit; DROP TABLE IF EXISTS feature_flags;');
+    expect(flagTablesExpress()).toEqual([]);
+    const spy = installDdlSpy();
+    try {
+      const pub = await request(app).get('/api/features').expect(200);
+      expect(pub.headers['cache-control']).toBe('no-store');
+      expect(pub.body).toMatchObject({ flags: {}, degraded: true });
+      expect(typeof pub.body.updatedAt).toBe('string');
+      expect(isFeatureEnabled('dropin_saved_presets')).toBe(false);
+      const gate = await request(app).get('/api/features/dropin_saved_presets/gate').expect(503);
+      expect(gate.body).toEqual({ error: 'FEATURE_DISABLED', flag: 'dropin_saved_presets' });
+      const list = await request(app).get('/api/admin/features').set('X-Admin-Token', TOKEN).expect(503);
+      expect(list.body).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+      const patch = await request(app).patch('/api/admin/features/dropin_saved_presets').set('X-Admin-Token', TOKEN).send({ enabled: true }).expect(503);
+      expect(patch.body).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+      expect(spy.seen).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+    expect(flagTablesExpress()).toEqual([]);
+  });
+
+  it('admin routes return 503 FLAGS_UNAVAILABLE when feature_flag_audit is missing, without recreating it', async () => {
+    await request(app).get('/api/features').expect(200);
+    getDb().exec('DROP TABLE feature_flag_audit;');
+    const spy = installDdlSpy();
+    try {
+      const list = await request(app).get('/api/admin/features').set('X-Admin-Token', TOKEN).expect(503);
+      expect(list.body).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+      const patch = await request(app).patch('/api/admin/features/dropin_saved_presets').set('X-Admin-Token', TOKEN).send({ enabled: true }).expect(503);
+      expect(patch.body).toEqual({ error: 'FLAGS_UNAVAILABLE' });
+      expect(spy.seen).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+    expect(flagTablesExpress()).toEqual(['feature_flags']);
+    const row = getDb().prepare("SELECT enabled FROM feature_flags WHERE key = 'dropin_saved_presets'").get() as { enabled: number };
+    expect(row.enabled).toBe(0);
+  });
+
+  it('normal request paths execute no DDL', async () => {
+    await request(app).get('/api/features').expect(200);
+    const spy = installDdlSpy();
+    try {
+      await request(app).get('/api/features').expect(200);
+      await request(app).get('/api/features/dropin_saved_presets/gate').expect(503);
+      await request(app).get('/api/admin/features').set('X-Admin-Token', TOKEN).expect(200);
+      await request(app).patch('/api/admin/features/dropin_saved_presets').set('X-Admin-Token', TOKEN).send({ enabled: true }).expect(200);
+      expect(spy.seen).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('runtime modules contain no DDL statements', () => {
+    for (const f of ['src/features/flags/core.ts', 'cloudflare/feature-flags.js']) {
+      const src = fs.readFileSync(path.resolve(__dirname, '../..', f), 'utf8');
+      expect(src).not.toMatch(/CREATE\s+TABLE|CREATE\s+INDEX|INSERT\s+OR\s+IGNORE|ensureFeatureFlagTables/i);
+    }
+  });
+});
+
+describe('Wave 1A feature flags — tier1_paused on admin list (Express)', () => {
+  it('reports tier1_paused true by default and false only when ALLOW_TIER1_FLAGS === "true"', async () => {
+    const a = await request(app).get('/api/admin/features').set('X-Admin-Token', TOKEN).expect(200);
+    expect(a.body.tier1_paused).toBe(true);
+    process.env['ALLOW_TIER1_FLAGS'] = 'true';
+    const b = await request(app).get('/api/admin/features').set('X-Admin-Token', TOKEN).expect(200);
+    expect(b.body.tier1_paused).toBe(false);
   });
 });

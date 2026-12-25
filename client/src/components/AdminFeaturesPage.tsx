@@ -170,6 +170,8 @@ export const AdminFeaturesPage: React.FC = () => {
   const [state, setState] = useState<ViewState>(() => (readStoredToken() ? 'loading' : 'locked'));
   const [flags, setFlags] = useState<AdminFlag[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  // Server-driven monetization pause; defaults to paused when the field is omitted.
+  const [tier1Paused, setTier1Paused] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -201,7 +203,8 @@ export const AdminFeaturesPage: React.FC = () => {
         return;
       }
       if (!res.ok) throw new Error('status ' + res.status);
-      const data = (await res.json()) as { flags?: AdminFlag[]; audit?: AuditEntry[] };
+      const data = (await res.json()) as { flags?: AdminFlag[]; audit?: AuditEntry[]; tier1_paused?: unknown };
+      setTier1Paused(data.tier1_paused === undefined || data.tier1_paused === null ? true : data.tier1_paused !== false);
       const list = Array.isArray(data.flags) ? data.flags : [];
       setFlags(list);
       setAudit(Array.isArray(data.audit) ? data.audit : []);
@@ -283,7 +286,7 @@ export const AdminFeaturesPage: React.FC = () => {
   const tier2 = flags.filter((f) => f.compliance_tier >= 2 || f.requires_legal_signoff);
 
   const renderRow = (flag: AdminFlag) => {
-    const paused = flag.compliance_tier === 1;
+    const paused = flag.compliance_tier === 1 && tier1Paused;
     const locked = flag.compliance_tier >= 2 || (flag.requires_legal_signoff && !flag.legal_signoff_ref);
     const disabled = paused || locked;
     return (
@@ -427,7 +430,7 @@ export const AdminFeaturesPage: React.FC = () => {
               <p role="status" aria-live="polite" data-testid="flags-notice" style={{ ...card, padding: '10px 14px', fontSize: 14, marginBottom: 12 }}>{notice}</p>
             )}
             {section('Utility & craft', 'Tier 0. Safe to switch on or off.', tier0, 'tier0-section')}
-            {section('Monetization (paused)', 'Tier 1. Kept off while monetization is paused.', tier1, 'tier1-section')}
+            {section(tier1Paused ? 'Monetization (paused)' : 'Monetization', tier1Paused ? 'Tier 1. Kept off while monetization is paused.' : 'Tier 1. Monetization is unpaused.', tier1, 'tier1-section')}
             {section('Regulated (locked)', 'Requires legal sign-off before it can be switched on.', tier2, 'tier2-section')}
             <section style={card} aria-labelledby="audit-heading" data-testid="flags-audit">
               <h2 id="audit-heading" style={{ fontSize: 17, margin: '0 0 8px', fontWeight: 700 }}>Recent changes</h2>

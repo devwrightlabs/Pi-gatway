@@ -6,39 +6,11 @@
 //  - Tier 2 / requires_legal_signoff rows stay disabled at runtime unless ALLOW_TIER2_FLAGS === "true"
 //    AND legal_signoff_ref is non-empty
 //  - Tier 1 (monetization) rows stay disabled at runtime unless ALLOW_TIER1_FLAGS === "true" (paused)
+//  - NO DDL in request paths: tables come only from cloudflare/migrations/005_feature_flags.sql.
+//    A missing table surfaces as a query error and fails closed (degraded public map / false / 503).
 //  - admin routes: 503 ADMIN_UNAVAILABLE when no admin token (>= 16 chars) is configured; 401 otherwise bad/missing
 
 export const FLAG_KEY_RE = /^[a-z0-9_]{2,64}$/;
-
-export const FEATURE_FLAG_SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS feature_flags (
-  key TEXT PRIMARY KEY,
-  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
-  stage TEXT NOT NULL DEFAULT 'wave1' CHECK (stage IN ('draft', 'wave1', 'wave2', 'ga')),
-  compliance_tier INTEGER NOT NULL DEFAULT 0 CHECK (compliance_tier IN (0, 1, 2)),
-  requires_legal_signoff INTEGER NOT NULL DEFAULT 0 CHECK (requires_legal_signoff IN (0, 1)),
-  legal_signoff_ref TEXT,
-  description TEXT NOT NULL DEFAULT '',
-  updated_by TEXT NOT NULL DEFAULT 'system',
-  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  CHECK (compliance_tier != 2 OR requires_legal_signoff = 1)
-)`,
-  `CREATE TABLE IF NOT EXISTS feature_flag_audit (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  flag_key TEXT NOT NULL,
-  previous_enabled INTEGER NOT NULL CHECK (previous_enabled IN (0, 1)),
-  new_enabled INTEGER NOT NULL CHECK (new_enabled IN (0, 1)),
-  actor TEXT NOT NULL,
-  reason TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  FOREIGN KEY (flag_key) REFERENCES feature_flags(key)
-)`,
-  "CREATE INDEX IF NOT EXISTS idx_feature_flag_audit_key_created ON feature_flag_audit (flag_key, created_at DESC)",
-  `INSERT OR IGNORE INTO feature_flags (key, enabled, stage, compliance_tier, requires_legal_signoff, description, updated_by) VALUES
-  ('dropin_saved_presets', 0, 'wave1', 0, 0, 'Wave 1A Tier 0: saved merchant checkout presets for the drop-in builder.', 'system'),
-  ('webhook_replay_inspector', 0, 'wave1', 0, 0, 'Wave 1A Tier 0: sandbox webhook payload and retry inspector.', 'system'),
-  ('pro_billing', 0, 'wave1', 1, 0, 'Wave 1B Tier 1: Pro billing. Paused until monetization is unpaused.', 'system')`,
-];
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -94,16 +66,6 @@ export function requireFeatureAdmin(request, env) {
   return null;
 }
 
-let _ready = false;
-export async function ensureFeatureFlagTables(env) {
-  if (_ready) return;
-  if (!env || !env.DB) throw new Error("DB binding missing");
-  for (const sql of FEATURE_FLAG_SCHEMA) {
-    await env.DB.prepare(sql).run();
-  }
-  _ready = true;
-}
-
 function rowIsOn(row) {
   return row && (row.enabled === 1 || row.enabled === true);
 }
@@ -123,7 +85,6 @@ export async function isFeatureEnabled(env, key) {
   if (!key || typeof key !== "string") return false;
   try {
     if (!env || !env.DB) return false;
-    await ensureFeatureFlagTables(env);
     const row = await env.DB.prepare("SELECT * FROM feature_flags WHERE key = ?").bind(key).first();
     if (!row) return false;
     if (!rowIsOn(row)) return false;
@@ -147,7 +108,6 @@ function publicRowEnabled(env, row) {
 async function publicFeatures(env) {
   try {
     if (!env || !env.DB) throw new Error("DB binding missing");
-    await ensureFeatureFlagTables(env);
     const res = await env.DB.prepare("SELECT * FROM feature_flags ORDER BY compliance_tier ASC, key ASC").all();
     const flags = {};
     let updatedAt = "";
@@ -178,10 +138,10 @@ function serializeRow(row) {
 
 async function adminList(env) {
   try {
-    await ensureFeatureFlagTables(env);
     const rows = await env.DB.prepare("SELECT * FROM feature_flags ORDER BY compliance_tier ASC, key ASC").all();
     const audit = await env.DB.prepare("SELECT * FROM feature_flag_audit ORDER BY id DESC LIMIT 25").all();
     return flagJson({
+      tier1_paused: !env || env.ALLOW_TIER1_FLAGS !== "true",
       flags: (rows.results || []).map(serializeRow),
       audit: (audit.results || []).map((a) => ({
         id: a.id,
@@ -216,7 +176,6 @@ async function adminPatch(request, env, key) {
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 280) : "";
   let row;
   try {
-    await ensureFeatureFlagTables(env);
     row = await env.DB.prepare("SELECT * FROM feature_flags WHERE key = ?").bind(key).first();
   } catch {
     return flagJson({ error: "FLAGS_UNAVAILABLE" }, 503);
