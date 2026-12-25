@@ -156,7 +156,8 @@ const MerchantShell: React.FC = () => {
     if (!isPiSdkLoaded()) return;
     let cancelled = false;
     const alreadySignedIn = isLoggedIn();
-    if (!alreadySignedIn) setSigningIn(true);
+    // Silent restore: keep the "Sign in with Pi" CTA steady instead of flashing
+    // "Opening Pi Wallet…" before the visitor has tapped anything.
     let timeoutId: number | undefined;
     const withTimeout = new Promise<{ accessToken?: string }>((resolve, reject) => {
       timeoutId = window.setTimeout(() => {
@@ -171,11 +172,13 @@ const MerchantShell: React.FC = () => {
       })
       .catch((e: unknown) => {
         if (cancelled || alreadySignedIn) return;
-        setAuthError(e instanceof Error ? e.message : 'Open in Pi Browser to sign in with Pi Wallet, or try again.');
+        // A silent page-load attempt that fails (e.g. outside Pi Browser) is not a
+        // user action, so don't show a "Pi sign-in required" error unprompted.
+        // The error still appears if the visitor taps "Sign in with Pi" and it fails.
+        void e;
       })
       .finally(() => {
         if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-        if (!cancelled) setSigningIn(false);
       });
     return () => {
       cancelled = true;
@@ -284,7 +287,7 @@ const MerchantShell: React.FC = () => {
               type="button"
               disabled={signingIn}
               onClick={handlePiSignIn}
-              className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition"
+              className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pp-accent-teal)] focus-visible:ring-offset-2"
             >
               {signingIn ? 'Opening Pi Wallet…' : 'Sign in with Pi'}
             </button>

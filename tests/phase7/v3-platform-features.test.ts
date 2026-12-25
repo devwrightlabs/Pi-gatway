@@ -670,7 +670,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
 
     it('/docs documents /sdk/v1/pipeg.js, POST /v1/quotes, POST /v1/charges and whsec_ webhook verification', async () => {
       for (const body of [(await request(app).get('/docs')).text, workerRes['/docs'].body]) {
-        for (const s of ['/sdk/v1/pipeg.js', 'PegPay.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PiPeg-Signature']) {
+        for (const s of ['/sdk/v1/pipeg.js', 'PegPay.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PegPay-Signature']) {
           expect(body).toContain(s);
         }
       }

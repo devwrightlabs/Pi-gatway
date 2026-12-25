@@ -68,7 +68,8 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 const inputCls =
-  'w-full min-h-[44px] h-11 px-3 rounded-xl bg-white border border-[#E6DAC8] text-[16px] text-[#0F172A] outline-none focus:border-[#0F6B70]';
+  'w-full min-h-[44px] h-11 px-3 rounded-xl bg-white border border-[#E6DAC8] text-[16px] text-[#0F172A] outline-none focus:border-[#0F6B70] focus-visible:ring-2 focus-visible:ring-[#0F6B70] focus-visible:ring-offset-1';
+const inputInvalidCls = 'bg-[#FEF2F2] border-[#DC2626] focus:border-[#DC2626]';
 const labelCls = 'block text-[13px] font-semibold text-[#475569] mb-1.5';
 
 export const DocsDropInBuilder: React.FC = () => {
@@ -171,25 +172,29 @@ export const DocsDropInBuilder: React.FC = () => {
             value={rawUsd}
             onChange={(e) => setRawUsd(e.target.value.slice(0, 12))}
             aria-describedby="dropin-usd-hint"
-            className={inputCls + ' pl-7 tabular-nums font-semibold'}
+            aria-invalid={parsed.kind !== 'ok' || undefined}
+            className={inputCls + ' pl-7 tabular-nums font-semibold' + (parsed.kind !== 'ok' ? ' ' + inputInvalidCls : '')}
           />
         </div>
-        <p id="dropin-usd-hint" data-dropin-hint aria-live="polite" className={'text-[12px] mt-1 ' + (hint ? 'text-[#475569]' : 'sr-only')}>
+        <p id="dropin-usd-hint" data-dropin-hint aria-live="polite" className={'text-[12px] mt-1 ' + (hint ? (parsed.kind === 'invalid' ? 'text-[#B91C1C] font-medium' : 'text-[#475569]') : 'sr-only')}>
           {hint || 'Prices from $0.01 to $10,000.'}
         </p>
       </div>
       <div>
         <p className="text-[13px] font-semibold text-[#475569] mb-1">Your 5-line snippet</p>
-        <pre data-dropin-snippet className="bg-[#0F172A] text-[#E2E8F0] rounded-xl p-3 text-[12.5px] leading-relaxed overflow-x-auto max-w-full m-0"><code>{snippet}</code></pre>
+        <pre data-dropin-snippet tabIndex={0} aria-label="Your 5-line snippet" className="bg-[#0F172A] text-[#E2E8F0] rounded-xl p-4 text-[13px] leading-normal whitespace-pre-wrap [overflow-wrap:anywhere] max-w-full m-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0F6B70] focus-visible:outline-offset-2"><code className="text-[13px]">{snippet}</code></pre>
       </div>
       <div className="grid grid-cols-1 gap-2">
         <button
           type="button"
           data-dropin-copy
           onClick={onCopy}
-          className="w-full min-h-[48px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold"
+          className={
+            'w-full min-h-[48px] rounded-2xl text-white text-[16px] font-semibold transition-colors active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B70] focus-visible:ring-offset-2 ' +
+            (copied === 'copied' ? 'bg-[#084C4E]' : 'bg-[#0F6B70]')
+          }
         >
-          {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Copy failed — select the snippet' : 'Copy Snippet'}
+          {copied === 'copied' ? '✓ Copied' : copied === 'failed' ? 'Copy failed — select the snippet' : 'Copy Snippet'}
         </button>
         <span role="status" aria-live="polite" className="sr-only">{copied === 'copied' ? 'Snippet copied to clipboard' : ''}</span>
         <button
@@ -197,7 +202,7 @@ export const DocsDropInBuilder: React.FC = () => {
           ref={previewBtnRef}
           data-dropin-preview
           onClick={() => setOpen(true)}
-          className="w-full min-h-[48px] rounded-2xl bg-white border border-[#0F6B70] text-[#0F6B70] text-[16px] font-semibold"
+          className="w-full min-h-[48px] rounded-2xl bg-white border border-[#0F6B70] text-[#0F6B70] text-[16px] font-semibold active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B70] focus-visible:ring-offset-2"
         >
           Preview Live Checkout
         </button>
@@ -228,11 +233,13 @@ export const DocsDropInBuilder: React.FC = () => {
             <h2 id="dropin-modal-title" className="text-[20px] font-bold text-[#0F172A] mt-2">Checkout preview</h2>
             <p className="text-[13px] text-[#475569] mt-1">Demo only — no payment is created and no Pi is sent.</p>
             <section aria-label="Payment summary" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 my-3">
-              <div className="flex items-start justify-between gap-2 mb-2">
+              <div className="flex flex-col items-start gap-2 mb-2">
                 <p className="text-[13px] font-semibold text-[#475569] min-w-0 break-words" data-dropin-modal-heading>
                   <span data-dropin-modal-shop>{shopLabel}</span> · <span data-dropin-modal-item>{itemLabel}</span>
                 </p>
-                <span className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[#0F6B70] border border-[#E6DAC8] shrink-0">Rate locked 1:30</span>
+                {quote && (
+                  <span data-dropin-lock className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[#0F6B70] border border-[#E6DAC8] shrink-0 tabular-nums">Rate locked 1:30</span>
+                )}
               </div>
               <div className="flex justify-between gap-3 py-2 text-[14px] text-[#475569] border-t border-[#E6DAC8]">
                 <span>Item price ({usdLabel} USD)</span>
@@ -256,7 +263,7 @@ export const DocsDropInBuilder: React.FC = () => {
               type="button"
               data-dropin-close-bottom
               onClick={() => setOpen(false)}
-              className="w-full min-h-[48px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold"
+              className="w-full min-h-[48px] rounded-2xl bg-white border border-[#D6CFC4] text-[#14181F] text-[16px] font-semibold active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B70] focus-visible:ring-offset-2"
             >
               Close preview
             </button>

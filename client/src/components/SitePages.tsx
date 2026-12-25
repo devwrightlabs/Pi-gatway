@@ -156,7 +156,7 @@ export const DocsPage: React.FC = () => (
       <h2 className={h2Cls}>4. Create a charge — POST /v1/charges</h2>
       <p>Send <code>quoteId</code>, then approve and complete the Pi payment server-side. Every payment is verified with Pi Network.</p>
       <h2 className={h2Cls}>5. Verify webhooks</h2>
-      <p>Verify the <code>X-PegPay-Signature</code> (or <code>X-PiPeg-Signature</code>) header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
+      <p>Verify the <code>X-PegPay-Signature</code> header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
     </section>
   </Shell>
 );
@@ -260,11 +260,13 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         Demo only — no Pi is sent and no live funds move.
       </p>
       <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3">
-        <div className="flex items-start justify-between gap-2 pb-1">
+        <div className="flex flex-col items-start gap-2 pb-1">
           <p className="text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
-          <span data-sandbox-lock className="shrink-0 px-2.5 py-1 rounded-full bg-white border border-[#E6DAC8] text-[#0F6B70] text-[12px] font-semibold whitespace-nowrap">Rate locked 1:30</span>
+          {state !== 'unavailable' && (
+            <span data-sandbox-lock aria-hidden={state !== 'live'} className={'shrink-0 px-2.5 py-1 rounded-full bg-white border border-[#E6DAC8] text-[#0F6B70] text-[12px] font-semibold whitespace-nowrap' + (state === 'live' ? '' : ' invisible')}>Rate locked 1:30</span>
+          )}
         </div>
-        <p className="text-[13px] text-[#64748B] mb-2 tabular-nums" data-sandbox-rate>{rateLine}</p>
+        <p className={'text-[13px] text-[#64748B] mb-2 tabular-nums' + (state === 'loading' ? ' animate-pulse' : '')} data-sandbox-rate>{rateLine}</p>
         {state === 'unavailable' && (
           <p id="sandbox-fallback" data-sandbox-fallback role="status" className="mb-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
             Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.
@@ -282,16 +284,24 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
         <button
           type="button"
-          onClick={() =>
+          disabled={state !== 'live'}
+          aria-busy={state === 'loading'}
+          onClick={() => {
+            if (state !== 'live') return;
             setFeedback(
               quote
                 ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'
                 : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
-            )
+            );
+          }}
+          className={
+            'mt-2 w-full min-h-[52px] rounded-2xl text-[16px] font-semibold transition-transform ' +
+            (state === 'live'
+              ? 'bg-[#0F6B70] text-white active:scale-[0.98]'
+              : 'bg-[#E2E8F0] text-[#64748B] cursor-not-allowed' + (state === 'loading' ? ' animate-pulse' : ''))
           }
-          className="mt-2 w-full min-h-[52px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold"
         >
-          Send {total}
+          {state === 'live' ? 'Send ' + total : state === 'unavailable' ? 'Quote unavailable' : 'Loading quote…'}
         </button>
         <a href="/" className="flex items-center justify-center w-full min-h-[44px] text-[15px] font-medium text-[#475569]">Cancel</a>
       </div>

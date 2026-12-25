@@ -17,7 +17,7 @@ import { createQuote } from '../../src/pegging/quotes';
 import { createCharge, approveCharge, completeCharge } from '../../src/payment/service';
 import { setPiClient, MockPiClient } from '../../src/payment/pi-client';
 import { v4 as uuidv4 } from 'uuid';
-import { getConfig } from '../../src/config';
+import { getConfig, resetConfig } from '../../src/config';
 import fs from 'fs';
 import path from 'path';
 import vm from 'vm';
@@ -300,14 +300,23 @@ describe('Phase 9: PegPay Cycle 2 PaaS, Encrypted Key Vault, 90s TTL & Gap Scann
   describe('4. CTO/Legal one-way-door fixes: live custody fail-closed, AAD binding, rotation, vault key required', () => {
     const savedEnv: Record<string, string | undefined> = {};
     const ENV_KEYS = ['PI_API_KEY', 'PEGPAY_VAULT_KEY', 'PEGPAY_VAULT_KEY_PREV', 'PEGPAY_PLATFORM_MERCHANT_ID', 'NODE_ENV'];
+    // CI (GitHub Actions) runs without PI_API_KEY. These custody tests assert the
+    // platform-env fallback, so give them a dummy fixture key when none is configured.
+    // Never a real key.
+    const DUMMY_PLATFORM_PI_API_KEY = 'test-dummy-platform-pi-api-key';
     beforeEach(() => {
       for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+      if (!process.env['PI_API_KEY'] || !process.env['PI_API_KEY'].trim()) {
+        process.env['PI_API_KEY'] = DUMMY_PLATFORM_PI_API_KEY;
+        resetConfig();
+      }
     });
     afterEach(() => {
       for (const k of ENV_KEYS) {
         if (savedEnv[k] === undefined) delete process.env[k];
         else process.env[k] = savedEnv[k];
       }
+      resetConfig();
     });
 
     function seedPi(piPaymentId: string, amount: number, chargeId: string) {
