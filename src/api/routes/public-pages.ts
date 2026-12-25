@@ -290,6 +290,7 @@ export function checkoutPreviewBody(): string {
     '  <p class="muted" data-sandbox-network-fee style="margin:8px 0 0">Network fee (~0.01 Pi) · Paid separately to Pi Network</p>',
     '</section>',
     "<p>You're sending <span data-sandbox-total>— Pi</span> to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
+    '<p data-biometrics-tip style="margin:6px 0 12px;font-size:13px;line-height:1.45;color:#475569">Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.</p>',
     '<div style="position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:#F8FAFC">',
     '  <button type="button" class="cta" id="sandbox-send" data-total="">Send — Pi</button>',
     '  <a class="quiet" href="/">Cancel</a>',
@@ -465,7 +466,7 @@ export function isSpaRoute(pathname: string): boolean {
   const p = normalizePath(pathname);
   if (p === '/admin/features') return true;
   if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug') return true;
-  return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
+  return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/subscribe\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }
 
 /** Unique <title> for each SPA route, applied to index.html when it is served. */
@@ -477,6 +478,7 @@ export function spaRouteTitle(pathname: string): string {
   if (p === '/pi-debug') return 'Pi SDK Debug — PegPay';
   if (/^\/pay\/pos\/[^/]+$/.test(p)) return 'POS Payment — PegPay';
   if (/^\/pay\/[^/]+$/.test(p)) return 'Checkout — PegPay';
+  if (/^\/subscribe\/[^/]+$/.test(p)) return 'Subscribe with Pi — PegPay';
   if (/^\/invoice\/[^/]+$/.test(p)) return 'Invoice — PegPay';
   if (/^\/receipt\/[^/]+$/.test(p)) return 'Payment Receipt — PegPay';
   return 'PegPay — Dollar-Pegged Pi Payments';
@@ -531,14 +533,18 @@ export const NOT_FOUND_ROBOTS = 'noindex, nofollow';
  * Classify a /pay/:slug or /receipt/:id SPA path (never /pay/pos/:id, which keeps its existing behavior).
  * Returns the kind + decoded identifier, or null for any other path.
  */
-export function publicResourceRoute(pathname: string): { kind: 'checkout' | 'receipt'; id: string } | null {
+export function publicResourceRoute(pathname: string): { kind: 'checkout' | 'receipt' | 'subscribe'; id: string } | null {
   const p = normalizePath(pathname);
   if (/^\/pay\/pos\/[^/]+$/.test(p)) return null;
   let m = p.match(/^\/pay\/([^/]+)$/);
-  let kind: 'checkout' | 'receipt' = 'checkout';
+  let kind: 'checkout' | 'receipt' | 'subscribe' = 'checkout';
   if (!m) {
     m = p.match(/^\/receipt\/([^/]+)$/);
     kind = 'receipt';
+  }
+  if (!m) {
+    m = p.match(/^\/subscribe\/([^/]+)$/);
+    kind = 'subscribe';
   }
   if (!m) return null;
   let id = m[1] as string;
@@ -563,7 +569,9 @@ export function isMissingPublicResource(pathname: string): boolean {
     const row =
       target.kind === 'checkout'
         ? db.prepare('SELECT 1 AS ok FROM checkout_links WHERE slug = ? AND active = 1').get(target.id)
-        : db.prepare('SELECT 1 AS ok FROM charges WHERE id = ?').get(target.id);
+        : target.kind === 'subscribe'
+          ? db.prepare('SELECT 1 AS ok FROM pirc2_plans WHERE slug = ? AND active = 1').get(target.id)
+          : db.prepare('SELECT 1 AS ok FROM charges WHERE id = ?').get(target.id);
     return !row;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

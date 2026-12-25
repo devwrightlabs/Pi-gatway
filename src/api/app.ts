@@ -17,6 +17,7 @@ import { v3Router } from './routes/v3';
 import { errorHandler } from './errors';
 import { offlineReceiptsRouter } from './routes/offline-receipts';
 import { supportRouter } from '../support/routes';
+import { pirc2Router } from './routes/pirc2';
 import { featureFlagsRouter } from '../features/flags/core';
 import { PEGPAY_SW_JS } from '../offline/service-worker';
 
@@ -102,6 +103,7 @@ export function createApp() {
   app.use(v3Router);
   app.use(offlineReceiptsRouter);
   app.use(supportRouter);
+  app.use(pirc2Router);
   // Wave 1A fail-closed feature flags (/api/features, /api/admin/features)
   app.use(featureFlagsRouter);
 

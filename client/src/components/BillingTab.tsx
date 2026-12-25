@@ -19,6 +19,7 @@ import {
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
 import { ProUpgradeCard } from './ProUpgradeCard';
+import { Pirc2PlansSection } from './Pirc2PlansSection';
 
 // Pure SaaS Subscription Tiers: Starter (Free), Pro (paid in Pi), Studio (paid in Pi) — 0% PegPay transaction fee
 export const BillingTab: React.FC<{
@@ -220,6 +221,7 @@ export const BillingTab: React.FC<{
         <ErrorState title="Could not load billing" message={error} onRetry={load} />
       ) : section === 'subscriptions' ? (
         <div className="space-y-3">
+          <Pirc2PlansSection onToast={onToast} />
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[12px] font-semibold text-[#0F172A]">Simulated PiRC2 Adapter Active</p>

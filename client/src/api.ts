@@ -1039,3 +1039,115 @@ export const voteFeedbackPostApi = (id: string, voterKey?: string) =>
     method: 'POST',
     body: JSON.stringify({ voterKey }),
   });
+
+
+// ── PiRC2 Smart-Contract Subscriptions (100% non-custodial, Testnet v1 safe) ─
+
+export type Pirc2BillingPeriod = 'daily' | 'weekly' | 'monthly';
+
+export interface Pirc2Config {
+  contractAddress: string;
+  networkPassphrase: string;
+  allowMainnet: boolean;
+  isTestnet: boolean;
+  badge: string;
+  maxApproveDays: number;
+  periodLimits: Record<Pirc2BillingPeriod, { daysPerPeriod: number; maxApprovePeriods: number }>;
+  nonCustodial: true;
+}
+
+export interface Pirc2Plan {
+  id: string;
+  merchantId: string;
+  slug: string;
+  name: string;
+  description: string;
+  piAmount: number;
+  billingPeriod: Pirc2BillingPeriod;
+  trialDays: number;
+  approvePeriods: number;
+  contractAddress: string;
+  networkPassphrase: string;
+  active: boolean;
+  sharePath: string;
+  createdAt: number;
+  updatedAt: number;
+  subscriberCount?: number;
+}
+
+export interface Pirc2PublicPlan extends Pirc2Plan {
+  merchantName: string;
+  merchantPiUsername: string;
+}
+
+export interface Pirc2SubscriptionRecord {
+  id: string;
+  planId: string;
+  merchantId: string;
+  subscriberPiUid: string;
+  subscriberUsername: string;
+  onchainSubscriptionId: string;
+  txId: string;
+  status: 'active' | 'cancelled' | 'expired';
+  approvedPeriods: number;
+  contractAddress: string;
+  networkPassphrase: string;
+  createdAt: number;
+  updatedAt: number;
+  cancelledAt: number | null;
+}
+
+export const getPirc2Config = () => apiFetch<{ config: Pirc2Config }>('/pirc2/config');
+
+export const listPirc2Plans = () =>
+  apiFetch<{ plans: Pirc2Plan[]; config: Pirc2Config }>('/pirc2/plans');
+
+export const createPirc2Plan = (input: {
+  name: string;
+  description?: string;
+  piAmount: number;
+  billingPeriod: Pirc2BillingPeriod;
+  trialDays?: number;
+  approvePeriods: number;
+}) =>
+  apiFetch<{ plan: Pirc2Plan; config: Pirc2Config }>('/pirc2/plans', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const updatePirc2Plan = (id: string, patch: { active?: boolean; name?: string; description?: string }) =>
+  apiFetch<{ plan: Pirc2Plan }>(`/pirc2/plans/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+
+export const getPublicPirc2Plan = (slug: string) =>
+  apiFetch<{ plan: Pirc2PublicPlan; config: Pirc2Config }>(`/public/pirc2/plans/${encodeURIComponent(slug)}`);
+
+export const recordPublicPirc2Subscription = (input: {
+  planSlug: string;
+  subscriberPiUid: string;
+  subscriberUsername?: string;
+  onchainSubscriptionId: string;
+  txId?: string;
+  approvedPeriods?: number;
+}) =>
+  apiFetch<{ subscription: Pirc2SubscriptionRecord }>('/public/pirc2/subscriptions', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const cancelPublicPirc2Subscription = (id: string, input: { subscriberPiUid?: string; txId?: string }) =>
+  apiFetch<{ subscription: Pirc2SubscriptionRecord }>(`/public/pirc2/subscriptions/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const extendPublicPirc2Subscription = (
+  id: string,
+  input: { subscriberPiUid?: string; additionalPeriods: number; txId?: string },
+) =>
+  apiFetch<{ subscription: Pirc2SubscriptionRecord }>(`/public/pirc2/subscriptions/${encodeURIComponent(id)}/extend`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });

@@ -617,6 +617,9 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] leading-relaxed px-0.5">
                   You&apos;re paying <strong className="text-[var(--pp-ink-primary)]">{data.checkout.displayName}</strong> directly in Pi. Confirm in your Pi Wallet. PegPay never asks for your passphrase.
                 </p>
+                <p data-biometrics-tip className="text-[13px] text-[#475569] leading-relaxed px-0.5">
+                  Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
+                </p>
 
                 {payError && (
                   <ErrorState

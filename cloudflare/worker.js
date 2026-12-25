@@ -3,6 +3,7 @@ import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
 import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from "./docs-dropin.js";
 import { handleFeatureFlagRoutes } from "./feature-flags.js";
+import { handlePirc2Routes } from "./pirc2.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
@@ -631,6 +632,7 @@ function checkoutPreviewBody() {
         '  <p class="muted" data-sandbox-network-fee style="margin:8px 0 0">Network fee (~0.01 Pi) · Paid separately to Pi Network</p>',
         '</section>',
         "<p>You're sending <span data-sandbox-total>— Pi</span> to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
+        '<p data-biometrics-tip style="margin:6px 0 12px;font-size:13px;line-height:1.45;color:#475569">Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.</p>',
         '<div style="position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:#F8FAFC">',
         '  <button type="button" class="cta" id="sandbox-send" data-total="">Send — Pi</button>',
         '  <a class="quiet" href="/">Cancel</a>',
@@ -799,7 +801,7 @@ function isSpaRoute(pathname) {
     if (p === "/admin/features") return true;
     if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug')
         return true;
-    return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
+    return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/subscribe\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }
 /** Unique <title> for each SPA route, applied to index.html when it is served. */
 function spaRouteTitle(pathname) {
@@ -810,6 +812,7 @@ function spaRouteTitle(pathname) {
     if (p === '/pi-debug') return 'Pi SDK Debug — PegPay';
     if (/^\/pay\/pos\/[^/]+$/.test(p)) return 'POS Payment — PegPay';
     if (/^\/pay\/[^/]+$/.test(p)) return 'Checkout — PegPay';
+    if (/^\/subscribe\/[^/]+$/.test(p)) return 'Subscribe with Pi — PegPay';
     if (/^\/invoice\/[^/]+$/.test(p)) return 'Invoice — PegPay';
     if (/^\/receipt\/[^/]+$/.test(p)) return 'Payment Receipt — PegPay';
     return 'PegPay — Dollar-Pegged Pi Payments';
@@ -864,6 +867,10 @@ function publicResourceRoute(pathname) {
         m = p.match(/^\/receipt\/([^/]+)$/);
         kind = 'receipt';
     }
+    if (!m) {
+        m = p.match(/^\/subscribe\/([^/]+)$/);
+        kind = 'subscribe';
+    }
     if (!m) return null;
     let id = m[1];
     try {
@@ -879,11 +886,13 @@ async function isMissingPublicResource(env, pathname) {
     try {
         const stmt = target.kind === 'checkout'
             ? env.DB.prepare('SELECT 1 AS ok FROM checkout_links WHERE slug = ? AND active = 1')
-            : env.DB.prepare('SELECT 1 AS ok FROM charges WHERE id = ?');
+            : target.kind === 'subscribe'
+              ? env.DB.prepare('SELECT 1 AS ok FROM pirc2_plans WHERE slug = ? AND active = 1')
+              : env.DB.prepare('SELECT 1 AS ok FROM charges WHERE id = ?');
         const row = await stmt.bind(target.id).first();
         return !row;
     } catch (e) {
-        const msg = String((e && e.message) || e);
+        const msg = String((e && e.message) || '') + ' ' + String((e && e.cause && e.cause.message) || '') + ' ' + String(e);
         if (/no such table/i.test(msg)) return true;
         return false;
     }
@@ -2644,6 +2653,12 @@ export default {
       } catch {
         return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Admin-Token" } });
       }
+    }
+
+    // PiRC2 Smart-Contract Subscriptions (100% non-custodial, Testnet v1 safe, zero runtime DDL).
+    if (path.startsWith("/v1/pirc2/") || path.startsWith("/v1/public/pirc2/")) {
+      const pirc2Res = await handlePirc2Routes(request, env, path, method, { json, errJson, parseBody, requireSession });
+      if (pirc2Res) return pirc2Res;
     }
 
     // PegPay M1 offline Paid Receipt routes (keys, signed receipts, reconcile) + offline service worker.

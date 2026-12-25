@@ -6,6 +6,7 @@ import { SupportPage } from './components/SupportPage';
 import { AdminFeaturesPage } from './components/AdminFeaturesPage';
 import { LandingQuotePreview } from './components/LandingQuotePreview';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
+import { Pirc2SubscribePage } from './components/Pirc2SubscribePage';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
 import { CheckoutTab } from './components/CheckoutTab';
@@ -50,7 +51,7 @@ declare global {
 }
 
 type PublicRoute =
-  | { type: 'checkout' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
+  | { type: 'checkout' | 'subscribe' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
   | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'support' | 'admin_features' | 'home' | 'not_found' | 'pi_debug'; param: string };
 
 // Known SPA routes only. Anything else renders the styled "Page not found" view
@@ -71,6 +72,8 @@ function resolvePublicRoute(): PublicRoute {
   if (posPayMatch) return { type: 'pos_pay', param: decodeURIComponent(posPayMatch[1]) };
   const payMatch = path.match(/^\/pay\/([^/]+)$/);
   if (payMatch) return { type: 'checkout', param: decodeURIComponent(payMatch[1]) };
+  const subMatch = path.match(/^\/subscribe\/([^/]+)$/);
+  if (subMatch) return { type: 'subscribe', param: decodeURIComponent(subMatch[1]) };
   const invMatch = path.match(/^\/invoice\/([^/]+)$/);
   if (invMatch) return { type: 'invoice', param: decodeURIComponent(invMatch[1]) };
   const rcptMatch = path.match(/^\/receipt\/([^/]+)$/);
@@ -91,6 +94,7 @@ const ROUTE_TITLES: Record<PublicRoute['type'], string> = {
   pi_debug: 'Pi SDK Debug — PegPay',
   pos_pay: 'POS Payment — PegPay',
   checkout: 'Checkout — PegPay',
+  subscribe: 'Subscribe with Pi — PegPay',
   invoice: 'Invoice — PegPay',
   receipt: 'Payment Receipt — PegPay',
   not_found: 'Page not found — PegPay (DevWright Labs)',
@@ -121,6 +125,7 @@ export default function App() {
   if (publicRoute.type === 'pos_pay') return <PublicPosPage id={publicRoute.param} />;
   if (publicRoute.type === 'pos_terminal') return <PosTab mode="test" onToast={() => {}} standalone />;
   if (publicRoute.type === 'checkout') return <PublicCheckoutPage slug={publicRoute.param} />;
+  if (publicRoute.type === 'subscribe') return <Pirc2SubscribePage slug={publicRoute.param} />;
   if (publicRoute.type === 'invoice') return <PublicInvoicePage id={publicRoute.param} />;
   if (publicRoute.type === 'receipt') return <PublicReceiptPage id={publicRoute.param} />;
   if (publicRoute.type === 'pricing') return <PricingPage />;

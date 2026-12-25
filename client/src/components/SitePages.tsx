@@ -306,6 +306,9 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         <p className="text-[13px] text-[#475569] mt-2" data-sandbox-network-fee>{NETWORK_FEE_NOTE}</p>
       </section>
       <p className="text-[15px] text-[#475569]">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+      <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
+        Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
+      </p>
       <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
         <button
           type="button"
