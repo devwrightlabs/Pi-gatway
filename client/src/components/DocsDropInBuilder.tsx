@@ -257,7 +257,7 @@ export const DocsDropInBuilder: React.FC = () => {
                 <span>Total</span>
                 <span className="tabular-nums whitespace-nowrap" data-dropin-modal-total>{quote ? quote.total + ' Pi' : usd === null ? '— Pi' : pending}</span>
               </div>
-              <p className="text-[12px] text-[#64748B] mt-1">{NETWORK_FEE_NOTE}</p>
+              <p className="text-[12px] text-[#475569] mt-1">{NETWORK_FEE_NOTE}</p>
             </section>
             <button
               type="button"

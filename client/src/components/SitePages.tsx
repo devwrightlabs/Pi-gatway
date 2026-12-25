@@ -28,7 +28,7 @@ export const SiteFooter: React.FC<{ checkout?: boolean }> = ({ checkout }) => (
         </a>
       ))}
     </nav>
-    <p className="text-[12px] text-[#64748B] mt-1">PegPay by DevWright Labs.</p>
+    <p className="text-[12px] text-[#475569] mt-1">PegPay by DevWright Labs.</p>
   </footer>
 );
 
@@ -102,19 +102,19 @@ export const PricingCard: React.FC = () => {
   return (
     <section aria-label="Pricing and fees" data-pricing-card className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 pt-3 pb-5 my-3 divide-y divide-[#E6DAC8] overflow-visible">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#64748B]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#475569]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
         <span className="font-semibold text-[#0F172A] whitespace-nowrap">Free</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE} · Unlimited Live checkouts &amp; branding</span></span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro</strong><br /><span className="text-[13px] text-[#475569]">{PRO_PLAN_SUBTITLE} · Unlimited Live checkouts &amp; branding</span></span>
         <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">{proLabel}</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#64748B]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#475569]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
         <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap" data-studio-pi>{studioLabel}</span>
       </div>
       <div data-quote-protection-row className="flex items-start justify-between gap-3 pt-2 pb-1 text-[14px] leading-snug">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#475569]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
         <span className="font-semibold text-[#0F172A] whitespace-nowrap">+2%</span>
       </div>
     </section>
@@ -259,7 +259,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
     <Shell checkoutHeader>
       <ol aria-label="Checkout steps" data-checkout-steps className="flex items-center gap-1.5 mb-3 list-none p-0">
         {([['1.', 'Review'], ['2.', 'Pi Wallet'], ['3.', 'Receipt']] as Array<[string, string]>).map(([n, label], i) => (
-          <li key={label} aria-current={i === 0 ? 'step' : undefined} className={'flex-1 flex items-center justify-center gap-1.5 min-h-[36px] px-1 py-1.5 rounded-full border text-[13px] font-semibold whitespace-nowrap ' + (i === 0 ? 'bg-[#F5EFE6] border-[#0F6B70] text-[#0F172A]' : 'bg-white border-[#E2E8F0] text-[#64748B]')}>
+          <li key={label} aria-current={i === 0 ? 'step' : undefined} className={'flex-1 flex items-center justify-center gap-1.5 min-h-[36px] px-1 py-1.5 rounded-full border text-[13px] font-semibold whitespace-nowrap ' + (i === 0 ? 'bg-[#F5EFE6] border-[#0F6B70] text-[#0F172A]' : 'bg-white border-[#E2E8F0] text-[#475569]')}>
             <span className={'inline-flex items-center justify-center min-w-[20px] h-5 px-0.5 rounded-full text-[12px] font-bold ' + (i === 0 ? 'bg-[#0F6B70] text-white' : 'bg-[#F1F5F9] text-[#475569]')}>{n}</span>
             {label}
           </li>
@@ -272,12 +272,12 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       </p>
       <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3">
         <div className="flex flex-col items-start gap-2 pb-1">
-          <p className="text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
+          <p className="text-[13px] font-semibold text-[#475569]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
           {state !== 'unavailable' && (
             <span data-sandbox-lock aria-hidden={state !== 'live'} className={'shrink-0 px-2.5 py-1 rounded-full bg-white border border-[#E6DAC8] text-[#0F6B70] text-[12px] font-semibold whitespace-nowrap' + (state === 'live' ? '' : ' invisible')}>Rate locked 1:30</span>
           )}
         </div>
-        <p className={'text-[13px] text-[#64748B] mb-2 tabular-nums' + (state === 'loading' ? ' animate-pulse' : '')} data-sandbox-rate>{rateLine}</p>
+        <p className={'text-[13px] text-[#475569] mb-2 tabular-nums' + (state === 'loading' ? ' animate-pulse' : '')} data-sandbox-rate>{rateLine}</p>
         {state === 'unavailable' && (
           <p id="sandbox-fallback" data-sandbox-fallback role="status" className="mb-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
             Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.
@@ -285,11 +285,11 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         )}
         <div className="divide-y divide-[#E6DAC8]">
           <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price ($10.00 USD)</span><span className="font-semibold tabular-nums" data-sandbox-base>{base}</span></div>
-          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#64748B]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums" data-sandbox-protection>{protection}</span></div>
-          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#64748B]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#475569]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums" data-sandbox-protection>{protection}</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#475569]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
           <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span className="tabular-nums" data-sandbox-total>{total}</span></div>
         </div>
-        <p className="text-[13px] text-[#64748B] mt-2" data-sandbox-network-fee>{NETWORK_FEE_NOTE}</p>
+        <p className="text-[13px] text-[#475569] mt-2" data-sandbox-network-fee>{NETWORK_FEE_NOTE}</p>
       </section>
       <p className="text-[15px] text-[#475569]">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
@@ -309,7 +309,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
             'mt-2 w-full min-h-[52px] rounded-2xl text-[16px] font-semibold transition-transform ' +
             (state === 'live'
               ? 'bg-[#0F6B70] text-white active:scale-[0.98]'
-              : 'bg-[#E2E8F0] text-[#64748B] cursor-not-allowed' + (state === 'loading' ? ' animate-pulse' : ''))
+              : 'bg-[#E2E8F0] text-[#475569] cursor-not-allowed' + (state === 'loading' ? ' animate-pulse' : ''))
           }
         >
           {state === 'live' ? 'Send ' + total : state === 'unavailable' ? 'Quote unavailable' : 'Loading quote…'}
@@ -324,7 +324,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
 export const NotFoundPage: React.FC = () => (
   <Shell>
     <div className="text-center pt-8 pb-2">
-      <p className="text-[13px] font-bold tracking-widest text-[#64748B]">ERROR 404</p>
+      <p className="text-[13px] font-bold tracking-widest text-[#475569]">ERROR 404</p>
       <h1 className="text-[26px] font-bold text-[#0F172A] mt-1">Page not found</h1>
       <p className="text-[15px] text-[#475569] mt-2">We couldn't find this page. The link may be wrong or the page may have moved.</p>
     </div>

@@ -458,7 +458,7 @@ export const SupportPage: React.FC<{
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-[12px] text-[#64748B]">
+            <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-[12px] text-[#475569]">
               Auto-captured context: app <strong>pegpay</strong> · {mode.toUpperCase()} mode · {window.innerWidth}×{window.innerHeight}px
               {piUsername ? ` · @${piUsername}` : ''}
             </div>
@@ -481,7 +481,7 @@ export const SupportPage: React.FC<{
             {tickets.length === 0 ? (
               <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 text-center space-y-2">
                 <p className="text-[15px] font-semibold text-[#0F172A]">No tickets yet</p>
-                <p className="text-[13px] text-[#64748B]">Need help with a Pi payment or API key? Submit a ticket and track replies here.</p>
+                <p className="text-[13px] text-[#475569]">Need help with a Pi payment or API key? Submit a ticket and track replies here.</p>
                 <button
                   type="button"
                   onClick={() => setTab('new')}
@@ -504,7 +504,7 @@ export const SupportPage: React.FC<{
                     >
                       <div className="min-w-0">
                         <p className="text-[14px] font-semibold text-[#0F172A] truncate">{t.subject}</p>
-                        <p className="text-[12px] text-[#64748B] mt-0.5">
+                        <p className="text-[12px] text-[#475569] mt-0.5">
                           {t.id} · {new Date(t.created_at).toLocaleDateString()}
                         </p>
                       </div>
@@ -586,7 +586,7 @@ export const SupportPage: React.FC<{
 
             <div className="space-y-2.5">
               {posts.length === 0 ? (
-                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 text-center text-[13px] text-[#64748B]">
+                <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 text-center text-[13px] text-[#475569]">
                   No feature requests yet — be the first to suggest one above!
                 </div>
               ) : (

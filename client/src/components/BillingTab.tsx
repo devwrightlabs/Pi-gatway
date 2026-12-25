@@ -172,7 +172,7 @@ export const BillingTab: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-[16px] font-semibold text-[#0F172A]">Subscriptions &amp; Invoices</h2>
-          <p className="text-[13px] text-[#64748B]">Automated renewals + shareable invoice links.</p>
+          <p className="text-[13px] text-[#475569]">Automated renewals + shareable invoice links.</p>
         </div>
         <button
           type="button"
@@ -223,7 +223,7 @@ export const BillingTab: React.FC<{
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[12px] font-semibold text-[#0F172A]">Simulated PiRC2 Adapter Active</p>
-              <p className="text-[12px] text-[#64748B] truncate">Mainnet hook parked ({mainnetFlag})</p>
+              <p className="text-[12px] text-[#475569] truncate">Mainnet hook parked ({mainnetFlag})</p>
             </div>
             <button
               type="button"
@@ -301,7 +301,7 @@ export const BillingTab: React.FC<{
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">{s.plan_name}</p>
-                    <p className="text-[12px] text-[#64748B]">
+                    <p className="text-[12px] text-[#475569]">
                       {s.customer_handle} · ${s.usd_amount.toFixed(2)}/{s.interval} · {s.renewal_count} renewal(s)
                     </p>
                   </div>
@@ -311,7 +311,7 @@ export const BillingTab: React.FC<{
                         ? 'bg-[#ECFDF5] text-[#047857]'
                         : s.status === 'paused'
                           ? 'bg-[#FEF3C7] text-[#B45309]'
-                          : 'bg-[#F1F5F9] text-[#64748B]'
+                          : 'bg-[#F1F5F9] text-[#475569]'
                     }`}
                   >
                     {s.status}
@@ -458,7 +458,7 @@ export const BillingTab: React.FC<{
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">{inv.title}</p>
-                    <p className="text-[12px] text-[#64748B]">
+                    <p className="text-[12px] text-[#475569]">
                       {inv.customer_handle} · ${inv.usd_amount.toFixed(2)} · {inv.interval}
                     </p>
                   </div>

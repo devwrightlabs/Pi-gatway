@@ -962,7 +962,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                           {rf.status}
                         </span>
                       </div>
-                      <p className="text-[12px] text-[#64748B]">{rf.payoutNote}</p>
+                      <p className="text-[12px] text-[#475569]">{rf.payoutNote}</p>
                       {rf.reason && <p className="text-[13px] text-[#475569]">Reason: {rf.reason}</p>}
                     </div>
                   ))}
@@ -1127,7 +1127,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-6 flex-1 flex flex-col justify-between">
         <header className="flex items-center justify-between mb-4">
           <span className="text-[15px] font-bold text-[#0F172A]">PegPay POS Pay</span>
-          <span className="text-[12px] font-medium text-[#64748B]">Pi Wallet Checkout</span>
+          <span className="text-[12px] font-medium text-[#475569]">Pi Wallet Checkout</span>
         </header>
 
         <main className="space-y-4 my-auto">
@@ -1138,18 +1138,18 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
           ) : (
             <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4">
               <div className="space-y-1">
-                <p className="text-[12px] font-semibold uppercase tracking-wider text-[#64748B]">{pos.merchantName}</p>
+                <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">{pos.merchantName}</p>
                 <p className="text-[28px] font-bold text-[#0F172A]">${pos.usdAmount.toFixed(2)} USD</p>
                 <p className="text-[16px] font-semibold text-[#0F6B70]">{formatPi2(pos.piAmount)} π</p>
                 {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
               </div>
               <div className="h-px bg-[#E6DAC8]" />
               <div className="flex items-center justify-between text-[13px]">
-                <span className="text-[#64748B]">Status</span>
+                <span className="text-[#475569]">Status</span>
                 <span className="font-semibold text-[#0F172A] capitalize">{pos.status}</span>
               </div>
               <div className="flex items-center justify-between text-[13px]">
-                <span className="text-[#64748B]">Quoted rate</span>
+                <span className="text-[#475569]">Quoted rate</span>
                 <span className="font-semibold text-[#0F172A]">${pos.piUsdRate.toFixed(4)} / π</span>
               </div>
               {stepMsg && <p className="text-[13px] text-[#0F6B70] font-medium">{stepMsg}</p>}
@@ -1170,7 +1170,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   {paying ? 'Processing...' : `Pay ${formatPi2(pos.piAmount)} π with Pi Wallet`}
                 </button>
               )}
-              <p className="text-[12px] text-[#64748B] text-center">
+              <p className="text-[12px] text-[#475569] text-center">
                 Verified server-side against Pi Network. Your passphrase is never requested.
               </p>
             </section>

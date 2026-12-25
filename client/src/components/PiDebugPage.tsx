@@ -152,7 +152,7 @@ export const PiDebugPage: React.FC = () => {
           </dl>
         </section>
 
-        <p className="text-[12px] text-[#64748B] text-center">
+        <p className="text-[12px] text-[#475569] text-center">
           Tip: open <a href="/" className="font-semibold text-[#0F6B70]">the sign-in screen</a>, complete Pi sign-in, then come back here to see the authenticate result.
         </p>
       </div>

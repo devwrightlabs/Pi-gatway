@@ -393,7 +393,7 @@ const PAGE_CSS = [
     ".row .v.stack{white-space:normal;line-height:1.35}",
     ".row .v.stack .muted{display:block;font-weight:500;margin-top:2px}",
     ".row.total .k,.row.total .v{font-size:17px;font-weight:700;color:#0F172A}",
-    ".muted{color:#64748B;font-size:13px}",
+    ".muted{color:#475569;font-size:13px}",
     ".pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#FEF3C7;color:#92400E;font-size:12px;font-weight:700;white-space:nowrap}",
     "pre{background:#0F172A;color:#E2E8F0;border-radius:12px;padding:12px;font-size:12.5px;line-height:1.5;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 12px}",
     "code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.9em;overflow-wrap:anywhere}",
@@ -409,7 +409,7 @@ const PAGE_CSS = [
     "button:active:not(:disabled),.cta:active,.quiet:active{transform:scale(0.98)}",
     ".row .v,.sand .v,[data-sandbox-total],[data-sandbox-rate],[data-pro-pi],[data-studio-pi]{font-variant-numeric:tabular-nums}",
     "pre{font-variant-ligatures:none}",
-    ".cta:disabled,.cta[disabled]{background:#E2E8F0;color:#64748B;cursor:not-allowed;box-shadow:none}",
+    ".cta:disabled,.cta[disabled]{background:#E2E8F0;color:#475569;cursor:not-allowed;box-shadow:none}",
     ".cta:disabled:active{transform:none}",
     "[data-sandbox-quote][data-state=loading] [data-sandbox-lock]{visibility:hidden}",
     "[data-sandbox-quote][data-state=unavailable] [data-sandbox-lock]{display:none!important}",
@@ -420,8 +420,8 @@ const PAGE_CSS = [
     "footer.site{border-top:1px solid #E2E8F0;padding-top:12px;text-align:center}",
     "footer.site nav{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px}",
     "footer.site nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:500;color:#475569;text-decoration:none}",
-    "footer.site p{font-size:12px;color:#64748B;margin:4px 0 0}",
-    ".steps{list-style:none;display:flex;align-items:center;gap:6px;margin:0 0 12px;padding:0}.steps .step{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 4px;border-radius:999px;background:#fff;border:1px solid #E2E8F0;color:#64748B;font-size:13px;font-weight:600;white-space:nowrap}.steps .step .n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:12px;font-weight:700}.steps .step.active{background:#F5EFE6;border-color:#0F6B70;color:#0F172A}.steps .step.active .n{background:#0F6B70;color:#fff}",
+    "footer.site p{font-size:12px;color:#475569;margin:4px 0 0}",
+    ".steps{list-style:none;display:flex;align-items:center;gap:6px;margin:0 0 12px;padding:0}.steps .step{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 4px;border-radius:999px;background:#fff;border:1px solid #E2E8F0;color:#475569;font-size:13px;font-weight:600;white-space:nowrap}.steps .step .n{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#F1F5F9;color:#475569;font-size:12px;font-weight:700}.steps .step.active{background:#F5EFE6;border-color:#0F6B70;color:#0F172A}.steps .step.active .n{background:#0F6B70;color:#fff}",
 ].join('\n');
 function renderPublicShell(title, bodyHtml, headerBack, variant) {
     const header = headerBack
@@ -536,7 +536,7 @@ function checkoutPreviewBody() {
         '<p class="lead"><span class="pill">Sandbox Preview</span> &nbsp;Demo only — no Pi is sent and no live funds move.</p>',
         '<section class="sand" aria-label="Payment summary" data-sandbox-quote data-state="loading">',
         '  <div style="display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:0 0 8px">',
-        '    <p style="margin:0;font-size:13px;font-weight:600;color:#64748B">Demo Merchant · Handwoven straw bag · $10.00 USD</p>',
+        '    <p style="margin:0;font-size:13px;font-weight:600;color:#475569">Demo Merchant · Handwoven straw bag · $10.00 USD</p>',
         '    <span data-sandbox-lock style="display:inline-block;padding:4px 10px;border-radius:999px;background:#fff;color:#0F6B70;font-size:12px;font-weight:600;border:1px solid #E6DAC8;white-space:nowrap;flex-shrink:0">Rate locked 1:30</span>',
         '  </div>',
         '  <p class="muted" data-sandbox-rate style="margin:0 0 8px">Fetching live Pi rate…</p>',

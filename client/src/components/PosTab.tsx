@@ -171,7 +171,7 @@ export const PosTab: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-[16px] font-semibold text-[#0F172A]">POS QR Terminal</h2>
-          <p className="text-[13px] text-[#64748B]">Counter &amp; tablet checkout with live Pi pricing.</p>
+          <p className="text-[13px] text-[#475569]">Counter &amp; tablet checkout with live Pi pricing.</p>
         </div>
         <span className={`px-2.5 py-1 rounded-full text-[12px] font-semibold ${mode === 'live' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#F5EFE6] text-[#0F6B70]'}`}>
           {mode === 'live' ? 'LIVE POS' : 'TEST POS'}
@@ -211,7 +211,7 @@ export const PosTab: React.FC<{
           ) : (
             <>
               <div>
-                <p className="text-[12px] font-medium uppercase tracking-wider text-[#64748B]">Customer scans to pay</p>
+                <p className="text-[12px] font-medium uppercase tracking-wider text-[#475569]">Customer scans to pay</p>
                 <p className="text-[28px] font-bold text-[#0F172A] mt-0.5">
                   ${(activePos.pos.usdAmount ?? activePos.pos.usd_amount ?? 0).toFixed(2)}
                 </p>
@@ -257,7 +257,7 @@ export const PosTab: React.FC<{
                 <button
                   type="button"
                   onClick={handleNewSale}
-                  className="w-full min-h-[44px] text-[13px] font-medium text-[#64748B] hover:text-[#0F172A]"
+                  className="w-full min-h-[44px] text-[13px] font-medium text-[#475569] hover:text-[#0F172A]"
                 >
                   Cancel &amp; enter new amount
                 </button>
@@ -268,7 +268,7 @@ export const PosTab: React.FC<{
       ) : (
         <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-4">
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-4 py-4 text-center">
-            <p className="text-[12px] font-semibold uppercase tracking-wider text-[#64748B]">Charge amount (USD)</p>
+            <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">Charge amount (USD)</p>
             <p className="text-[36px] font-bold text-[#0F172A] tracking-tight tabular-nums mt-0.5">
               ${amountStr || '0'}
             </p>
@@ -330,7 +330,7 @@ export const PosTab: React.FC<{
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">
                       ${usd.toFixed(2)} · {fmtPi(pi)} Pi
                     </p>
-                    <p className="text-[12px] text-[#64748B] truncate">{p.note || 'POS Counter Sale'}</p>
+                    <p className="text-[12px] text-[#475569] truncate">{p.note || 'POS Counter Sale'}</p>
                   </div>
                   <span
                     className={`px-2.5 py-1 rounded-full text-[12px] font-semibold shrink-0 ${
@@ -370,7 +370,7 @@ export const PosTab: React.FC<{
               >
                 {signingIn ? 'Opening Pi Wallet...' : 'Sign in with Pi'}
               </button>
-              <p className="text-[13px] text-[#64748B]">PegPay never asks for your wallet passphrase.</p>
+              <p className="text-[13px] text-[#475569]">PegPay never asks for your wallet passphrase.</p>
             </section>
           ) : (
             content
