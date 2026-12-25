@@ -88,6 +88,7 @@ export const LandingQuotePreview: React.FC = () => {
   // any other amount (or an empty/invalid entry) shows the neutral "Sample Checkout" title.
   const itemTitle = usd !== null && Math.abs(usd - 10) < 0.0001 ? 'Artisan Coffee Box' : 'Sample Checkout';
   const usdLabel = usd !== null ? '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
+  const inputInvalid = parsed.kind !== 'ok';
   const activePreset = usd !== null ? PRESETS.find((p) => Math.abs(p - usd) < 0.0001) : undefined;
   const hint =
     parsed.kind === 'empty'
@@ -116,7 +117,13 @@ export const LandingQuotePreview: React.FC = () => {
               onChange={(e) => setRaw(e.target.value.slice(0, 12))}
               onFocus={(e) => e.currentTarget.select()}
               aria-describedby="landing-quote-hint"
-              className="w-full min-h-[44px] h-11 pl-7 pr-3 rounded-xl bg-white border border-[var(--pp-bg-warm-border)] text-[16px] font-semibold text-[var(--pp-ink-primary)] tabular-nums outline-none focus:border-[var(--pp-accent-teal)]"
+              aria-invalid={inputInvalid || undefined}
+              className={
+                'w-full min-h-[44px] h-11 pl-7 pr-3 rounded-xl border text-[16px] font-semibold text-[var(--pp-ink-primary)] tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-offset-1 ' +
+                (inputInvalid
+                  ? 'bg-[#FEF2F2] border-[#DC2626] focus:border-[#DC2626] focus-visible:ring-[#FECACA]'
+                  : 'bg-white border-[var(--pp-bg-warm-border)] focus:border-[var(--pp-accent-teal)] focus-visible:ring-[var(--pp-accent-teal)]')
+              }
             />
           </div>
           <div role="group" aria-label="Quick amounts" className="flex gap-1.5 shrink-0">
@@ -129,7 +136,7 @@ export const LandingQuotePreview: React.FC = () => {
                 aria-label={'Preview $' + p}
                 onClick={() => setRaw(p.toFixed(2))}
                 className={
-                  'min-h-[44px] min-w-[48px] px-2 rounded-xl border text-[14px] font-semibold tabular-nums transition ' +
+                  'min-h-[44px] min-w-[48px] px-2 rounded-xl border text-[14px] font-semibold tabular-nums transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pp-accent-teal)] focus-visible:ring-offset-1 ' +
                   (activePreset === p
                     ? 'bg-[var(--pp-accent-teal)] border-[var(--pp-accent-teal)] text-white'
                     : 'bg-white border-[var(--pp-bg-warm-border)] text-[var(--pp-ink-primary)]')
@@ -140,7 +147,7 @@ export const LandingQuotePreview: React.FC = () => {
             ))}
           </div>
         </div>
-        <p id="landing-quote-hint" data-quote-hint aria-live="polite" className={'text-[12px] mt-1 ' + (hint ? 'text-[var(--pp-ink-secondary)]' : 'sr-only')}>
+        <p id="landing-quote-hint" data-quote-hint aria-live="polite" className={'text-[12px] mt-1 ' + (hint ? (inputInvalid ? 'text-[#B91C1C] font-medium' : 'text-[var(--pp-ink-secondary)]') : 'sr-only')}>
           {hint || 'Amounts from $0.01 to $10,000.'}
         </p>
       </div>
@@ -155,9 +162,12 @@ export const LandingQuotePreview: React.FC = () => {
             {rate ? '1 Pi = $' + rate.toFixed(4) + (source ? ' · ' + formatSource(source) : '') : rateFailed ? 'Live Pi rate temporarily unavailable' : 'Fetching live Pi rate…'}
           </p>
         </div>
-        <span className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[var(--pp-accent-teal)] border border-[var(--pp-bg-warm-border)] shrink-0">
-          Rate locked 1:30
-        </span>
+        {/* The lock pill only claims a locked rate when a valid amount has a live quote. */}
+        {quote && (
+          <span data-quote-lock className="px-2.5 py-1 rounded-full bg-white text-[12px] font-semibold text-[var(--pp-accent-teal)] border border-[var(--pp-bg-warm-border)] shrink-0">
+            Rate locked 1:30
+          </span>
+        )}
       </div>
       <div className="h-px bg-[var(--pp-bg-warm-border)]" />
       <div className="space-y-1.5 text-[13px] text-[var(--pp-ink-secondary)]">
