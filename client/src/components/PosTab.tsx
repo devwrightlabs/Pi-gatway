@@ -12,6 +12,7 @@ import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { QrCodeSvg } from './QrCode';
 import { CheckIcon, CopyIcon } from './Icons';
 import { OfflineVerifier } from './OfflineVerifier';
+import { ariaCurrentPage } from './SitePages';
 import { authenticateWithPi } from '../utils/piPayments';
 
 function fmtPi(n: number): string {
@@ -354,9 +355,9 @@ export const PosTab: React.FC<{
         <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-5 flex-1 flex flex-col">
           <header className="mb-4 flex items-center justify-between">
             <nav aria-label="POS" className="flex items-center">
-              {authed ? <a href="/" className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">← Dashboard</a> : <a href="/" className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">← PegPay</a>}
+              {authed ? <a href="/" aria-current={ariaCurrentPage('/')} className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">← Dashboard</a> : <a href="/" aria-current={ariaCurrentPage('/')} className="inline-flex items-center min-h-[44px] text-[13px] font-semibold text-[#0F6B70]">← PegPay</a>}
             </nav>
-            <span className="text-[13px] font-bold text-[#0F172A]">PegPay POS</span>
+            <a href="/pos" aria-current={ariaCurrentPage('/pos')} className="inline-flex items-center min-h-[44px] text-[13px] font-bold text-[#0F172A]">PegPay POS</a>
           </header>
           <main id="main" tabIndex={-1} className={authed ? 'focus:outline-none flex-1' : 'focus:outline-none flex-1 flex flex-col justify-center py-4'}>
           {!authed ? (
@@ -380,8 +381,8 @@ export const PosTab: React.FC<{
           )}
           </main>
           <footer className="mt-6 border-t border-[#E2E8F0] pt-2 flex justify-center gap-2" aria-label="Legal">
-            <a href="/terms" className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Terms</a>
-            <a href="/privacy" className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Privacy</a>
+            <a href="/terms" aria-current={ariaCurrentPage('/terms')} className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Terms</a>
+            <a href="/privacy" aria-current={ariaCurrentPage('/privacy')} className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-[13px] font-medium text-[#475569]">Privacy</a>
           </footer>
         </div>
       </div>

@@ -144,14 +144,28 @@ export function spaCanonicalPath(pathname: string): string {
   return p;
 }
 
-export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string, variant?: 'pricing' | 'checkout'): string {
+/** Normalize a route path for aria-current matching (trailing slashes ignored, query/hash ignored). */
+export function normalizeNavPath(pathname: string): string {
+  const bare = String(pathname || '/').split(/[?#]/)[0] || '/';
+  const p = bare.length > 1 ? bare.replace(/\/+$/, '') || '/' : bare;
+  return p === '/index.html' ? '/' : p;
+}
+
+/** ' aria-current="page"' when a nav/footer link targets the current route, otherwise ''. */
+export function ariaCurrentAttr(href: string, currentPath?: string): string {
+  if (!currentPath) return '';
+  return normalizeNavPath(href) === normalizeNavPath(currentPath) ? ' aria-current="page"' : '';
+}
+
+export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string, variant?: 'pricing' | 'checkout', currentPath?: string): string {
+  const cur = (href: string) => ariaCurrentAttr(href, currentPath);
   const header = headerBack
-    ? '<a class="back" href="/">' + headerBack + '</a>'
-    : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a>' + (variant === 'pricing' ? '<a class="quiet" style="width:auto;padding:0 8px" href="/">&larr; Back</a>' : '<a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>');
+    ? '<a class="back" href="/"' + cur('/') + '>' + headerBack + '</a>' + (currentPath && normalizeNavPath(currentPath) === '/checkout' ? '<a class="quiet" style="width:auto;padding:0 4px" href="/checkout" aria-current="page">Sandbox Preview</a>' : '')
+    : '<a class="brand" href="/"' + cur('/') + '><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a>' + (variant === 'pricing' ? '<a class="quiet" style="width:auto;padding:0 8px" href="/"' + cur('/') + '>&larr; Back</a>' : '<a class="quiet" style="width:auto;padding:0 4px" href="/pricing"' + cur('/pricing') + '>Pricing</a>');
   const isCheckout = variant === 'checkout' || Boolean(headerBack);
   const links = isCheckout
-    ? '<a href="/terms">Terms</a>\n        <a href="/privacy">Privacy</a>'
-    : '<a href="/">Home</a>\n        ' + PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
+    ? '<a href="/terms"' + cur('/terms') + '>Terms</a>\n        <a href="/privacy"' + cur('/privacy') + '>Privacy</a>'
+    : '<a href="/"' + cur('/') + '>Home</a>\n        ' + PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '"' + cur(href) + '>' + label + '</a>').join('\n        ');
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -520,16 +534,16 @@ router.get(['/sitemap.xml', '/sitemap.xml/'], (_req, res) => {
   res.send(renderSitemapXml());
 });
 router.get(['/pricing', '/pricing/'], (_req, res) => {
-  res.status(200).type('html').send(renderPublicShell('Pricing', PRICING_BODY, undefined, 'pricing'));
+  res.status(200).type('html').send(renderPublicShell('Pricing', PRICING_BODY, undefined, 'pricing', '/pricing'));
 });
 router.get(['/docs', '/docs/'], (_req, res) => {
-  res.status(200).type('html').send(renderPublicShell('Docs & Quickstart', DOCS_BODY));
+  res.status(200).type('html').send(renderPublicShell('Docs & Quickstart', DOCS_BODY, undefined, undefined, '/docs'));
 });
 router.get(['/checkout', '/checkout/'], (_req, res) => {
-  res.status(200).type('html').send(renderPublicShell('Sandbox Checkout Preview', checkoutPreviewBody(), '‹ Pay Demo Merchant', 'checkout'));
+  res.status(200).type('html').send(renderPublicShell('Sandbox Checkout Preview', checkoutPreviewBody(), '‹ Pay Demo Merchant', 'checkout', '/checkout'));
 });
 router.get(['/refund', '/refund/'], (_req, res) => {
-  res.status(200).type('html').send(renderPublicShell('Refund Policy', REFUND_BODY));
+  res.status(200).type('html').send(renderPublicShell('Refund Policy', REFUND_BODY, undefined, undefined, '/refund'));
 });
 router.get('/sandbox-preview.js', (_req, res) => {
   res.status(200).type('application/javascript').send(SANDBOX_PREVIEW_JS);

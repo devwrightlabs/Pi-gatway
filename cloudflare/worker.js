@@ -347,8 +347,8 @@ async function createScopedWorkerKey(env, merchantId, { label, envScope = "test"
 }
 
 
-function renderLegalHtml(title, bodyHtml) {
-  return renderPublicShell(title, bodyHtml);
+function renderLegalHtml(title, bodyHtml, currentPath) {
+  return renderPublicShell(title, bodyHtml, undefined, undefined, currentPath);
 }
 // ── Public pages (pricing, docs, checkout sandbox preview, refund policy, 404) — mirrors src/api/routes/public-pages.ts ──
 /**
@@ -491,14 +491,27 @@ function spaCanonicalPath(pathname) {
   return p;
 }
 
-function renderPublicShell(title, bodyHtml, headerBack, variant) {
+/** Normalize a route path for aria-current matching (trailing slashes ignored, query/hash ignored). */
+function normalizeNavPath(pathname) {
+    const bare = String(pathname || '/').split(/[?#]/)[0] || '/';
+    const p = bare.length > 1 ? bare.replace(/\/+$/, '') || '/' : bare;
+    return p === '/index.html' ? '/' : p;
+}
+/** ' aria-current="page"' when a nav/footer link targets the current route, otherwise ''. */
+function ariaCurrentAttr(href, currentPath) {
+    if (!currentPath)
+        return '';
+    return normalizeNavPath(href) === normalizeNavPath(currentPath) ? ' aria-current="page"' : '';
+}
+function renderPublicShell(title, bodyHtml, headerBack, variant, currentPath) {
+    const cur = (href) => ariaCurrentAttr(href, currentPath);
     const header = headerBack
-        ? '<a class="back" href="/">' + headerBack + '</a>'
-        : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a>' + (variant === 'pricing' ? '<a class="quiet" style="width:auto;padding:0 8px" href="/">&larr; Back</a>' : '<a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>');
+        ? '<a class="back" href="/"' + cur('/') + '>' + headerBack + '</a>' + (currentPath && normalizeNavPath(currentPath) === '/checkout' ? '<a class="quiet" style="width:auto;padding:0 4px" href="/checkout" aria-current="page">Sandbox Preview</a>' : '')
+        : '<a class="brand" href="/"' + cur('/') + '><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a>' + (variant === 'pricing' ? '<a class="quiet" style="width:auto;padding:0 8px" href="/"' + cur('/') + '>&larr; Back</a>' : '<a class="quiet" style="width:auto;padding:0 4px" href="/pricing"' + cur('/pricing') + '>Pricing</a>');
     const isCheckout = variant === 'checkout' || Boolean(headerBack);
     const links = isCheckout
-        ? '<a href="/terms">Terms</a>\n        <a href="/privacy">Privacy</a>'
-        : '<a href="/">Home</a>\n        ' + PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
+        ? '<a href="/terms"' + cur('/terms') + '>Terms</a>\n        <a href="/privacy"' + cur('/privacy') + '>Privacy</a>'
+        : '<a href="/"' + cur('/') + '>Home</a>\n        ' + PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '"' + cur(href) + '>' + label + '</a>').join('\n        ');
     return [
         '<!doctype html>',
         '<html lang="en">',
@@ -2637,10 +2650,10 @@ export default {
 
     // ── Legal pages ───────────────────────────────────────────────────────────
     if (method === "GET" && path === "/terms") {
-      return html(renderLegalHtml("Terms of Service", TERMS_HTML));
+      return html(renderLegalHtml("Terms of Service", TERMS_HTML, "/terms"));
     }
     if (method === "GET" && path === "/privacy") {
-      return html(renderLegalHtml("Privacy Policy", PRIVACY_HTML));
+      return html(renderLegalHtml("Privacy Policy", PRIVACY_HTML, "/privacy"));
     }
 
     // ── Public pricing / docs / sandbox checkout preview / refund policy ─────
@@ -2652,10 +2665,10 @@ export default {
           headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" },
         });
       }
-      if (pub === "/pricing") return html(renderPublicShell("Pricing", PRICING_BODY, undefined, "pricing"));
-      if (pub === "/docs") return html(renderPublicShell("Docs & Quickstart", DOCS_BODY));
-      if (pub === "/checkout") return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(), "‹ Pay Demo Merchant", "checkout"));
-      if (pub === "/refund") return html(renderPublicShell("Refund Policy", REFUND_BODY));
+      if (pub === "/pricing") return html(renderPublicShell("Pricing", PRICING_BODY, undefined, "pricing", "/pricing"));
+      if (pub === "/docs") return html(renderPublicShell("Docs & Quickstart", DOCS_BODY, undefined, undefined, "/docs"));
+      if (pub === "/checkout") return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(), "‹ Pay Demo Merchant", "checkout", "/checkout"));
+      if (pub === "/refund") return html(renderPublicShell("Refund Policy", REFUND_BODY, undefined, undefined, "/refund"));
       if (path === "/sandbox-preview.js") {
         return new Response(method === "HEAD" ? null : SANDBOX_PREVIEW_JS, {
           status: 200,

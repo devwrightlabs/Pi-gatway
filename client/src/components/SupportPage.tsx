@@ -14,7 +14,7 @@ import {
   type SupportTicketItem,
   type SupportTicketMessage,
 } from '../api';
-import { SiteFooter } from './SitePages';
+import { SiteFooter, ariaCurrentPage } from './SitePages';
 
 const LOCAL_TICKETS_KEY = 'pegpay_support_ticket_ids';
 const LOCAL_VOTER_KEY = 'pegpay_feedback_voter_key';
@@ -290,11 +290,11 @@ export const SupportPage: React.FC<{
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 pt-3 pb-8 flex-1 flex flex-col">
         <header className="flex items-center justify-between min-h-[48px] mb-3">
-          <a href="/" className="inline-flex items-center gap-2 min-h-[44px] text-[17px] font-bold text-[#0F172A]">
+          <a href="/" aria-current={ariaCurrentPage('/')} className="inline-flex items-center gap-2 min-h-[44px] text-[17px] font-bold text-[#0F172A]">
             <img src="/pegpay-logo-64.png" alt="PegPay" className="w-[30px] h-[30px] rounded-lg object-cover" />
             <span>PegPay</span>
           </a>
-          <a href="/" className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-semibold text-[#0F6B70]">
+          <a href="/" aria-current={ariaCurrentPage('/')} className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-semibold text-[#0F6B70]">
             ← Back
           </a>
         </header>

@@ -8,6 +8,19 @@ import { DocsDropInBuilder } from './DocsDropInBuilder';
 // The server (Express + Cloudflare Worker) returns the same content as static HTML
 // with the correct HTTP status; these components cover client-side rendering.
 
+/** Normalize a route path for aria-current matching (trailing slashes ignored). */
+export function normalizeRoutePath(pathname: string): string {
+  const bare = String(pathname || '/').split(/[?#]/)[0] || '/';
+  const p = bare.length > 1 ? bare.replace(/\/+$/, '') || '/' : bare;
+  return p === '/index.html' ? '/' : p;
+}
+
+/** 'page' when a header/nav/footer link targets the current route, otherwise undefined (attribute omitted). */
+export function ariaCurrentPage(href: string): 'page' | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return normalizeRoutePath(href) === normalizeRoutePath(window.location.pathname) ? 'page' : undefined;
+}
+
 const FOOTER_LINKS: Array<[string, string]> = [
   ['/', 'Home'],
   ['/pricing', 'Pricing'],
@@ -23,7 +36,7 @@ export const SiteFooter: React.FC<{ checkout?: boolean }> = ({ checkout }) => (
   <footer className="border-t border-[#E2E8F0] pt-3 text-center">
     <nav aria-label="Footer" className="flex flex-wrap justify-center gap-x-1">
       {(checkout ? FOOTER_LINKS.filter(([href]) => href === '/terms' || href === '/privacy') : FOOTER_LINKS).map(([href, label]) => (
-        <a key={href} href={href} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
+        <a key={href} href={href} aria-current={ariaCurrentPage(href)} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
           {label}
         </a>
       ))}
@@ -39,16 +52,17 @@ const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pri
         {checkoutHeader ? (
           <>
             <a href="/" className="inline-flex items-center min-h-[44px] text-[16px] font-semibold text-[#0F172A]">‹ Pay Demo Merchant</a>
+            <a href="/checkout" aria-current={ariaCurrentPage('/checkout')} className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-medium text-[#475569]">Sandbox Preview</a>
           </>
         ) : (
           <>
-            <a href="/" className="inline-flex items-center gap-2 min-h-[44px] text-[17px] font-bold text-[#0F172A]">
+            <a href="/" aria-current={ariaCurrentPage('/')} className="inline-flex items-center gap-2 min-h-[44px] text-[17px] font-bold text-[#0F172A]">
               <PiMarkIcon className="w-8 h-8" /> PegPay
             </a>
             {pricingHeader ? (
-              <a href="/" className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-semibold text-[#0F6B70]">← Back</a>
+              <a href="/" aria-current={ariaCurrentPage('/')} className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-semibold text-[#0F6B70]">← Back</a>
             ) : (
-              <a href="/pricing" className="inline-flex items-center min-h-[44px] text-[14px] font-medium text-[#475569]">Pricing</a>
+              <a href="/pricing" aria-current={ariaCurrentPage('/pricing')} className="inline-flex items-center min-h-[44px] text-[14px] font-medium text-[#475569]">Pricing</a>
             )}
           </>
         )}

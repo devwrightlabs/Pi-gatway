@@ -5,8 +5,8 @@ const router = Router();
 
 const EFFECTIVE_DATE = 'December 18, 2026';
 
-function renderLegalHtml(title: string, bodyHtml: string): string {
-  return renderPublicShell(title, bodyHtml);
+function renderLegalHtml(title: string, bodyHtml: string, currentPath: string): string {
+  return renderPublicShell(title, bodyHtml, undefined, undefined, currentPath);
 }
 
 const TERMS_HTML = `
@@ -98,11 +98,11 @@ const PRIVACY_HTML = `
 `;
 
 router.get('/terms', (_req, res) => {
-  res.status(200).type('html').send(renderLegalHtml('Terms of Service', TERMS_HTML));
+  res.status(200).type('html').send(renderLegalHtml('Terms of Service', TERMS_HTML, '/terms'));
 });
 
 router.get('/privacy', (_req, res) => {
-  res.status(200).type('html').send(renderLegalHtml('Privacy Policy', PRIVACY_HTML));
+  res.status(200).type('html').send(renderLegalHtml('Privacy Policy', PRIVACY_HTML, '/privacy'));
 });
 
 export { router as legalRouter };
