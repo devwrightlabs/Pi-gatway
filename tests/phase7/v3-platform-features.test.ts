@@ -629,7 +629,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
     it('/pricing and /refund disclose 1%, the Pi-billed Pro plan, and the 2% buffer, and explain refund handling', async () => {
       for (const get of [async (p: string) => (await request(app).get(p)).text, (p: string) => workerRes[p].body]) {
         const pricing = await get('/pricing');
-        expect(pricing).toContain('1%');
+        expect(pricing).toContain('0%');
         expect(pricing).toContain('$14.99 value in Pi / mo');
         expect(pricing).toContain('$14.99 USD value · paid in Pi');
         expect(pricing).not.toContain('$9.99/mo');
@@ -649,14 +649,20 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         expect(body).toContain('Pay Demo Merchant');
         expect(body).toContain('Sandbox Preview');
         expect(body).toContain('#F5EFE6');
-        expect(body).toContain('Item subtotal');
-        expect(body).toContain('$10.00 · 20.00 Pi');
-        expect(body).toContain('+2% volatility buffer');
-        expect(body).toContain('1% merchant platform fee');
-        expect(body).toContain('20.40 Pi');
-        expect(body).toContain("You're sending 20.40 Pi to Demo Merchant. You'll confirm it in your Pi Wallet.");
+        expect(body).toContain('Item price ($10.00 USD)');
+        expect(body).toContain('Price protection (2%)');
+        expect(body).toContain('0% per-transaction cut');
+        // Live quote: no hardcoded $0.50/Pi demo figures (20.00 / 20.40 Pi) in the server HTML.
+        expect(body).not.toContain('20.00 Pi');
+        expect(body).not.toContain('20.40 Pi');
+        expect(body).not.toContain('Demo rate');
+        expect(body).toContain('data-sandbox-quote');
+        expect(body).toContain('/sandbox-preview.js');
+        expect(body).toContain('Rate locked 1:30');
+        expect(body).toContain('Network fee (~0.01 Pi) · Paid separately to Pi Network');
+        expect(body).toContain('Live Pi feed unavailable');
         expect(body).toContain('>Cancel</a>');
-        expect(body).toContain('Send 20.40 Pi');
+        expect(body).toContain('Send — Pi');
         expect(body).toContain('#0F6B70');
         expect((body.match(/class="cta"/g) || []).length).toBe(1);
       }
@@ -664,7 +670,7 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
 
     it('/docs documents /sdk/v1/pipeg.js, POST /v1/quotes, POST /v1/charges and whsec_ webhook verification', async () => {
       for (const body of [(await request(app).get('/docs')).text, workerRes['/docs'].body]) {
-        for (const s of ['/sdk/v1/pipeg.js', 'PiPeg.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PiPeg-Signature']) {
+        for (const s of ['/sdk/v1/pipeg.js', 'PegPay.init({ publishableKey', 'POST /v1/quotes', 'POST /v1/charges', 'whsec_', 'X-PiPeg-Signature']) {
           expect(body).toContain(s);
         }
       }
@@ -691,12 +697,12 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         'client/src/components/SitePages.tsx',
         'client/src/components/ProUpgradeCard.tsx',
       ].map((f) => fs.readFileSync(path.resolve(__dirname, '../../', f), 'utf8')).join('\n');
-      for (const s of ['Pricing &amp; fees, upfront', '1%', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', "'/refund'"]) expect(src).toContain(s);
+      for (const s of ['Pricing &amp; fees, upfront', '0%', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '$49/mo', '+2%', "'/refund'"]) expect(src).toContain(s);
       expect(src).not.toContain('$9.99/mo');
       if (fs.existsSync(clientDist)) {
         const assetsDir = path.join(clientDist, 'assets');
         const js = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n');
-        for (const s of ['Pricing & fees, upfront', 'Free / Starter', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
+        for (const s of ['Pricing & fees, upfront', 'Starter', '$14.99 value in Pi / mo', '$14.99 USD value · paid in Pi', '+2%', '/refund', 'Page not found']) expect(js).toContain(s);
         expect(js).not.toContain('$9.99/mo');
         const workerAssets = fs.readFileSync(path.resolve(__dirname, '../../cloudflare/assets.js'), 'utf8');
         expect(workerAssets).toContain('Pricing & fees, upfront');

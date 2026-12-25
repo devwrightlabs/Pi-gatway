@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
+import React, { useEffect, useMemo, useState } from 'react';
+import { getPrice, getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
+import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 import { PiMarkIcon } from './Icons';
+import { DocsDropInBuilder } from './DocsDropInBuilder';
 
 // Public marketing / legal pages and the styled 404 view rendered by the SPA.
 // The server (Express + Cloudflare Worker) returns the same content as static HTML
@@ -14,13 +16,14 @@ const FOOTER_LINKS: Array<[string, string]> = [
   ['/terms', 'Terms'],
   ['/privacy', 'Privacy'],
   ['/refund', 'Refunds'],
+  ['/support', 'Support'],
 ];
 
 export const SiteFooter: React.FC = () => (
   <footer className="border-t border-[#E2E8F0] pt-3 text-center">
     <nav aria-label="Footer" className="flex flex-wrap justify-center gap-x-1">
       {FOOTER_LINKS.map(([href, label]) => (
-        <a key={href} href={href} className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
+        <a key={href} href={href} className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2 text-[13px] font-medium text-[#475569] hover:text-[#0F6B70]">
           {label}
         </a>
       ))}
@@ -63,7 +66,24 @@ export function useProPlanLabel(): string {
     getProPlanPricing()
       .then((res) => {
         const next = res.proPlan?.display;
-        if (!cancelled && next && next.includes('π')) setLabel(next);
+        if (!cancelled && next && (next.includes('π') || next.includes('Pi'))) setLabel(next.replace(/π/g, 'Pi'));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return label;
+}
+
+export function useStudioPlanLabel(): string {
+  const [label, setLabel] = useState('$49/mo');
+  useEffect(() => {
+    let cancelled = false;
+    getProPlanPricing()
+      .then((res) => {
+        const next = res.studioPlan?.display;
+        if (!cancelled && next && (next.includes('π') || next.includes('Pi'))) setLabel(next.replace(/π/g, 'Pi'));
       })
       .catch(() => {});
     return () => {
@@ -75,19 +95,24 @@ export function useProPlanLabel(): string {
 
 export const PricingCard: React.FC = () => {
   const proLabel = useProPlanLabel();
+  const studioLabel = useStudioPlanLabel();
   return (
-    <section aria-label="Pricing and fees" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 py-3 my-3 divide-y divide-[#E6DAC8]">
+    <section aria-label="Pricing and fees" data-pricing-card className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-5 pt-3 pb-5 my-3 divide-y divide-[#E6DAC8] overflow-visible">
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Free / Starter</strong><br /><span className="text-[13px] text-[#64748B]">Platform fee per completed payment</span></span>
-        <span className="font-semibold text-[#0F172A]">1%</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Starter</strong><br /><span className="text-[13px] text-[#64748B]">0% PegPay transaction fee · Unlimited Test Mode · 25 Live checkouts/mo</span></span>
+        <span className="font-semibold text-[#0F172A] whitespace-nowrap">Free</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro Plan</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE}</span></span>
-        <span className="font-semibold text-[#0F172A] text-right">{proLabel}</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Pro</strong><br /><span className="text-[13px] text-[#64748B]">{PRO_PLAN_SUBTITLE} · Unlimited Live checkouts &amp; branding</span></span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap">{proLabel}</span>
       </div>
       <div className="flex items-start justify-between gap-3 py-2 text-[14px]">
-        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate during checkout</span></span>
-        <span className="font-semibold text-[#0F172A]">+2%</span>
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Studio</strong><br /><span className="text-[13px] text-[#64748B]">$49 USD value · paid in Pi · Multi-app workspaces &amp; x402</span></span>
+        <span className="font-semibold text-[#0F172A] text-right whitespace-nowrap" data-studio-pi>{studioLabel}</span>
+      </div>
+      <div data-quote-protection-row className="flex items-start justify-between gap-3 pt-2 pb-1 text-[14px] leading-snug">
+        <span className="text-[#475569]"><strong className="text-[#0F172A]">Quote Protection</strong><br /><span className="text-[13px] text-[#64748B]">Volatility buffer applied to lock the Pi rate for 90s</span></span>
+        <span className="font-semibold text-[#0F172A] whitespace-nowrap">+2%</span>
       </div>
     </section>
   );
@@ -101,8 +126,8 @@ export const PricingPage: React.FC = () => {
     <p className="text-[15px] text-[#475569] mt-2">Every fee is shown here before you sign up. No hidden charges.</p>
     <PricingCard />
     <section className={cardCls}>
-      <h2 className={h2Cls}>Free / Starter — 1% per completed payment</h2>
-      <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes.</p>
+      <h2 className={h2Cls}>Pure SaaS Pricing — 0% PegPay transaction fee</h2>
+      <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99/mo · paid in Pi), or scale with Studio ($49/mo).</p>
       <h2 className={h2Cls}>Pro Plan — {proLabel}</h2>
       <p>An optional monthly plan priced and billed in Pi. {PRO_PLAN_SUBTITLE}. The Pi amount follows the live median exchange rate.</p>
       <h2 className={h2Cls}>Quote Protection — +2% volatility buffer</h2>
@@ -120,17 +145,18 @@ const Code: React.FC<{ children: string }> = ({ children }) => (
 export const DocsPage: React.FC = () => (
   <Shell>
     <h1 className="text-[26px] font-bold text-[#0F172A] leading-tight">Quickstart &amp; SDK docs</h1>
+    <DocsDropInBuilder />
     <section className={cardCls}>
       <h2 className={h2Cls}>1. Get your API keys</h2>
       <p>Sign in with Pi and open the Dev tab to create labeled test or live keys. Publishable keys (pk_*) are safe in browser code; secret keys (sk_*) stay on your server.</p>
-      <h2 className={h2Cls}>2. Browser SDK — /sdk/v1/pipeg.js</h2>
-      <Code>{"<script src=\"https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js\"></script>\nPiPeg.init({ publishableKey: 'pk_test_...' });\nPiPeg.pay({ usdAmount: 10, memo: 'Order #1234' });"}</Code>
+      <h2 className={h2Cls}>2. Browser SDK — /sdk/v1/pegpay.js</h2>
+      <Code>{"<script src=\"https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js\"></script>\nPegPay.init({ publishableKey: 'pk_test_...' });\nPegPay.pay({ usdAmount: 10, memo: 'Order #1234' });"}</Code>
       <h2 className={h2Cls}>3. Lock a quote — POST /v1/quotes</h2>
       <p>Send <code>usdAmount</code> with your key; the response includes the Pi amount with the +2% volatility buffer.</p>
       <h2 className={h2Cls}>4. Create a charge — POST /v1/charges</h2>
       <p>Send <code>quoteId</code>, then approve and complete the Pi payment server-side. Every payment is verified with Pi Network.</p>
       <h2 className={h2Cls}>5. Verify webhooks</h2>
-      <p>Verify the <code>X-PiPeg-Signature</code> header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
+      <p>Verify the <code>X-PegPay-Signature</code> (or <code>X-PiPeg-Signature</code>) header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
     </section>
   </Shell>
 );
@@ -151,11 +177,81 @@ export const RefundPolicyPage: React.FC = () => (
   </Shell>
 );
 
+const SANDBOX_USD = 10;
+
+/** Server-equivalent ceiling to micro-Pi (6 decimals), mirrors LandingQuotePreview. */
+function ceilMicroPiQuote(usd: number, rate: number, buffer: number): number {
+  const cents = Math.round(usd * 100);
+  const micro = ((cents / 100) * (1 + buffer) / rate) * 1_000_000;
+  return Math.ceil(Math.round(micro * 1e6) / 1e6) / 1_000_000;
+}
+
+function formatQuoteSource(source: string): string {
+  const m = source.match(/^median\((.+)\)$/);
+  return (m ? m[1].split(',') : [source])
+    .map((s) => {
+      const k = s.trim().toLowerCase();
+      return k === 'gateio' ? 'Gate.io' : k === 'okx' ? 'OKX' : k === 'bitget' ? 'Bitget' : s.trim();
+    })
+    .join(' · ');
+}
+
 export const SandboxCheckoutPreviewPage: React.FC = () => {
   const [feedback, setFeedback] = useState<string | null>(null);
-  const base = 20;
-  const buffer = 0.4;
-  const total = (base + buffer).toFixed(2);
+  const [rate, setRate] = useState<number | null>(null);
+  const [source, setSource] = useState<string | null>(null);
+  const [state, setState] = useState<'loading' | 'live' | 'unavailable'>('loading');
+
+  // Same live feed + math as the homepage live quote preview: base = ceil($10 / rate),
+  // total = ceil($10 * 1.02 / rate) in micro-Pi, reconciled to 2 decimals.
+  useEffect(() => {
+    let cancelled = false;
+    let timedOut = false;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      try { ctrl?.abort(); } catch { /* ignore */ }
+      if (!cancelled) setState('unavailable');
+    }, 8000);
+    getPrice(ctrl?.signal)
+      .then((res) => {
+        if (cancelled || timedOut) return;
+        window.clearTimeout(timer);
+        const r = res.piUsdRate ?? res.priceUsd ?? null;
+        if (r && isFinite(r) && r > 0) {
+          setRate(r);
+          setSource(res.source ?? null);
+          setState('live');
+        } else {
+          setState('unavailable');
+        }
+      })
+      .catch(() => {
+        if (cancelled || timedOut) return;
+        window.clearTimeout(timer);
+        setState('unavailable');
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const quote = useMemo(() => {
+    if (state !== 'live' || !rate) return null;
+    return reconcilePiDisplay(ceilMicroPiQuote(SANDBOX_USD, rate, 0), ceilMicroPiQuote(SANDBOX_USD, rate, 0.02));
+  }, [state, rate]);
+
+  const base = quote ? quote.base + ' Pi' : '— Pi';
+  const protection = quote ? '+' + quote.protection + ' Pi' : '— Pi';
+  const total = quote ? quote.total + ' Pi' : '— Pi';
+  const rateLine =
+    quote && rate
+      ? '1 Pi = $' + rate.toFixed(4) + (source ? ' · ' + formatQuoteSource(source) : '') + ' · Live median rate'
+      : state === 'unavailable'
+        ? 'Live Pi rate temporarily unavailable'
+        : 'Fetching live Pi rate…';
+
   return (
     <Shell checkoutHeader>
       <h1 className="text-[22px] font-bold text-[#0F172A]">Checkout preview</h1>
@@ -163,21 +259,39 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         <span className="px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[12px] font-bold">Sandbox Preview</span>{' '}
         Demo only — no Pi is sent and no live funds move.
       </p>
-      <section aria-label="Payment summary" className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3 divide-y divide-[#E6DAC8]">
-        <p className="pb-2 text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag</p>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item subtotal</span><span className="font-semibold">$10.00 · {base.toFixed(2)} Pi</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">+2% volatility buffer</span><span className="font-semibold">+{buffer.toFixed(2)} Pi</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">1% merchant platform fee<br /><span className="text-[13px] text-[#64748B]">Paid by the merchant, not added to your total</span></span><span className="font-semibold">1%</span></div>
-        <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span>{total} Pi</span></div>
+      <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3">
+        <div className="flex items-start justify-between gap-2 pb-1">
+          <p className="text-[13px] font-semibold text-[#64748B]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
+          <span data-sandbox-lock className="shrink-0 px-2.5 py-1 rounded-full bg-white border border-[#E6DAC8] text-[#0F6B70] text-[12px] font-semibold whitespace-nowrap">Rate locked 1:30</span>
+        </div>
+        <p className="text-[13px] text-[#64748B] mb-2 tabular-nums" data-sandbox-rate>{rateLine}</p>
+        {state === 'unavailable' && (
+          <p id="sandbox-fallback" data-sandbox-fallback role="status" className="mb-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
+            Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.
+          </p>
+        )}
+        <div className="divide-y divide-[#E6DAC8]">
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price ($10.00 USD)</span><span className="font-semibold tabular-nums" data-sandbox-base>{base}</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#64748B]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums" data-sandbox-protection>{protection}</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#64748B]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
+          <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span className="tabular-nums" data-sandbox-total>{total}</span></div>
+        </div>
+        <p className="text-[13px] text-[#64748B] mt-2" data-sandbox-network-fee>{NETWORK_FEE_NOTE}</p>
       </section>
-      <p className="text-[15px] text-[#475569]">You're sending {total} Pi to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+      <p className="text-[15px] text-[#475569]">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
         <button
           type="button"
-          onClick={() => setFeedback('Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.')}
+          onClick={() =>
+            setFeedback(
+              quote
+                ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'
+                : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
+            )
+          }
           className="mt-2 w-full min-h-[52px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold"
         >
-          Send {total} Pi
+          Send {total}
         </button>
         <a href="/" className="flex items-center justify-center w-full min-h-[44px] text-[15px] font-medium text-[#475569]">Cancel</a>
       </div>

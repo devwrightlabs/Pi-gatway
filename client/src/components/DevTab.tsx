@@ -14,41 +14,104 @@ import {
   deleteAlertChannel,
   sendTestAlert,
   listAlertFeed,
+  listCheckoutLinks,
+  getPiAppConfig,
+  savePiAppConfig,
+  clearPiAppKey,
+  verifyPiAppKey,
+  type MerchantPiAppStatus,
   type WebhookDeliveryRow,
   type ApiKey,
   type ScopedKeyResult,
   type IssuedKeys,
   type AlertChannel,
   type AlertEventRow,
+  type CheckoutLink,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
-import { CopyIcon } from './Icons';
+import { BottomSheet, ConfirmSheet } from './BottomSheet';
+import {
+  BellIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CodeIcon,
+  CopyIcon,
+  KeyIcon,
+  PlugIcon,
+  TerminalIcon,
+  WebhookIcon,
+} from './Icons';
+
+export type DevSection = 'hub' | 'piapp' | 'keys' | 'embed' | 'webhooks' | 'plugins' | 'alerts' | 'advanced';
+
+function fmtUsed(ts?: number | null): string {
+  if (!ts) return 'Never used';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'Used just now';
+  if (diffMin < 60) return `Used ${diffMin}m ago`;
+  return `Used ${new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
 
 export const DevTab: React.FC<{
   mode?: 'test' | 'live';
-  initialSubTab?: 'keys' | 'webhooks' | 'x402' | 'plugins' | 'alerts';
+  initialSection?: DevSection;
+  initialEmbedSlug?: string;
   onToast: (msg: string) => void;
-}> = ({ mode = 'test', initialSubTab = 'keys', onToast }) => {
-  const [subTab, setSubTab] = useState<'keys' | 'webhooks' | 'x402' | 'plugins' | 'alerts'>(initialSubTab);
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [webhookSecret, setWebhookSecret] = useState('');
-  const [deliveries, setDeliveries] = useState<WebhookDeliveryRow[]>([]);
-  const [keys, setKeys] = useState<ApiKey[]>([]);
-  const [revealedKey, setRevealedKey] = useState<ScopedKeyResult | null>(null);
-  const [revealedPair, setRevealedPair] = useState<IssuedKeys | null>(null);
+  onGoToLinks?: () => void;
+}> = ({ mode = 'test', initialSection = 'hub', initialEmbedSlug = '', onToast, onGoToLinks }) => {
+  const [section, setSection] = useState<DevSection>(initialSection);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Scoped key creation form
+  // Data
+  const [keys, setKeys] = useState<ApiKey[]>([]);
+  const [links, setLinks] = useState<CheckoutLink[]>([]);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [showWhSecret, setShowWhSecret] = useState(false);
+  const [deliveries, setDeliveries] = useState<WebhookDeliveryRow[]>([]);
+  const [channels, setChannels] = useState<AlertChannel[]>([]);
+  const [alertFeed, setAlertFeed] = useState<AlertEventRow[]>([]);
+  const [piApp, setPiApp] = useState<MerchantPiAppStatus | null>(null);
+  const [piAppIdInput, setPiAppIdInput] = useState('');
+  const [piOriginsInput, setPiOriginsInput] = useState('');
+  const [piKeyMode, setPiKeyMode] = useState<'test' | 'live'>(mode);
+  const [piKeyInput, setPiKeyInput] = useState('');
+  const [piAppSaving, setPiAppSaving] = useState(false);
+  const [piAppMsg, setPiAppMsg] = useState<string | null>(null);
+
+  // API Key Sheets & Confirmations
+  const [createKeyOpen, setCreateKeyOpen] = useState(false);
   const [keyLabel, setKeyLabel] = useState('');
   const [keyEnv, setKeyEnv] = useState<'test' | 'live'>(mode);
   const [keyType, setKeyType] = useState<'publishable' | 'secret' | 'pair'>('publishable');
   const [creatingKey, setCreatingKey] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
+
+  const [revealedKey, setRevealedKey] = useState<ScopedKeyResult | null>(null);
+  const [revealedPair, setRevealedPair] = useState<IssuedKeys | null>(null);
+  const [selectedKey, setSelectedKey] = useState<ApiKey | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'rotate' | 'revoke'; key: ApiKey } | null>(null);
+  const [keyActionBusy, setKeyActionBusy] = useState(false);
+
+  // Embed state (Preview-first, raw code tucked behind "View code")
+  const [selectedSlug, setSelectedSlug] = useState(initialEmbedSlug);
+  const [buttonLabel, setButtonLabel] = useState('Pay with Pi');
+  const [showEmbedCode, setShowEmbedCode] = useState(false);
+
+  // Webhooks / Alerts / Advanced state
   const [webhookError, setWebhookError] = useState<string | null>(null);
+  const [addAlertOpen, setAddAlertOpen] = useState(false);
+  const [alertType, setAlertType] = useState<'telegram' | 'discord' | 'push'>('discord');
+  const [alertLabel, setAlertLabel] = useState('');
+  const [alertTarget, setAlertTarget] = useState('');
   const [alertErrors, setAlertErrors] = useState<{ label?: string; target?: string; form?: string }>({});
 
-  // Signature verifier state
+  const [x402Price, setX402Price] = useState('0.25');
+  const [x402Status, setX402Status] = useState<number | null>(null);
+  const [x402Result, setX402Result] = useState<Record<string, unknown> | null>(null);
+  const [x402Busy, setX402Busy] = useState(false);
+
   const [sigPayload, setSigPayload] = useState(
     JSON.stringify({ event: 'charge.completed', chargeId: 'chg_demo_1', timestamp: Date.now() }),
   );
@@ -56,23 +119,13 @@ export const DevTab: React.FC<{
   const [sigHeader, setSigHeader] = useState('');
   const [sigResult, setSigResult] = useState<{ valid?: boolean; reason?: string } | null>(null);
 
-  // x402 tester state
-  const [x402Price, setX402Price] = useState('0.25');
-  const [x402Status, setX402Status] = useState<number | null>(null);
-  const [x402Result, setX402Result] = useState<Record<string, unknown> | null>(null);
-  const [x402Busy, setX402Busy] = useState(false);
-
-  // Alerts state
-  const [channels, setChannels] = useState<AlertChannel[]>([]);
-  const [alertFeed, setAlertFeed] = useState<AlertEventRow[]>([]);
-  const [alertType, setAlertType] = useState<'telegram' | 'discord' | 'push'>('discord');
-  const [alertLabel, setAlertLabel] = useState('');
-  const [alertTarget, setAlertTarget] = useState('');
-  const [pushEnabled, setPushEnabled] = useState(false);
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   useEffect(() => {
-    setSubTab(initialSubTab);
-  }, [initialSubTab]);
+    if (initialEmbedSlug) setSelectedSlug(initialEmbedSlug);
+  }, [initialEmbedSlug]);
 
   useEffect(() => {
     setKeyEnv(mode);
@@ -82,172 +135,132 @@ export const DevTab: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [wh, ks, ch, fd] = await Promise.all([
+      const [wh, ks, ch, fd, lks, appCfg] = await Promise.all([
         listWebhooks(),
         listKeys(),
         listAlertChannels(),
         listAlertFeed(),
+        listCheckoutLinks(mode).catch(() => ({ checkoutLinks: [] as CheckoutLink[] })),
+        getPiAppConfig().catch(() => ({ piApp: null as MerchantPiAppStatus | null })),
       ]);
       setWebhookUrl(wh.webhookUrl ?? '');
       setWebhookSecret(wh.webhookSecret ?? '');
-      if (wh.webhookSecret) setSigSecret((prev) => prev || wh.webhookSecret!);
-      setDeliveries(wh.deliveries);
-      setKeys(ks.keys);
-      setChannels(ch.channels);
-      setAlertFeed(fd.events);
+      setDeliveries(wh.deliveries ?? []);
+      setKeys(ks.keys ?? []);
+      setChannels(ch.channels ?? []);
+      setAlertFeed(fd.events ?? []);
+      setLinks(lks.checkoutLinks ?? []);
+      if (appCfg?.piApp) {
+        setPiApp(appCfg.piApp);
+        setPiAppIdInput(appCfg.piApp.piAppId ?? '');
+        setPiOriginsInput((appCfg.piApp.allowedOrigins ?? []).join(', '));
+      }
+      if (lks.checkoutLinks.length > 0 && !selectedSlug) {
+        setSelectedSlug(lks.checkoutLinks[0].slug);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load developer tools.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [mode, selectedSlug]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  const copyText = (text: string, msg: string) => {
-    navigator.clipboard?.writeText(text);
-    onToast(msg);
+  const copyText = async (text: string, msg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast(msg);
+    } catch {
+      onToast('Copy not supported in this browser');
+    }
   };
 
-  const handleCreateScopedKey = async (e: React.FormEvent) => {
+  const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    setKeyError(null);
-    if (keyLabel.length > 64) {
-      setKeyError('Key label must be 64 characters or fewer.');
-      return;
-    }
     setCreatingKey(true);
+    setKeyError(null);
     try {
       const res = await createScopedKey({
-        label: keyLabel.trim() || undefined,
+        label: keyLabel.trim() || `${keyEnv === 'live' ? 'Live' : 'Test'} ${keyType}`,
         env: keyEnv,
         keyType,
       });
-      if (res.key) {
-        setRevealedKey(res.key);
-        setRevealedPair(null);
-      } else if (res.keys) {
+      if (res.keys) {
         setRevealedPair(res.keys);
         setRevealedKey(null);
+      } else if (res.key) {
+        setRevealedKey(res.key);
+        setRevealedPair(null);
       }
       setKeyLabel('');
-      onToast('API key created (copy once above)');
+      setCreateKeyOpen(false);
+      onToast('API key created');
       await load();
     } catch (err) {
-      setKeyError(err instanceof Error ? err.message : 'Could not create key');
+      setKeyError(err instanceof Error ? err.message : 'Could not create API key');
     } finally {
       setCreatingKey(false);
     }
   };
 
-  const handleRotate = async (id: string) => {
+  const handleConfirmedKeyAction = async () => {
+    if (!confirmAction) return;
+    setKeyActionBusy(true);
     try {
-      const res = await rotateApiKey(id);
-      setRevealedKey(res.key);
-      setRevealedPair(null);
-      onToast('Key rotated — old key revoked');
+      if (confirmAction.kind === 'rotate') {
+        const res = await rotateApiKey(confirmAction.key.id);
+        setRevealedKey(res.key);
+        setRevealedPair(null);
+        onToast('Key rotated');
+      } else {
+        await revokeKey(confirmAction.key.id);
+        onToast('Key revoked');
+      }
+      setConfirmAction(null);
+      setSelectedKey(null);
       await load();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not rotate key');
+      onToast(err instanceof Error ? err.message : 'Key action failed');
+    } finally {
+      setKeyActionBusy(false);
     }
   };
 
-  const handleRevoke = async (id: string) => {
-    try {
-      await revokeKey(id);
-      onToast('Key revoked');
-      await load();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not revoke key');
-    }
-  };
-
-  const saveWebhookUrl = async (e: React.FormEvent) => {
+  const handleSaveWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
-    setWebhookError(null);
-    const url = webhookUrl.trim();
-    if (url && !/^https:\/\/[^\s/]+/i.test(url)) {
-      setWebhookError('Enter a valid HTTPS webhook URL (https://...), or leave it empty to disable.');
+    if (!webhookUrl.trim()) {
+      setWebhookError('Enter your HTTPS webhook endpoint URL.');
       return;
     }
+    setWebhookError(null);
     try {
-      await updateWebhookConfig(url || null);
-      onToast('Webhook URL saved');
+      await updateWebhookConfig(webhookUrl.trim());
+      onToast('Webhook saved');
       await load();
     } catch (err) {
-      setWebhookError(err instanceof Error ? err.message : 'Invalid or blocked webhook URL');
+      setWebhookError(err instanceof Error ? err.message : 'Could not save webhook');
     }
   };
 
-  const handleRetry = async (id: string) => {
-    try {
-      const res = await retryWebhook(id);
-      onToast(res.delivered ? 'Webhook delivered' : 'Retry logged (see status)');
-      await load();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Retry failed');
-    }
-  };
-
-  const handleSignSample = async () => {
-    try {
-      const res = await verifyWebhookSignature({ mode: 'sign', payload: sigPayload, secret: sigSecret || webhookSecret });
-      if (res.signature) setSigHeader(res.signature);
-      setSigResult(null);
-      onToast('HMAC-SHA256 signature generated');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not sign payload');
-    }
-  };
-
-  const handleVerify = async () => {
-    try {
-      const res = await verifyWebhookSignature({
-        mode: 'verify',
-        payload: sigPayload,
-        signature: sigHeader,
-        secret: sigSecret || webhookSecret,
-        maxSkewSeconds: 300,
-      });
-      setSigResult(res);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Verification failed');
-    }
-  };
-
-  const handleX402 = async (action: 'challenge' | 'simulate_and_verify') => {
-    setX402Busy(true);
-    try {
-      const priceUsd = parseFloat(x402Price) || 0.25;
-      const chargeId =
-        action === 'simulate_and_verify'
-          ? ((x402Result?.paymentRequired as { chargeId?: string } | undefined)?.chargeId ?? undefined)
-          : undefined;
-      const res = await runX402Test({ priceUsd, mode, action, chargeId });
-      setX402Status(res.status);
-      setX402Result(res.data);
-      onToast(res.status === 402 ? '402 Payment Required challenge received' : res.status === 200 ? '200 OK — X-Payment-Settled: true' : `HTTP ${res.status}`);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'x402 test failed');
-    } finally {
-      setX402Busy(false);
-    }
-  };
-
-  const handleAddAlertChannel = async (e: React.FormEvent) => {
+  const handleCreateAlert = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: { label?: string; target?: string } = {};
-    if (!alertLabel.trim()) errs.label = 'Enter a channel label.';
-    if (!alertTarget.trim()) errs.target = alertType === 'discord' ? 'Enter your Discord webhook URL.' : alertType === 'telegram' ? 'Enter the Telegram bot token and chat ID.' : 'Enter the push channel target.';
-    else if (alertType === 'discord' && !/^https:\/\//i.test(alertTarget.trim())) errs.target = 'Discord webhook URL must start with https://.';
+    if (!alertLabel.trim()) errs.label = 'Enter a channel name.';
+    if (alertType !== 'push' && !alertTarget.trim()) errs.target = 'Enter the webhook URL or chat ID.';
     setAlertErrors(errs);
     if (errs.label || errs.target) return;
     try {
-      await createAlertChannel({ type: alertType, label: alertLabel.trim(), target: alertTarget.trim() });
+      await createAlertChannel({
+        type: alertType,
+        label: alertLabel.trim(),
+        target: alertType === 'push' ? 'in-app' : alertTarget.trim(),
+      });
       setAlertLabel('');
       setAlertTarget('');
+      setAddAlertOpen(false);
       onToast('Alert channel added');
       await load();
     } catch (err) {
@@ -255,564 +268,966 @@ export const DevTab: React.FC<{
     }
   };
 
-  const handleEnableBrowserPush = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      onToast('Browser notifications not supported here');
-      return;
-    }
-    const perm = await Notification.requestPermission();
-    if (perm === 'granted') {
-      setPushEnabled(true);
-      await createAlertChannel({ type: 'push', label: 'This Browser', target: 'browser-notification-api' });
-      onToast('Browser push alerts enabled');
-      await load();
-    } else {
-      onToast('Notification permission declined');
-    }
-  };
-
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://pi-gateway-app.pages.dev';
-  const activePubKey = keys.find((k) => k.key_type === 'public' && k.status === 'active');
-  const sdkKeyPlaceholder = revealedKey?.keyType === 'public'
-    ? revealedKey.rawKey
-    : revealedPair?.publicKey
-      ? revealedPair.publicKey
-      : activePubKey
-        ? `${activePubKey.key_prefix}...`
-        : 'pk_test_YOUR_KEY';
+  const activeEmbedLink = links.find((l) => l.slug === selectedSlug) ?? links[0] ?? null;
+  const embedUrl = activeEmbedLink ? `${origin}/pay/${activeEmbedLink.slug}` : `${origin}/pay/your-link`;
+  const embedSnippet = `<!-- PegPay Payment Button -->
+<a href="${embedUrl}" style="display:inline-flex;align-items:center;justify-content:center;padding:12px 20px;border-radius:12px;background:#0F6B70;color:#FFFFFF;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-weight:600;text-decoration:none;">
+  ${buttonLabel || 'Pay with Pi'}
+</a>
+<script src="${origin}/sdk/v1/pegpay.js" async></script>`;
 
-  const scriptSnippet = `<script src="${origin}/sdk/v1/pipeg.js"></script>
-<div id="pi-pay-btn"></div>
-<script>
-  PiPeg.init({ publishableKey: '${sdkKeyPlaceholder}', apiBase: '${origin}' });
-  PiPeg.mountButton('#pi-pay-btn', { usdAmount: 19.99, label: 'Pay $19.99 with Pi' });
-</script>`;
+  const activeKeysCount = keys.filter((k) => k.status === 'active').length;
+  const lastDeliveryStatus = deliveries[0]?.status ?? 'No deliveries yet';
 
-  const esmSnippet = `import PegPay from '@devwrightlabs/pipeg-sdk';
-PiPeg.init({ publishableKey: '${sdkKeyPlaceholder}', apiBase: '${origin}' });
-await PiPeg.pay({ usdAmount: 19.99, customerHandle: '@pioneer' });`;
+  if (loading) return <LoadingSkeleton variant="list" />;
+  if (error) return <ErrorState title="Could not load Developers" message={error} onRetry={load} />;
 
-  const x402Snippet = `import { pipegX402 } from '@devwrightlabs/pipeg-x402';
-app.get('/api/agent-feed', pipegX402({
-  secretKey: process.env.PIPEG_SECRET_KEY,
-  priceUsd: 0.25,
-  apiBase: '${origin}',
-}), (req, res) => res.json({ unlocked: true }));`;
+  // ── Hub View (1px Inset List — Progressive Disclosure) ────────────────────
+  if (section === 'hub') {
+    const piKeyStatus = piApp?.liveKeyConfigured || piApp?.testKeyConfigured
+      ? `${piApp.liveKeyConfigured ? 'Live ' + (piApp.liveKeyMasked ?? 'set') : 'Live unset'} · ${piApp.testKeyConfigured ? 'Test ' + (piApp.testKeyMasked ?? 'set') : 'Test unset'}`
+      : 'Connect your Pi Developer Portal key for direct settlement';
+
+    const hubRows: Array<{
+      key: DevSection;
+      label: string;
+      status: string;
+      icon: React.ReactNode;
+    }> = [
+      {
+        key: 'embed',
+        label: 'Embed Pay with Pi button',
+        status: links.length > 0 ? 'Live preview · /sdk/v1/pegpay.js one-tap copy' : 'Preview & copy 1-line pegpay.js embed',
+        icon: <CodeIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'piapp',
+        label: 'Connect your Pi Developer Portal app',
+        status: piKeyStatus,
+        icon: <PlugIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'webhooks',
+        label: 'Auto-confirm orders with webhooks',
+        status: webhookUrl ? `Endpoint set · ${lastDeliveryStatus}` : 'Dual X-PegPay-Signature + whsec_ secret',
+        icon: <WebhookIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'keys',
+        label: 'Manage Live & Sandbox keys',
+        status: `${activeKeysCount} active ${activeKeysCount === 1 ? 'key' : 'keys'}`,
+        icon: <KeyIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'plugins',
+        label: 'Store plugins',
+        status: 'WooCommerce & Shopify setup',
+        icon: <PlugIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'alerts',
+        label: 'Payment alerts',
+        status: `${channels.length} ${channels.length === 1 ? 'channel' : 'channels'} connected`,
+        icon: <BellIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+      {
+        key: 'advanced',
+        label: 'Advanced tools',
+        status: 'x402 micro-payments & signature verifier',
+        icon: <TerminalIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />,
+      },
+    ];
+
+    return (
+      <div className="space-y-4">
+        <div className="px-0.5">
+          <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)]">Developers</h1>
+          <p className="text-[13px] text-[var(--pp-ink-muted)] mt-0.5">
+            Drop-in Pi payments, encrypted key vault, and webhooks.
+          </p>
+        </div>
+
+        {/* Proactive Setup Status Nudge */}
+        <section
+          aria-label="Developer next step"
+          className="rounded-2xl bg-[#E6F4F4] border border-[var(--pp-accent-teal)]/25 px-4 py-3.5 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-[var(--pp-accent-teal)] leading-snug">
+              Next step: copy your 1-line embed — test live on sandbox.minepi.com
+            </p>
+            <p className="text-[12px] text-[var(--pp-ink-secondary)] mt-0.5">
+              Zero boilerplate with /sdk/v1/pegpay.js and AES-256-GCM key isolation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(embedSnippet);
+                onToast('1-line embed copied');
+              } catch {
+                setSection('embed');
+              }
+            }}
+            className="min-h-[44px] px-3.5 rounded-xl bg-white text-[var(--pp-accent-teal)] border border-[var(--pp-accent-teal)]/30 text-[13px] font-semibold shrink-0 hover:bg-[#F0FDFA] transition"
+          >
+            Copy 1-line embed ›
+          </button>
+        </section>
+
+        <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+          {hubRows.map((row) => (
+            <button
+              key={row.key}
+              type="button"
+              onClick={() => setSection(row.key)}
+              className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--pp-bg-warm)] flex items-center justify-center shrink-0">
+                  {row.icon}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">{row.label}</p>
+                  <p className="text-[13px] text-[var(--pp-ink-muted)] truncate mt-0.5">{row.status}</p>
+                </div>
+              </div>
+              <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)] shrink-0" />
+            </button>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  // ── Detail Header with Back Chevron ───────────────────────────────────────
+  const sectionTitles: Record<Exclude<DevSection, 'hub'>, string> = {
+    piapp: 'Pi Developer Portal Vault',
+    keys: 'API keys',
+    embed: 'Embed button',
+    webhooks: 'Webhooks',
+    plugins: 'Store plugins',
+    alerts: 'Payment alerts',
+    advanced: 'Advanced tools',
+  };
 
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-[16px] font-semibold text-[#0F172A]">Developer Platform</h2>
-        <p className="text-[13px] text-[#64748B]">API keys, drop-in SDK, x402, plugins &amp; alerts.</p>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setSection('hub')}
+          className="min-h-[44px] px-2 -ml-2 inline-flex items-center gap-1 text-[14px] font-semibold text-[var(--pp-accent-teal)]"
+        >
+          <ChevronLeftIcon className="w-5 h-5" />
+          <span>Developers</span>
+        </button>
       </div>
 
-      {/* Wrap-safe sub-tabs for 375px phones */}
-      <div className="flex flex-wrap gap-1.5">
-        {(
-          [
-            ['keys', 'Keys & SDK'],
-            ['webhooks', 'Webhooks'],
-            ['x402', 'x402'],
-            ['plugins', 'Plugins'],
-            ['alerts', 'Alerts'],
-          ] as const
-        ).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setSubTab(k)}
-            className={`min-h-[38px] px-3 rounded-xl text-[12px] font-semibold transition ${
-              subTab === k
-                ? 'bg-[#0F6B70] text-white'
-                : 'bg-white border border-[#E2E8F0] text-[#475569]'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)] px-0.5">
+        {sectionTitles[section]}
+      </h1>
 
-      {loading ? (
-        <LoadingSkeleton variant="list" />
-      ) : error ? (
-        <ErrorState title="Could not load developer data" message={error} onRetry={load} />
-      ) : subTab === 'keys' ? (
+      {/* ── API KEYS DETAIL (List First, Create & Confirm Sheets) ──────────── */}
+      {section === 'piapp' && (
         <div className="space-y-4">
-          {/* One-time reveal banner */}
-          {revealedKey && (
-            <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[13px] font-bold text-[#0F172A]">Copy once — never shown again</p>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#0F6B70] text-white uppercase">
-                  {revealedKey.env} · {revealedKey.keyType === 'public' ? 'pk' : 'sk'}
-                </span>
+          <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+            <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)]">
+              Direct buyer → merchant settlement (AES-256-GCM vault)
+            </p>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Connect your own Pi Developer Portal API key so payments settle directly into your Pi app wallet with zero commingling. Keys are encrypted at rest and never returned in plaintext.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1 text-[12px]">
+              <div className="rounded-xl bg-white border border-[var(--pp-bg-warm-border)] px-3 py-2">
+                <p className="text-[var(--pp-ink-muted)]">Sandbox (Test) key</p>
+                <p className="font-semibold text-[var(--pp-ink-primary)] font-mono mt-0.5">
+                  {piApp?.testKeyConfigured ? (piApp.testKeyMasked ?? 'Configured') : 'Not connected'}
+                </p>
               </div>
-              <p className="text-[11px] font-mono break-all bg-white border border-[#E2E8F0] rounded-xl p-2.5 text-[#0F172A]">
-                {revealedKey.rawKey}
-              </p>
-              <button
-                type="button"
-                onClick={() => copyText(revealedKey.rawKey, 'API key copied')}
-                className="w-full min-h-[42px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold flex items-center justify-center gap-1.5"
-              >
-                <CopyIcon className="w-4 h-4" />
-                Copy key
-              </button>
-            </section>
-          )}
-
-          {revealedPair && (
-            <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 space-y-2.5">
-              <p className="text-[13px] font-bold text-[#0F172A]">New key pair — copy once</p>
-              <div className="space-y-1">
-                <p className="text-[11px] font-semibold text-[#64748B]">Publishable (pk_*)</p>
-                <p className="text-[11px] font-mono break-all bg-white border border-[#E2E8F0] rounded-xl p-2">{revealedPair.publicKey}</p>
-                <button
-                  type="button"
-                  onClick={() => copyText(revealedPair.publicKey, 'Publishable key copied')}
-                  className="text-[12px] font-semibold text-[#0F6B70]"
-                >
-                  Copy publishable key
-                </button>
+              <div className="rounded-xl bg-white border border-[var(--pp-bg-warm-border)] px-3 py-2">
+                <p className="text-[var(--pp-ink-muted)]">Mainnet (Live) key</p>
+                <p className="font-semibold text-[var(--pp-ink-primary)] font-mono mt-0.5">
+                  {piApp?.liveKeyConfigured ? (piApp.liveKeyMasked ?? 'Configured') : 'Not connected'}
+                </p>
               </div>
-              <div className="space-y-1">
-                <p className="text-[11px] font-semibold text-[#64748B]">Secret (sk_* — server only)</p>
-                <p className="text-[11px] font-mono break-all bg-white border border-[#E2E8F0] rounded-xl p-2">{revealedPair.secretKey}</p>
-                <button
-                  type="button"
-                  onClick={() => copyText(revealedPair.secretKey, 'Secret key copied')}
-                  className="text-[12px] font-semibold text-[#0F6B70]"
-                >
-                  Copy secret key
-                </button>
-              </div>
-            </section>
-          )}
-
-          {/* Create Scoped Key Form (Non-destructive!) */}
-          <form onSubmit={handleCreateScopedKey} className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
-            <p className="text-[14px] font-semibold text-[#0F172A]">Generate API key</p>
-            <input
-              type="text"
-              value={keyLabel}
-              onChange={(e) => setKeyLabel(e.target.value)}
-              placeholder="Label (e.g. Storefront Web, Backend Worker)"
-              maxLength={64}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
-            />
-            <p className="text-[12px] text-[#64748B]">Label is optional — we'll name the key for you if left blank.</p>
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={keyEnv}
-                onChange={(e) => setKeyEnv(e.target.value as 'test' | 'live')}
-                className="min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
-              >
-                <option value="test">Test Mode</option>
-                <option value="live">Live Mode</option>
-              </select>
-              <select
-                value={keyType}
-                onChange={(e) => setKeyType(e.target.value as 'publishable' | 'secret' | 'pair')}
-                className="min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
-              >
-                <option value="publishable">Publishable (pk_*)</option>
-                <option value="secret">Secret (sk_*)</option>
-                <option value="pair">Key Pair (pk + sk)</option>
-              </select>
             </div>
-            <FieldError message={keyError} />
-            <button
-              type="submit"
-              disabled={creatingKey}
-              className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold disabled:opacity-60"
-            >
-              {creatingKey ? 'Generating...' : 'Create API key (keeps existing keys active)'}
-            </button>
-          </form>
-
-          {/* Existing keys list */}
-          <div className="space-y-2">
-            <h3 className="text-[14px] font-semibold text-[#0F172A]">Your API keys</h3>
-            {keys.length === 0 ? (
-              <EmptyState icon={<span className="text-[20px]">✦</span>} title="No API keys" description="Generate a publishable or secret key above." />
-            ) : (
-              keys.map((k) => (
-                <div key={k.id} className="rounded-xl bg-white border border-[#E2E8F0] p-3.5 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[13px] font-semibold text-[#0F172A] truncate">
-                        {k.label || (k.key_type === 'public' ? 'Publishable Key' : 'Secret Key')}
-                      </p>
-                      <p className="text-[12px] font-mono text-[#475569]">{k.key_prefix}••••••••</p>
-                      <p className="text-[11px] text-[#64748B] mt-0.5">
-                        {(k.env ?? (k.key_prefix.includes('_live_') ? 'live' : 'test')).toUpperCase()} · {k.key_type === 'public' ? 'Publishable' : 'Secret'}
-                        {k.last_used_at ? ` · Used ${new Date(k.last_used_at).toLocaleDateString()}` : ' · Never used'}
-                      </p>
-                    </div>
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${k.status === 'active' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#F1F5F9] text-[#64748B]'}`}>
-                      {k.status}
-                    </span>
-                  </div>
-                  {k.status === 'active' && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleRotate(k.id)}
-                        className="flex-1 min-h-[36px] rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-[12px] font-semibold text-[#0F6B70]"
-                      >
-                        Rotate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRevoke(k.id)}
-                        className="flex-1 min-h-[36px] rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
-                      >
-                        Revoke
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Embeddable JS SDK Quickstart */}
-          <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[14px] font-semibold text-[#0F172A]">Drop-in JS SDK (/sdk/v1/pipeg.js)</p>
-              <button
-                type="button"
-                onClick={() => copyText(scriptSnippet, 'Script snippet copied')}
-                className="text-[12px] font-semibold text-[#0F6B70]"
-              >
-                Copy HTML
-              </button>
-            </div>
-            <pre className="text-[11px] font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-3 overflow-x-auto whitespace-pre-wrap break-all text-[#0F172A]">
-              {scriptSnippet}
-            </pre>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <p className="text-[13px] font-semibold text-[#0F172A]">ESM / TypeScript SDK</p>
-              <button
-                type="button"
-                onClick={() => copyText(esmSnippet, 'ESM snippet copied')}
-                className="text-[12px] font-semibold text-[#0F6B70]"
-              >
-                Copy ESM
-              </button>
-            </div>
-            <pre className="text-[11px] font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-3 overflow-x-auto whitespace-pre-wrap break-all text-[#0F172A]">
-              {esmSnippet}
-            </pre>
           </section>
-        </div>
-      ) : subTab === 'webhooks' ? (
-        <div className="space-y-4">
-          <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <p className="text-[13px] font-semibold text-[#0F172A]">Webhook Signing Secret (whsec_*)</p>
-              {webhookSecret && (
+
+          <section className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] p-4 space-y-3">
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Pi App ID / Slug</span>
+              <input
+                type="text"
+                value={piAppIdInput}
+                onChange={(e) => setPiAppIdInput(e.target.value)}
+                placeholder="e.g. cherri-hosting"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px]"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Allowed SDK Origins (CORS allowlist)</span>
+              <input
+                type="text"
+                value={piOriginsInput}
+                onChange={(e) => setPiOriginsInput(e.target.value)}
+                placeholder="https://yourapp.com, https://sandbox.minepi.com"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+              <span className="text-[12px] text-[var(--pp-ink-muted)] mt-1 block">
+                Comma-separated origins allowed to call /v1/public/sdk/*. Leave blank to allow any origin.
+              </span>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPiKeyMode('test')}
+                className={`min-h-[44px] rounded-xl text-[13px] font-semibold border ${piKeyMode === 'test' ? 'bg-[var(--pp-accent-teal)] text-white border-[var(--pp-accent-teal)]' : 'bg-white text-[var(--pp-ink-secondary)] border-[#CBD5E1]'}`}
+              >
+                Sandbox (Test) Key
+              </button>
+              <button
+                type="button"
+                onClick={() => setPiKeyMode('live')}
+                className={`min-h-[44px] rounded-xl text-[13px] font-semibold border ${piKeyMode === 'live' ? 'bg-[var(--pp-accent-teal)] text-white border-[var(--pp-accent-teal)]' : 'bg-white text-[var(--pp-ink-secondary)] border-[#CBD5E1]'}`}
+              >
+                Mainnet (Live) Key
+              </button>
+            </div>
+
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">
+                Pi Developer Portal API Key ({piKeyMode === 'live' ? 'Live' : 'Sandbox'})
+              </span>
+              <input
+                type="password"
+                value={piKeyInput}
+                onChange={(e) => setPiKeyInput(e.target.value)}
+                placeholder="Paste key to encrypt & store (leave blank to keep existing)"
+                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] font-mono"
+              />
+            </label>
+
+            {piAppMsg && (
+              <p role="status" className="text-[13px] text-[var(--pp-accent-teal)] font-medium">{piAppMsg}</p>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                disabled={piAppSaving}
+                onClick={async () => {
+                  setPiAppSaving(true);
+                  setPiAppMsg(null);
+                  try {
+                    const res = await savePiAppConfig({
+                      piAppId: piAppIdInput.trim() || null,
+                      allowedOrigins: piOriginsInput,
+                      mode: piKeyMode,
+                      ...(piKeyInput.trim() ? { piApiKey: piKeyInput.trim() } : {}),
+                    });
+                    setPiApp(res.piApp);
+                    setPiKeyInput('');
+                    setPiAppMsg('Saved & encrypted in vault.');
+                    onToast('Pi App config saved');
+                  } catch (e) {
+                    setPiAppMsg(e instanceof Error ? e.message : 'Could not save Pi App config.');
+                  } finally {
+                    setPiAppSaving(false);
+                  }
+                }}
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-60"
+              >
+                {piAppSaving ? 'Saving...' : 'Save encrypted config'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const v = await verifyPiAppKey(piKeyMode);
+                    setPiAppMsg(v.message);
+                  } catch (e) {
+                    setPiAppMsg(e instanceof Error ? e.message : 'Verification failed.');
+                  }
+                }}
+                className="min-h-[48px] px-4 rounded-xl bg-white border border-[#CBD5E1] text-[var(--pp-ink-primary)] text-[14px] font-semibold"
+              >
+                Verify
+              </button>
+              {(piKeyMode === 'live' ? piApp?.liveKeyConfigured : piApp?.testKeyConfigured) && (
                 <button
                   type="button"
-                  onClick={() => copyText(webhookSecret, 'Webhook secret copied')}
-                  className="text-[12px] font-semibold text-[#0F6B70]"
+                  onClick={async () => {
+                    try {
+                      const res = await clearPiAppKey(piKeyMode);
+                      setPiApp(res.piApp);
+                      setPiAppMsg(`Cleared ${piKeyMode} key.`);
+                      onToast(`Cleared ${piKeyMode} Pi API key`);
+                    } catch (e) {
+                      setPiAppMsg(e instanceof Error ? e.message : 'Could not clear key.');
+                    }
+                  }}
+                  className="min-h-[48px] px-4 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-[14px] font-semibold"
                 >
-                  Copy
+                  Clear {piKeyMode} key
                 </button>
               )}
             </div>
-            <p className="text-[11px] font-mono break-all bg-white border border-[#E2E8F0] rounded-xl p-2.5 text-[#0F172A]">
-              {webhookSecret || 'Configured automatically on first webhook'}
-            </p>
           </section>
+        </div>
+      )}
 
-          <form onSubmit={saveWebhookUrl} noValidate className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
-            <label className="block text-[13px] font-semibold text-[#0F172A]">Webhook Endpoint URL (SSRF-protected)</label>
-            <input
-              type="url"
-              value={webhookUrl}
-              onChange={(e) => setWebhookUrl(e.target.value)}
-              placeholder="https://yourapp.com/webhooks/pipeg"
-              aria-invalid={!!webhookError}
-              className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${webhookError ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
+      {section === 'keys' && (
+        <div className="space-y-4">
+          {keys.length === 0 ? (
+            <EmptyState
+              icon={<KeyIcon className="w-6 h-6" />}
+              title="No API keys yet"
+              description="Create a publishable or secret key to integrate PegPay into your app."
+              actionLabel="Create API key"
+              onAction={() => setCreateKeyOpen(true)}
             />
+          ) : (
+            <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+              {keys.map((k) => {
+                const isLive = k.key_prefix.includes('_live_');
+                const isActive = k.status === 'active';
+                return (
+                  <button
+                    key={k.id}
+                    type="button"
+                    onClick={() => setSelectedKey(k)}
+                    className="w-full min-h-[68px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">
+                          {k.label || (k.key_type === 'public' ? 'Publishable key' : 'Secret key')}
+                        </p>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${
+                            isLive
+                              ? 'bg-[var(--pp-status-paid-bg)] text-[#047857]'
+                              : 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]'
+                          }`}
+                        >
+                          {isLive ? 'LIVE' : 'TEST'}
+                        </span>
+                        {!isActive && (
+                          <span className="px-2 py-0.5 rounded-full text-[12px] font-semibold bg-[var(--pp-status-failed-bg)] text-[var(--pp-status-failed-ink)]">
+                            Revoked
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[12px] font-mono text-[var(--pp-ink-secondary)] mt-1 truncate">
+                        {k.key_prefix}•••• · {fmtUsed(k.last_used_at)}
+                      </p>
+                    </div>
+                    <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)] shrink-0" />
+                  </button>
+                );
+              })}
+            </section>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setKeyError(null);
+              setCreateKeyOpen(true);
+            }}
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] text-white text-[16px] font-semibold transition"
+          >
+            Create API key
+          </button>
+        </div>
+      )}
+
+      {/* ── EMBED BUTTON DETAIL (Preview-First, Raw Code Behind Toggle) ────── */}
+      {section === 'embed' && (
+        <div className="space-y-4">
+          {links.length === 0 ? (
+            <EmptyState
+              icon={<CodeIcon className="w-6 h-6" />}
+              title="Create a payment link first"
+              description="Once you have a payment link, you can generate an embeddable Pay with Pi button here."
+              actionLabel="Go to Links"
+              onAction={onGoToLinks}
+            />
+          ) : (
+            <>
+              <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-3">
+                <label className="block">
+                  <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Payment link</span>
+                  <select
+                    value={activeEmbedLink?.slug ?? ''}
+                    onChange={(e) => setSelectedSlug(e.target.value)}
+                    className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+                  >
+                    {links.map((l) => (
+                      <option key={l.id} value={l.slug}>
+                        {l.title} (${l.usd_amount.toFixed(2)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Button label</span>
+                  <input
+                    type="text"
+                    value={buttonLabel}
+                    onChange={(e) => setButtonLabel(e.target.value)}
+                    className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+                  />
+                </label>
+              </div>
+
+              {/* Live Button Preview First */}
+              <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-5 flex flex-col items-center gap-3">
+                <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">Live button preview</p>
+                <span className="inline-flex items-center justify-center min-h-[48px] px-6 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold shadow-sm">
+                  {buttonLabel || 'Pay with Pi'}
+                </span>
+                <p className="text-[12px] text-[var(--pp-ink-muted)] text-center">
+                  Opens hosted PegPay checkout for {activeEmbedLink?.title}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => copyText(embedSnippet, 'Embed code copied')}
+                className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] text-white text-[16px] font-semibold flex items-center justify-center gap-2"
+              >
+                <CopyIcon className="w-4 h-4" />
+                <span>Copy embed code</span>
+              </button>
+
+              <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowEmbedCode((v) => !v)}
+                  className="w-full min-h-[48px] px-4 flex items-center justify-between text-[14px] font-semibold text-[var(--pp-accent-teal)]"
+                >
+                  <span>{showEmbedCode ? 'Hide code' : 'View code'}</span>
+                  <ChevronRightIcon className={`w-4 h-4 transition-transform ${showEmbedCode ? 'rotate-90' : ''}`} />
+                </button>
+                {showEmbedCode && (
+                  <pre className="px-4 pb-4 text-[12px] font-mono text-[var(--pp-ink-primary)] overflow-x-auto whitespace-pre-wrap break-all bg-[#F8FAFC] border-t border-[var(--pp-border-inset)] pt-3">
+                    {embedSnippet}
+                  </pre>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ── WEBHOOKS DETAIL ────────────────────────────────────────────────── */}
+      {section === 'webhooks' && (
+        <div className="space-y-4">
+          <form onSubmit={handleSaveWebhook} className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-3">
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Endpoint URL (HTTPS)</span>
+              <input
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="https://api.yourstore.com/pegpay/webhooks"
+                className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+              />
+            </label>
             <FieldError message={webhookError} />
-            <button type="submit" className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold">
-              Save webhook URL
+            <button
+              type="submit"
+              className="w-full min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold"
+            >
+              Save endpoint
             </button>
           </form>
 
-          <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2.5">
-            <p className="text-[13px] font-semibold text-[#0F172A]">HMAC-SHA256 Signature Tester</p>
+          {webhookSecret && (
+            <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-2">
+              <p className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Signing secret</p>
+              <p className="text-[12px] font-mono text-[var(--pp-ink-secondary)] break-all">
+                {showWhSecret ? webhookSecret : 'whsec_••••••••••••••••••••'}
+              </p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowWhSecret((v) => !v)}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-[var(--pp-border-hairline)] text-[13px] font-semibold text-[var(--pp-ink-primary)]"
+                >
+                  {showWhSecret ? 'Hide' : 'Reveal'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(webhookSecret, 'Webhook secret copied')}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-[var(--pp-border-hairline)] text-[13px] font-semibold text-[var(--pp-accent-teal)]"
+                >
+                  Copy secret
+                </button>
+              </div>
+            </div>
+          )}
+
+          {deliveries.length > 0 && (
+            <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+              {deliveries.slice(0, 8).map((d) => (
+                <div key={d.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)] truncate">{d.event_type}</p>
+                    <p className="text-[12px] text-[var(--pp-ink-muted)]">
+                      {d.status} {d.attempt_count ? `· ${d.attempt_count} attempts` : ''}
+                    </p>
+                  </div>
+                  {d.status !== 'delivered' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await retryWebhook(d.id);
+                        onToast('Webhook retry queued');
+                        await load();
+                      }}
+                      className="min-h-[44px] px-3 rounded-xl text-[13px] font-semibold text-[var(--pp-accent-teal)]"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ── STORE PLUGINS DETAIL ───────────────────────────────────────────── */}
+      {section === 'plugins' && (
+        <div className="space-y-3">
+          <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-2">
+            <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">WooCommerce</h2>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Accept USD-pegged Pi payments directly in WordPress WooCommerce checkout.
+            </p>
+            <ol className="list-decimal list-inside text-[13px] text-[var(--pp-ink-secondary)] space-y-1">
+              <li>Download <code>pegpay-woocommerce.php</code> below and upload it into <code>wp-content/plugins/pegpay-woocommerce/</code>.</li>
+              <li>Activate PegPay in WordPress → Plugins, then paste your publishable and secret keys in WooCommerce → Payments.</li>
+              <li>Add your webhook endpoint for automatic order confirmation.</li>
+            </ol>
+            <a
+              href="/downloads/pegpay-woocommerce.php"
+              download="pegpay-woocommerce.php"
+              className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold mt-1"
+            >
+              Download pegpay-woocommerce.php
+            </a>
+          </div>
+          <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-2">
+            <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">Shopify</h2>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Add a PegPay checkout button to Shopify product pages or order status pages using our hosted links and JS SDK.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSection('embed')}
+              className="min-h-[44px] px-4 rounded-xl bg-[var(--pp-bg-warm)] text-[var(--pp-accent-teal)] text-[14px] font-semibold"
+            >
+              Open Embed button builder
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── ALERTS DETAIL ──────────────────────────────────────────────────── */}
+      {section === 'alerts' && (
+        <div className="space-y-4">
+          {channels.length === 0 ? (
+            <EmptyState
+              icon={<BellIcon className="w-6 h-6" />}
+              title="No alert channels yet"
+              description="Get instant Telegram, Discord, or in-app alerts the moment a customer pays."
+              actionLabel="Add alert channel"
+              onAction={() => setAddAlertOpen(true)}
+            />
+          ) : (
+            <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+              {channels.map((ch) => (
+                <div key={ch.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">{ch.label}</p>
+                    <p className="text-[12px] text-[var(--pp-ink-muted)] capitalize">{ch.type}</p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await sendTestAlert();
+                        onToast('Test alert sent');
+                        await load();
+                      }}
+                      className="min-h-[44px] px-3 rounded-xl text-[13px] font-semibold text-[var(--pp-accent-teal)]"
+                    >
+                      Test
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteAlertChannel(ch.id);
+                        onToast('Channel removed');
+                        await load();
+                      }}
+                      className="min-h-[44px] px-3 rounded-xl text-[13px] font-semibold text-[var(--pp-status-failed-ink)]"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setAddAlertOpen(true)}
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold"
+          >
+            Add alert channel
+          </button>
+
+          {alertFeed.length > 0 && (
+            <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+              {alertFeed.slice(0, 6).map((ev) => (
+                <div key={ev.id} className="px-4 py-3">
+                  <p className="text-[14px] font-medium text-[var(--pp-ink-primary)]">{ev.message}</p>
+                  <p className="text-[12px] text-[var(--pp-ink-muted)] mt-0.5">{ev.event_type}</p>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ── ADVANCED TOOLS (x402 + Signature Verifier) ─────────────────────── */}
+      {section === 'advanced' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-3">
+            <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">HTTP 402 micro-payment demo</h2>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Test PegPay&apos;s x402 pay-per-request middleware for AI agents and APIs.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                step="0.05"
+                value={x402Price}
+                onChange={(e) => setX402Price(e.target.value)}
+                className="flex-1 min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] tabular-nums bg-white"
+              />
+              <button
+                type="button"
+                disabled={x402Busy}
+                onClick={async () => {
+                  setX402Busy(true);
+                  try {
+                    const r = await runX402Test({ priceUsd: Number(x402Price) || 0.25, mode, action: 'challenge' });
+                    setX402Status(r.status);
+                    setX402Result(r.data);
+                  } finally {
+                    setX402Busy(false);
+                  }
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold"
+              >
+                {x402Busy ? 'Testing...' : 'Test 402'}
+              </button>
+            </div>
+            {x402Status !== null && (
+              <pre className="p-3 rounded-xl bg-[#F8FAFC] border border-[var(--pp-border-hairline)] text-[12px] font-mono overflow-x-auto">
+                HTTP {x402Status}
+{JSON.stringify(x402Result, null, 2)}
+              </pre>
+            )}
+          </div>
+
+          <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-3">
+            <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">Webhook signature verifier</h2>
             <textarea
+              rows={3}
               value={sigPayload}
               onChange={(e) => setSigPayload(e.target.value)}
-              rows={2}
-              className="w-full p-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-mono"
+              className="w-full p-3 rounded-xl border border-[#CBD5E1] text-[12px] font-mono bg-white"
+            />
+            <input
+              type="text"
+              value={sigSecret}
+              onChange={(e) => setSigSecret(e.target.value)}
+              placeholder="whsec_..."
+              className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[13px] font-mono bg-white"
             />
             <input
               type="text"
               value={sigHeader}
               onChange={(e) => setSigHeader(e.target.value)}
-              placeholder="X-PiPeg-Signature header"
-              className="w-full min-h-[40px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-mono"
+              placeholder="X-PegPay-Signature header"
+              className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[13px] font-mono bg-white"
             />
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={handleSignSample} className="min-h-[40px] rounded-xl bg-[#F5EFE6] text-[#0F6B70] text-[12px] font-semibold">
-                Sign payload
-              </button>
-              <button type="button" onClick={handleVerify} className="min-h-[40px] rounded-xl bg-[#0F6B70] text-white text-[12px] font-semibold">
-                Verify header
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await verifyWebhookSignature({
+                    mode: 'verify',
+                    payload: sigPayload,
+                    secret: sigSecret || webhookSecret,
+                    signature: sigHeader,
+                  });
+                  setSigResult(res);
+                } catch (e) {
+                  setSigResult({ valid: false, reason: e instanceof Error ? e.message : 'Verification failed' });
+                }
+              }}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold"
+            >
+              Verify signature
+            </button>
             {sigResult && (
-              <p className={`text-[12px] font-semibold ${sigResult.valid ? 'text-[#047857]' : 'text-[#B91C1C]'}`}>
-                {sigResult.valid ? 'Valid HMAC-SHA256 signature ✓' : `Invalid: ${sigResult.reason ?? 'mismatch'}`}
+              <p className={`text-[13px] font-semibold ${sigResult.valid ? 'text-[#047857]' : 'text-[var(--pp-status-failed-ink)]'}`}>
+                {sigResult.valid ? 'Signature is valid' : sigResult.reason || 'Invalid signature'}
               </p>
-            )}
-          </section>
-
-          <div className="space-y-2">
-            <h3 className="text-[14px] font-semibold text-[#0F172A]">Recent deliveries</h3>
-            {deliveries.length === 0 ? (
-              <EmptyState icon={<span className="text-[20px]">✦</span>} title="No webhook deliveries yet" description="Completed charges, renewals, and refunds will log deliveries here." />
-            ) : (
-              deliveries.slice(0, 10).map((d) => (
-                <div key={d.id} className="rounded-xl bg-white border border-[#E2E8F0] p-3.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold text-[#0F172A]">{d.event_type}</span>
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${d.status === 'delivered' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#FEF2F2] text-[#B91C1C]'}`}>
-                      {d.status} ({d.attempt_count})
-                    </span>
-                  </div>
-                  {d.last_error && <p className="text-[11px] text-[#B91C1C] break-all">{d.last_error}</p>}
-                  <button
-                    type="button"
-                    onClick={() => handleRetry(d.id)}
-                    className="min-h-[34px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70]"
-                  >
-                    Retry delivery
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      ) : subTab === 'x402' ? (
-        <div className="space-y-4">
-          <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 space-y-3">
-            <div>
-              <p className="text-[14px] font-bold text-[#0F172A]">x402 HTTP 402 AI-Agent Tester</p>
-              <p className="text-[12px] text-[#475569]">Test programmatic Pi micro-payment challenges &amp; X-Payment-Proof verification.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="text-[12px] font-semibold text-[#475569] shrink-0">Price (USD)</label>
-              <input
-                type="number"
-                step="0.05"
-                min="0.01"
-                value={x402Price}
-                onChange={(e) => setX402Price(e.target.value)}
-                className="flex-1 min-h-[40px] px-3 rounded-xl border border-[#E2E8F0] bg-white text-[13px]"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                disabled={x402Busy}
-                onClick={() => handleX402('challenge')}
-                className="w-full min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold disabled:opacity-60"
-              >
-                1. Trigger HTTP 402 Challenge
-              </button>
-              {mode === 'test' && (
-                <button
-                  type="button"
-                  disabled={x402Busy}
-                  onClick={() => handleX402('simulate_and_verify')}
-                  className="w-full min-h-[44px] rounded-xl bg-white border border-[#0F6B70] text-[#0F6B70] text-[13px] font-semibold disabled:opacity-60"
-                >
-                  2. Simulate Payment &amp; Verify 200 OK (Test Mode)
-                </button>
-              )}
-            </div>
-            {x402Status !== null && (
-              <div className="rounded-xl bg-white border border-[#E2E8F0] p-3 space-y-1">
-                <p className={`text-[12px] font-bold ${x402Status === 200 ? 'text-[#047857]' : 'text-[#0F6B70]'}`}>
-                  HTTP {x402Status} {x402Status === 402 ? 'Payment Required' : x402Status === 200 ? 'OK (X-Payment-Settled: true)' : ''}
-                </p>
-                <pre className="text-[11px] font-mono whitespace-pre-wrap break-all text-[#334155]">
-                  {JSON.stringify(x402Result, null, 2)}
-                </pre>
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <p className="text-[13px] font-semibold text-[#0F172A]">Express Middleware (@devwrightlabs/pipeg-x402)</p>
-              <button type="button" onClick={() => copyText(x402Snippet, 'x402 snippet copied')} className="text-[12px] font-semibold text-[#0F6B70]">
-                Copy
-              </button>
-            </div>
-            <pre className="text-[11px] font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-3 whitespace-pre-wrap break-all">
-              {x402Snippet}
-            </pre>
-          </section>
-        </div>
-      ) : subTab === 'plugins' ? (
-        <div className="space-y-4">
-          <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <p className="text-[14px] font-bold text-[#0F172A]">WooCommerce Plugin</p>
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#ECFDF5] text-[#047857]">PHP Ready</span>
-            </div>
-            <p className="text-[12px] text-[#475569]">
-              Drop <code className="font-mono">integrations/woocommerce/pipeg-woocommerce-gateway.php</code> into your WordPress plugins folder.
-            </p>
-            <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 text-[11px] font-mono space-y-1 break-all">
-              <p>API Base: {origin}</p>
-              <p>Webhook Secret: {webhookSecret || 'whsec_...'}</p>
-              <p>Store Webhook URL: https://yourstore.com/?wc-api=wc_gateway_pipeg</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => copyText(`API Base: ${origin}\nWebhook Secret: ${webhookSecret}`, 'WooCommerce config copied')}
-              className="w-full min-h-[42px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold"
-            >
-              Copy WooCommerce Config
-            </button>
-          </section>
-
-          <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <p className="text-[14px] font-bold text-[#0F172A]">Shopify Checkout Extension</p>
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">TS Ready</span>
-            </div>
-            <p className="text-[12px] text-[#475569]">
-              Deploy <code className="font-mono">integrations/shopify/</code> via Shopify CLI with your publishable key and webhook secret.
-            </p>
-            <div className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 text-[11px] font-mono space-y-1 break-all">
-              <p>Publishable Key: {sdkKeyPlaceholder}</p>
-              <p>Checkout Endpoint: {origin}/v1/public/sdk/checkout</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => copyText(`apiBase="${origin}"\npublishableKey="${sdkKeyPlaceholder}"`, 'Shopify config copied')}
-              className="w-full min-h-[42px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold"
-            >
-              Copy Shopify Config
-            </button>
-          </section>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <form onSubmit={handleAddAlertChannel} noValidate className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-[14px] font-semibold text-[#0F172A]">Instant Payment Alerts</p>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await sendTestAlert();
-                    onToast('Test alert dispatched');
-                    await load();
-                  } catch (err) {
-                    onToast(err instanceof Error ? err.message : 'Test alert failed');
-                  }
-                }}
-                className="text-[12px] font-semibold text-[#0F6B70]"
-              >
-                Send Test Alert
-              </button>
-            </div>
-            <select
-              value={alertType}
-              onChange={(e) => setAlertType(e.target.value as 'telegram' | 'discord' | 'push')}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
-            >
-              <option value="discord">Discord Webhook</option>
-              <option value="telegram">Telegram Bot (botToken:chatId)</option>
-              <option value="push">In-App / Push Channel</option>
-            </select>
-            <input
-              type="text"
-              value={alertLabel}
-              onChange={(e) => setAlertLabel(e.target.value)}
-              placeholder="Channel label (e.g. #sales-alerts)"
-              aria-invalid={!!alertErrors.label}
-              className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${alertErrors.label ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
-            />
-            <FieldError message={alertErrors.label} />
-            <input
-              type="text"
-              value={alertTarget}
-              onChange={(e) => setAlertTarget(e.target.value)}
-              placeholder={alertType === 'discord' ? 'https://discord.com/api/webhooks/...' : alertType === 'telegram' ? '123456:ABC-botToken:chatId' : 'push-endpoint'}
-              aria-invalid={!!alertErrors.target}
-              className={`w-full min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${alertErrors.target ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
-            />
-            <FieldError message={alertErrors.target} />
-            <FieldError message={alertErrors.form} />
-            <div className="grid grid-cols-2 gap-2">
-              <button type="submit" className="min-h-[44px] rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold">
-                Add channel
-              </button>
-              <button
-                type="button"
-                onClick={handleEnableBrowserPush}
-                className="min-h-[44px] rounded-xl bg-[#F5EFE6] text-[#0F6B70] text-[12px] font-semibold"
-              >
-                {pushEnabled ? 'Push Enabled ✓' : 'Enable Push'}
-              </button>
-            </div>
-          </form>
-
-          {channels.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-[14px] font-semibold text-[#0F172A]">Connected channels</h3>
-              {channels.map((ch) => (
-                <div key={ch.id} className="rounded-xl bg-white border border-[#E2E8F0] p-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[13px] font-semibold text-[#0F172A] truncate">{ch.label}</p>
-                    <p className="text-[11px] text-[#64748B] uppercase">{ch.type}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteAlertChannel(ch.id);
-                      onToast('Channel removed');
-                      await load();
-                    }}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#B91C1C] bg-[#FEF2F2]"
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <h3 className="text-[14px] font-semibold text-[#0F172A]">Real-time alert feed</h3>
-            {alertFeed.length === 0 ? (
-              <EmptyState icon={<span className="text-[20px]">✦</span>} title="No alerts yet" description="Payments, renewals, and refunds will appear here instantly." />
-            ) : (
-              alertFeed.slice(0, 12).map((ev) => (
-                <div key={ev.id} className="rounded-xl bg-white border border-[#E2E8F0] p-3 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[13px] font-semibold text-[#0F172A] truncate">{ev.title}</p>
-                    <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-[#F5EFE6] text-[#0F6B70]">
-                      {ev.channel_type}
-                    </span>
-                  </div>
-                  <p className="text-[12px] text-[#475569]">{ev.message}</p>
-                </div>
-              ))
             )}
           </div>
         </div>
       )}
+
+      {/* ── SLIDE-UP SHEETS & CONFIRMATIONS ────────────────────────────────── */}
+
+      {/* Create API Key Sheet */}
+      <BottomSheet
+        open={createKeyOpen}
+        onClose={() => setCreateKeyOpen(false)}
+        title="Create API key"
+        subtitle="Existing keys stay active until you revoke them"
+      >
+        <form onSubmit={handleCreateKey} className="space-y-4">
+          <label className="block">
+            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Key label</span>
+            <input
+              type="text"
+              value={keyLabel}
+              onChange={(e) => setKeyLabel(e.target.value)}
+              placeholder="e.g. Storefront checkout"
+              className="mt-1.5 w-full min-h-[48px] px-3.5 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Environment</span>
+              <select
+                value={keyEnv}
+                onChange={(e) => setKeyEnv(e.target.value as 'test' | 'live')}
+                className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+              >
+                <option value="test">Test</option>
+                <option value="live">Live</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Key type</span>
+              <select
+                value={keyType}
+                onChange={(e) => setKeyType(e.target.value as typeof keyType)}
+                className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+              >
+                <option value="publishable">Publishable</option>
+                <option value="secret">Secret</option>
+                <option value="pair">Key pair</option>
+              </select>
+            </label>
+          </div>
+          <FieldError message={keyError} />
+          <button
+            type="submit"
+            disabled={creatingKey}
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold"
+          >
+            {creatingKey ? 'Creating...' : 'Create API key'}
+          </button>
+        </form>
+      </BottomSheet>
+
+      {/* One-Time Secret Reveal Sheet */}
+      <BottomSheet
+        open={!!revealedKey || !!revealedPair}
+        onClose={() => {
+          setRevealedKey(null);
+          setRevealedPair(null);
+        }}
+        title="Save your new key"
+        subtitle="Shown once — store it securely"
+      >
+        <div className="space-y-4">
+          {revealedKey && (
+            <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+              <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">API key</p>
+              <p className="text-[13px] font-mono text-[var(--pp-ink-primary)] break-all">{revealedKey.rawKey}</p>
+              <button
+                type="button"
+                onClick={() => copyText(revealedKey.rawKey, 'API key copied')}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold flex items-center justify-center gap-2"
+              >
+                <CopyIcon className="w-4 h-4" />
+                <span>Copy key</span>
+              </button>
+            </div>
+          )}
+          {revealedPair && (
+            <div className="space-y-3">
+              <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+                <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">Publishable key</p>
+                <p className="text-[13px] font-mono text-[var(--pp-ink-primary)] break-all">{revealedPair.publicKey}</p>
+                <button
+                  type="button"
+                  onClick={() => copyText(revealedPair.publicKey, 'Publishable key copied')}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[14px] font-semibold text-[var(--pp-ink-primary)]"
+                >
+                  Copy publishable key
+                </button>
+              </div>
+              <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+                <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]">Secret key</p>
+                <p className="text-[13px] font-mono text-[var(--pp-ink-primary)] break-all">{revealedPair.secretKey}</p>
+                <button
+                  type="button"
+                  onClick={() => copyText(revealedPair.secretKey, 'Secret key copied')}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold"
+                >
+                  Copy secret key
+                </button>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setRevealedKey(null);
+              setRevealedPair(null);
+            }}
+            className="w-full min-h-[44px] px-4 rounded-xl text-[14px] font-semibold text-[var(--pp-ink-secondary)]"
+          >
+            I&apos;ve saved it
+          </button>
+        </div>
+      </BottomSheet>
+
+      {/* Key Actions Sheet */}
+      <BottomSheet
+        open={!!selectedKey && !confirmAction}
+        onClose={() => setSelectedKey(null)}
+        title={selectedKey?.label || 'API key'}
+        subtitle={selectedKey ? `${selectedKey.key_prefix}•••• · ${fmtUsed(selectedKey.last_used_at)}` : undefined}
+      >
+        {selectedKey && (
+          <div className="space-y-2">
+            {selectedKey.status === 'active' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction({ kind: 'rotate', key: selectedKey })}
+                  className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold"
+                >
+                  Rotate key
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction({ kind: 'revoke', key: selectedKey })}
+                  className="w-full min-h-[44px] px-4 rounded-xl text-[14px] font-semibold text-[var(--pp-status-failed-ink)]"
+                >
+                  Revoke key
+                </button>
+              </>
+            ) : (
+              <p className="text-[14px] text-[var(--pp-ink-secondary)]">
+                This key has been revoked and can no longer authenticate requests.
+              </p>
+            )}
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Rotate / Revoke Confirmation Sheet */}
+      <ConfirmSheet
+        open={!!confirmAction}
+        onClose={() => setConfirmAction(null)}
+        title={confirmAction?.kind === 'rotate' ? 'Rotate API key?' : 'Revoke API key?'}
+        description={
+          confirmAction?.kind === 'rotate'
+            ? `Rotating "${confirmAction.key.label || confirmAction.key.key_prefix}" creates a replacement key and immediately disables the old key.`
+            : `Revoking "${confirmAction?.key.label || confirmAction?.key.key_prefix}" immediately blocks any app using this key. This cannot be undone.`
+        }
+        confirmLabel={confirmAction?.kind === 'rotate' ? 'Rotate key' : 'Revoke key'}
+        destructive
+        busy={keyActionBusy}
+        onConfirm={handleConfirmedKeyAction}
+      />
+
+      {/* Add Alert Channel Sheet */}
+      <BottomSheet
+        open={addAlertOpen}
+        onClose={() => setAddAlertOpen(false)}
+        title="Add alert channel"
+        subtitle="Instant payment notifications"
+      >
+        <form onSubmit={handleCreateAlert} className="space-y-3">
+          <label className="block">
+            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Channel type</span>
+            <select
+              value={alertType}
+              onChange={(e) => setAlertType(e.target.value as typeof alertType)}
+              className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+            >
+              <option value="discord">Discord webhook</option>
+              <option value="telegram">Telegram chat</option>
+              <option value="push">In-app feed</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Name</span>
+            <input
+              type="text"
+              value={alertLabel}
+              onChange={(e) => setAlertLabel(e.target.value)}
+              placeholder="e.g. Store sales channel"
+              className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+            />
+            <FieldError message={alertErrors.label} />
+          </label>
+          {alertType !== 'push' && (
+            <label className="block">
+              <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">
+                {alertType === 'discord' ? 'Discord webhook URL' : 'Telegram bot:chat_id'}
+              </span>
+              <input
+                type="text"
+                value={alertTarget}
+                onChange={(e) => setAlertTarget(e.target.value)}
+                placeholder={alertType === 'discord' ? 'https://discord.com/api/webhooks/...' : 'bot_token:chat_id'}
+                className="mt-1.5 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+              />
+              <FieldError message={alertErrors.target} />
+            </label>
+          )}
+          <FieldError message={alertErrors.form} />
+          <button
+            type="submit"
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold"
+          >
+            Save alert channel
+          </button>
+        </form>
+      </BottomSheet>
     </div>
   );
 };

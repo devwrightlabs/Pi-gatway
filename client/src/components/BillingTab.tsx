@@ -13,18 +13,27 @@ import {
   cancelSubscription,
   type Invoice,
   type SubscriptionItem,
+  getMerchantBranding,
+  updateMerchantBranding,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { CopyIcon, RepeatIcon } from './Icons';
 import { ProUpgradeCard } from './ProUpgradeCard';
 
+// Pure SaaS Subscription Tiers: Starter (Free), Pro ($14.99/mo), Studio ($49/mo) — 0% PegPay transaction fee
 export const BillingTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
-  tier?: 'free' | 'pro';
+  tier?: 'free' | 'pro' | 'studio';
   onUpgraded?: () => void;
 }> = ({ mode, onToast, tier = 'free', onUpgraded }) => {
-  const [section, setSection] = useState<'subscriptions' | 'invoices'>('subscriptions');
+  const [section, setSection] = useState<'subscriptions' | 'invoices' | 'branding'>('subscriptions');
+  const [brandLogo, setBrandLogo] = useState('');
+  const [brandAccent, setBrandAccent] = useState('#0F6B70');
+  const [brandThankYou, setBrandThankYou] = useState('');
+  const [brandSaving, setBrandSaving] = useState(false);
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [lastReminder, setLastReminder] = useState<{ invoiceId: string; shareUrl: string; shareText: string } | null>(null);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [subs, setSubs] = useState<SubscriptionItem[]>([]);
   const [mainnetFlag, setMainnetFlag] = useState<string>('PI_MAINNET_PIRC2_ENABLED');
@@ -53,7 +62,16 @@ export const BillingTab: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [invRes, subRes] = await Promise.all([listInvoices(mode), listSubscriptions()]);
+      const [invRes, subRes, brandRes] = await Promise.all([
+        listInvoices(mode),
+        listSubscriptions(),
+        getMerchantBranding().catch(() => null),
+      ]);
+      if (brandRes?.branding) {
+        setBrandLogo(brandRes.branding.logoUrl ?? '');
+        setBrandAccent(brandRes.branding.accentColor ?? '#0F6B70');
+        setBrandThankYou(brandRes.branding.thankYou ?? '');
+      }
       setInvoices(invRes.invoices);
       setSubs(subRes.subscriptions);
       if (subRes.mainnetHook?.featureFlag) setMainnetFlag(subRes.mainnetHook.featureFlag);
@@ -159,27 +177,38 @@ export const BillingTab: React.FC<{
         <button
           type="button"
           onClick={() => (section === 'subscriptions' ? setShowSubForm((v) => !v) : setShowInvForm((v) => !v))}
-          className="min-h-[40px] px-3.5 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold shrink-0"
+          className="min-h-[44px] px-3.5 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold shrink-0"
         >
           + New
         </button>
       </div>
 
       {/* Section toggle */}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={() => setSection('subscriptions')}
-          className={`min-h-[40px] rounded-xl text-[13px] font-semibold ${section === 'subscriptions' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
+          className={`min-h-[44px] rounded-xl text-[13px] font-semibold ${section === 'subscriptions' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
         >
           Subscriptions ({subs.length})
         </button>
         <button
           type="button"
           onClick={() => setSection('invoices')}
-          className={`min-h-[40px] rounded-xl text-[13px] font-semibold ${section === 'invoices' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
+          className={`min-h-[44px] rounded-xl text-[13px] font-semibold ${section === 'invoices' ? 'bg-[#0F6B70] text-white' : 'bg-white border border-[#E2E8F0] text-[#475569]'}`}
         >
           Invoices ({invoices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('branding')}
+          className={`min-h-[44px] rounded-xl text-[13px] font-semibold transition ${
+            section === 'branding'
+              ? 'bg-[var(--pp-accent-teal)] text-white'
+              : 'bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-secondary)]'
+          }`}
+        >
+          Branding
         </button>
       </div>
 
@@ -194,12 +223,12 @@ export const BillingTab: React.FC<{
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[12px] font-semibold text-[#0F172A]">Simulated PiRC2 Adapter Active</p>
-              <p className="text-[11px] text-[#64748B] truncate">Mainnet hook parked ({mainnetFlag})</p>
+              <p className="text-[12px] text-[#64748B] truncate">Mainnet hook parked ({mainnetFlag})</p>
             </div>
             <button
               type="button"
               onClick={handleRunDue}
-              className="px-3 min-h-[34px] rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] shrink-0"
+              className="px-3 min-h-[44px] rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] shrink-0"
             >
               Run Due
             </button>
@@ -277,7 +306,7 @@ export const BillingTab: React.FC<{
                     </p>
                   </div>
                   <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                    className={`px-2.5 py-0.5 rounded-full text-[12px] font-semibold shrink-0 ${
                       s.status === 'active'
                         ? 'bg-[#ECFDF5] text-[#047857]'
                         : s.status === 'paused'
@@ -295,7 +324,7 @@ export const BillingTab: React.FC<{
                       <button
                         type="button"
                         onClick={() => handleRenewNow(s.id)}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
                       >
                         Run Renewal Now
                       </button>
@@ -306,7 +335,7 @@ export const BillingTab: React.FC<{
                           onToast('Subscription paused');
                           await load();
                         }}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#475569]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#475569]"
                       >
                         Pause
                       </button>
@@ -320,7 +349,7 @@ export const BillingTab: React.FC<{
                         onToast('Subscription resumed');
                         await load();
                       }}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
+                      className="min-h-[44px] px-3 rounded-lg bg-[#0F6B70] text-white text-[12px] font-semibold"
                     >
                       Resume
                     </button>
@@ -333,7 +362,7 @@ export const BillingTab: React.FC<{
                         onToast('Subscription cancelled');
                         await load();
                       }}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
+                      className="min-h-[44px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
                     >
                       Cancel
                     </button>
@@ -343,7 +372,7 @@ export const BillingTab: React.FC<{
                 {s.renewals && s.renewals.length > 0 && (
                   <div className="pt-1 border-t border-[#F1F5F9] space-y-1">
                     {s.renewals.slice(0, 3).map((r) => (
-                      <div key={r.id} className="flex items-center justify-between text-[11px] text-[#475569]">
+                      <div key={r.id} className="flex items-center justify-between text-[12px] text-[#475569]">
                         <span>
                           ${r.usd_amount.toFixed(2)} ({r.pi_amount.toFixed(2)} π) · {r.adapter}
                         </span>
@@ -433,7 +462,7 @@ export const BillingTab: React.FC<{
                       {inv.customer_handle} · ${inv.usd_amount.toFixed(2)} · {inv.interval}
                     </p>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">
+                  <span className="px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">
                     {inv.status}
                   </span>
                 </div>
@@ -444,7 +473,7 @@ export const BillingTab: React.FC<{
                       navigator.clipboard?.writeText(`${origin}/invoice/${inv.id}`);
                       onToast('Invoice link copied');
                     }}
-                    className="min-h-[34px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#0F172A] inline-flex items-center gap-1"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-semibold text-[#0F172A] inline-flex items-center gap-1"
                   >
                     <CopyIcon className="w-3.5 h-3.5" /> Copy Link
                   </button>
@@ -457,7 +486,7 @@ export const BillingTab: React.FC<{
                           onToast('Reminder logged');
                           await load();
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#F5EFE6] text-[12px] font-semibold text-[#0F6B70]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#F5EFE6] text-[12px] font-semibold text-[#0F6B70]"
                       >
                         Remind ({inv.reminder_count})
                       </button>
@@ -468,7 +497,7 @@ export const BillingTab: React.FC<{
                           onToast('Invoice cancelled');
                           await load();
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#FEF2F2] text-[12px] font-semibold text-[#B91C1C]"
                       >
                         Cancel
                       </button>
@@ -478,6 +507,118 @@ export const BillingTab: React.FC<{
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {lastReminder && (
+        <div className="rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[14px] font-semibold text-[#065F46]">Shareable reminder ready</p>
+            <button
+              type="button"
+              onClick={() => setLastReminder(null)}
+              className="min-h-[44px] px-2 text-[12px] font-semibold text-[#047857]"
+            >
+              Dismiss
+            </button>
+          </div>
+          <p className="text-[13px] text-[#065F46] bg-white/80 rounded-xl p-2.5 border border-[#A7F3D0]">
+            {lastReminder.shareText}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(lastReminder.shareText);
+                onToast('Reminder message copied');
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-[#0F6B70] text-white text-[13px] font-semibold"
+            >
+              Copy message
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(lastReminder.shareUrl);
+                onToast('Invoice link copied');
+              }}
+              className="min-h-[44px] px-3 rounded-xl bg-white border border-[#A7F3D0] text-[#065F46] text-[13px] font-semibold"
+            >
+              Copy invoice link
+            </button>
+          </div>
+        </div>
+      )}
+
+      {section === 'branding' && (
+        <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Branded Checkout &amp; Receipts</h3>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)]">
+              Show your store logo, brand color, and thank-you note on buyer checkout links and receipts.
+            </p>
+          </div>
+          {tier === 'free' && (
+            <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/40 px-3 py-2.5 text-[13px] text-[#92400E]">
+              Upgrade to <strong>PegPay Pro</strong> or <strong>Studio</strong> above to publish custom checkout &amp; receipt branding.
+            </div>
+          )}
+          <div className="space-y-2.5">
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--pp-ink-primary)] mb-1">Store logo URL (https://)</label>
+              <input
+                type="url"
+                value={brandLogo}
+                onChange={(e) => setBrandLogo(e.target.value)}
+                placeholder="https://example.com/logo.png"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--pp-ink-primary)] mb-1">Brand accent color (#RRGGBB)</label>
+              <input
+                type="text"
+                value={brandAccent}
+                onChange={(e) => setBrandAccent(e.target.value)}
+                placeholder="#0F6B70"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+            </div>
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--pp-ink-primary)] mb-1">Custom thank-you message</label>
+              <textarea
+                rows={2}
+                value={brandThankYou}
+                onChange={(e) => setBrandThankYou(e.target.value)}
+                placeholder="Thank you for supporting our Pi store!"
+                className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] text-[14px]"
+              />
+            </div>
+            {brandError && <p className="text-[13px] text-[#DC2626]">{brandError}</p>}
+            <button
+              type="button"
+              disabled={brandSaving || tier === 'free'}
+              onClick={async () => {
+                setBrandSaving(true);
+                setBrandError(null);
+                try {
+                  await updateMerchantBranding({
+                    logoUrl: brandLogo.trim() || null,
+                    accentColor: brandAccent.trim() || null,
+                    thankYou: brandThankYou.trim() || null,
+                  });
+                  onToast('Checkout & receipt branding saved');
+                } catch (e) {
+                  setBrandError(e instanceof Error ? e.message : 'Could not save branding');
+                } finally {
+                  setBrandSaving(false);
+                }
+              }}
+              className="w-full min-h-[44px] rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-50"
+            >
+              {brandSaving ? 'Saving…' : 'Save branding'}
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -155,4 +155,6 @@ export function pay(opts: PiPegPayOptions): Promise<PiPegCheckoutResult> {
   return defaultClient.pay(opts);
 }
 
-export default { init, pay, PiPegClient };
+export const PegPayClient = PiPegClient;
+export const PegPay = { init, pay, PegPayClient, PiPegClient };
+export default { init, pay, PegPayClient, PiPegClient, PegPay };

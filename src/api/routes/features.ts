@@ -23,6 +23,7 @@ import { computePiAmount, sumPiExact, sumUsdExact, usdToCents, centsToUsd } from
 import crypto from 'crypto';
 import { createQuote, consumeQuote } from '../../pegging/quotes';
 import { createCharge } from '../../payment/service';
+import { getEffectiveTier, isPaidTier } from '../../billing/pro-plan';
 import { buildSignatureHeader, verifySignatureWithReplayProtection } from '../../webhooks/verify';
 import { attemptDelivery } from '../../webhooks/delivery';
 import { validateWebhookUrl } from '../../webhooks/ssrf';
@@ -43,6 +44,40 @@ function slugify(input: string): string {
 }
 
 /** Escape a single cell per RFC 4180 CSV specification. */
+
+function getMerchantBrandingIfEntitled(merchantId: string): {
+  isPaid: boolean;
+  branding: { logoUrl: string | null; accentColor: string | null; thankYou: string | null };
+} {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT subscription_tier, tier_expires_at, brand_logo_url, brand_accent_color, brand_thank_you
+         FROM merchants WHERE id=?`,
+    )
+    .get(merchantId) as
+    | {
+        subscription_tier: string | null;
+        tier_expires_at: number | null;
+        brand_logo_url: string | null;
+        brand_accent_color: string | null;
+        brand_thank_you: string | null;
+      }
+    | undefined;
+  const eff = getEffectiveTier(row?.subscription_tier ?? 'free', row?.tier_expires_at ?? null);
+  const paid = isPaidTier(eff.tier);
+  return {
+    isPaid: paid,
+    branding: paid
+      ? {
+          logoUrl: row?.brand_logo_url ?? null,
+          accentColor: row?.brand_accent_color ?? null,
+          thankYou: row?.brand_thank_you ?? null,
+        }
+      : { logoUrl: null, accentColor: null, thankYou: null },
+  };
+}
+
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
   let str = String(value);
@@ -176,7 +211,35 @@ router.get(
           .prepare(`SELECT * FROM checkout_links WHERE merchant_id=? ORDER BY created_at DESC`)
           .all(merchantId);
 
-    res.json({ checkoutLinks: rows });
+    // Latest charge per link -> Paid / Pending / Expired (pending past the 90s quote TTL counts as Expired)
+    const latest = db
+      .prepare(
+        `SELECT c.product_ref, c.status, c.created_at, q.expires_at AS quote_expires_at
+           FROM charges c LEFT JOIN quotes q ON q.id = c.quote_id
+          WHERE c.merchant_id=? AND c.product_ref LIKE 'checkout:%'
+          ORDER BY c.created_at ASC`,
+      )
+      .all(merchantId) as Array<{ product_ref: string; status: string; created_at: number; quote_expires_at: number | null }>;
+    const bySlug = new Map<string, { status: string; count: number; paid: number }>();
+    for (const c of latest) {
+      const slug = c.product_ref.slice('checkout:'.length);
+      const prev = bySlug.get(slug) ?? { status: 'none', count: 0, paid: 0 };
+      bySlug.set(slug, {
+        status: computeEffectiveChargeStatus(c.status, c.created_at, c.quote_expires_at),
+        count: prev.count + 1,
+        paid: prev.paid + (c.status === 'completed' ? 1 : 0),
+      });
+    }
+    const withStatus = (rows as Array<{ slug: string }>).map((l) => {
+      const st = bySlug.get(l.slug);
+      return {
+        ...l,
+        paymentStatus: st ? st.status : 'none',
+        paymentCount: st?.count ?? 0,
+        paidCount: st?.paid ?? 0,
+      };
+    });
+    res.json({ checkoutLinks: withStatus });
   }),
 );
 
@@ -291,7 +354,8 @@ router.get(
     const db = getDb();
     const link = db
       .prepare(
-        `SELECT cl.*, m.pi_payee_username, m.buffer_override, m.fee_rate
+        `SELECT cl.*, m.pi_payee_username, m.buffer_override, m.fee_rate,
+                m.pi_api_key_test_enc, m.pi_api_key_live_enc
            FROM checkout_links cl
            JOIN merchants m ON m.id = cl.merchant_id
           WHERE cl.slug=? AND cl.active=1`,
@@ -310,6 +374,8 @@ router.get(
           pi_payee_username: string;
           buffer_override: number | null;
           fee_rate: number;
+          pi_api_key_test_enc: string | null;
+          pi_api_key_live_enc: string | null;
         }
       | undefined;
 
@@ -324,7 +390,9 @@ router.get(
     const basePi = Math.ceil((link.usd_amount / price.piUsdRate) * 1_000_000) / 1_000_000;
     const bufferPi = Math.max(0, Math.round((calc.piAmount - basePi) * 1_000_000) / 1_000_000);
 
+    const linkBranding = getMerchantBrandingIfEntitled(link.merchant_id).branding;
     res.json({
+      branding: linkBranding,
       checkout: {
         id: link.id,
         slug: link.slug,
@@ -335,6 +403,7 @@ router.get(
         brandColor: link.brand_color,
         usdAmount: link.usd_amount,
         mode: link.mode,
+        merchantPiKeyConnected: Boolean(link.mode === 'test' ? link.pi_api_key_test_enc : link.pi_api_key_live_enc),
       },
       quotePreview: {
         basePi,
@@ -345,6 +414,7 @@ router.get(
         piUsdRate: price.piUsdRate,
         source: price.source,
         fetchedAt: price.fetchedAt,
+        lockSeconds: getConfig().QUOTE_TTL_SECONDS,
       },
     });
   }),
@@ -470,7 +540,18 @@ router.post(
     if (!merchantId) { res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } }); return; }
     const existing = db
       .prepare(`SELECT * FROM invoices WHERE id=? AND merchant_id=?`)
-      .get(req.params['id'], merchantId) as { id: string; status: string; reminder_count: number; customer_handle: string } | undefined;
+      .get(req.params['id'], merchantId) as
+      | {
+          id: string;
+          status: string;
+          mode: string;
+          title: string;
+          usd_amount: number;
+          due_date: number;
+          reminder_count: number;
+          customer_handle: string;
+        }
+      | undefined;
 
     if (!existing) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Invoice not found' } });
@@ -481,6 +562,19 @@ router.post(
         error: { code: 'INVOICE_CLOSED', message: `Cannot send reminder for a ${existing.status} invoice` },
       });
       return;
+    }
+    if (existing.mode === 'live') {
+      const ent = getMerchantBrandingIfEntitled(merchantId);
+      if (!ent.isPaid) {
+        res.status(402).json({
+          error: {
+            code: 'TIER_UPGRADE_REQUIRED',
+            message: 'Shareable Live invoice reminders require PegPay Pro or Studio.',
+            upgradeUrl: '/pricing',
+          },
+        });
+        return;
+      }
     }
 
     const now = nowMs();
@@ -496,8 +590,22 @@ router.post(
       details: { customerHandle: existing.customer_handle, reminderCount: existing.reminder_count + 1 },
     });
 
-    const updated = db.prepare(`SELECT * FROM invoices WHERE id=?`).get(existing.id);
-    res.json({ invoice: updated, reminderRecorded: true });
+    const updated = db.prepare(`SELECT * FROM invoices WHERE id=?`).get(existing.id) as Record<string, unknown>;
+    const sharePath = `/invoice/${existing.id}`;
+    const origin = req.headers.host ? `${req.protocol}://${req.headers.host}` : 'https://pi-gateway-app.pages.dev';
+    const shareUrl = `${origin}${sharePath}`;
+    const dueLabel = new Date(existing.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const shareText = `Hi ${existing.customer_handle} — quick reminder for "${existing.title}" (${Number(existing.usd_amount).toFixed(2)} USD, due ${dueLabel}). Pay securely in Pi with a 90s locked rate: ${shareUrl}`;
+
+    res.json({
+      invoice: { ...updated, last_reminded_at: now },
+      reminderRecorded: true,
+      reminderCount: existing.reminder_count + 1,
+      lastRemindedAt: now,
+      sharePath,
+      shareUrl,
+      shareText,
+    });
   }),
 );
 
@@ -574,7 +682,9 @@ router.get(
     const basePi = Math.ceil((inv.usd_amount / price.piUsdRate) * 1_000_000) / 1_000_000;
     const bufferPi = Math.max(0, Math.round((calc.piAmount - basePi) * 1_000_000) / 1_000_000);
 
+    const invBranding = getMerchantBrandingIfEntitled(inv.merchant_id).branding;
     res.json({
+      branding: invBranding,
       invoice: {
         id: inv.id,
         title: inv.title,
@@ -746,6 +856,41 @@ interface LedgerRow {
   refunded_usd: number;
   refunded_pi: number;
   refund_count: number;
+  quote_expires_at?: number | null;
+  link_title?: string | null;
+  item_title?: string;
+}
+
+function resolveItemTitle(
+  productRef: string | null,
+  linkTitle: string | null | undefined,
+  metadataJson: string | null,
+): string {
+  if (linkTitle && linkTitle.trim()) return linkTitle.trim();
+  if (metadataJson) {
+    try {
+      const m = JSON.parse(metadataJson) as Record<string, unknown>;
+      const cand = m['title'] ?? m['itemTitle'] ?? m['memo'] ?? m['description'];
+      if (typeof cand === 'string' && cand.trim()) return cand.trim();
+    } catch {
+      // ignore invalid json
+    }
+  }
+  if (!productRef) return 'Pi Payment';
+  if (productRef.startsWith('checkout:')) {
+    const slug = productRef.slice('checkout:'.length).replace(/[-_]+/g, ' ').trim();
+    return slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : 'Checkout Payment';
+  }
+  return productRef;
+}
+
+function computeEffectiveChargeStatus(status: string, createdAt: number, quoteExpiresAt?: number | null): string {
+  if (status === 'pending') {
+    const ttlMs = (getConfig().QUOTE_TTL_SECONDS || 90) * 1000;
+    const exp = typeof quoteExpiresAt === 'number' && quoteExpiresAt > 0 ? quoteExpiresAt : createdAt + ttlMs;
+    if (nowMs() > exp) return 'expired';
+  }
+  return status;
 }
 
 function queryLedger(
@@ -756,9 +901,19 @@ function queryLedger(
   const clauses: string[] = ['c.merchant_id = ?'];
   const params: unknown[] = [merchantId];
 
+  const now = nowMs();
+  const ttlMs = (getConfig().QUOTE_TTL_SECONDS || 90) * 1000;
   if (opts.status && opts.status !== 'all') {
-    clauses.push('c.status = ?');
-    params.push(opts.status);
+    if (opts.status === 'expired') {
+      clauses.push("(c.status = 'expired' OR (c.status = 'pending' AND COALESCE(q.expires_at, c.created_at + ?) < ?))");
+      params.push(ttlMs, now);
+    } else if (opts.status === 'pending') {
+      clauses.push("(c.status = 'pending' AND COALESCE(q.expires_at, c.created_at + ?) >= ?)");
+      params.push(ttlMs, now);
+    } else {
+      clauses.push('c.status = ?');
+      params.push(opts.status);
+    }
   }
   if (opts.mode === 'test' || opts.mode === 'live') {
     clauses.push('c.mode = ?');
@@ -775,15 +930,19 @@ function queryLedger(
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
   const offset = Math.max(opts.offset ?? 0, 0);
 
-  return db
+  const rawRows = db
     .prepare(
       `SELECT c.id, c.quote_id, c.pi_payment_id, c.product_ref, c.usd_amount,
               c.pi_amount_quoted, c.pi_amount_paid, c.pi_usd_rate, c.status, c.mode,
               c.metadata, c.entitlement_granted, c.created_at, c.completed_at,
+              q.expires_at AS quote_expires_at,
+              cl.title AS link_title,
               COALESCE(SUM(r.usd_amount), 0) AS refunded_usd,
               COALESCE(SUM(r.pi_amount), 0) AS refunded_pi,
               COUNT(r.id) AS refund_count
          FROM charges c
+         LEFT JOIN quotes q ON q.id = c.quote_id
+         LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug
          LEFT JOIN refunds r ON r.charge_id = c.id
         WHERE ${clauses.join(' AND ')}
         GROUP BY c.id
@@ -791,6 +950,11 @@ function queryLedger(
         LIMIT ? OFFSET ?`,
     )
     .all(...params, limit, offset) as LedgerRow[];
+  return rawRows.map((r) => ({
+    ...r,
+    status: computeEffectiveChargeStatus(r.status, r.created_at, r.quote_expires_at),
+    item_title: resolveItemTitle(r.product_ref, r.link_title, r.metadata),
+  }));
 }
 
 function extractCustomerHandle(metadataJson: string | null): string {
@@ -820,6 +984,7 @@ router.get(
 
     const entries = rows.map((r) => ({
       ...r,
+      itemTitle: r.item_title ?? resolveItemTitle(r.product_ref, r.link_title, r.metadata),
       customerHandle: extractCustomerHandle(r.metadata),
       receiptPath: `/receipt/${r.id}`,
     }));
@@ -834,12 +999,53 @@ router.get(
   asyncHandler(async (req, res) => {
     const merchantId = req.pipegSession!.merchantId ?? '';
     if (!merchantId) { res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } }); return; }
-    const rows = queryLedger(merchantId, {
+    const modeFilter = typeof req.query['mode'] === 'string' ? req.query['mode'] : undefined;
+    const fromParam = typeof req.query['from'] === 'string' ? req.query['from'].trim() : '';
+    const toParam = typeof req.query['to'] === 'string' ? req.query['to'].trim() : '';
+
+    // Starter gets unlimited Test Mode preview; Live & date-range accounting exports require Pro/Studio
+    const ent = getMerchantBrandingIfEntitled(merchantId);
+    if (!ent.isPaid && (modeFilter !== 'test' || Boolean(fromParam) || Boolean(toParam))) {
+      res.status(402).json({
+        error: {
+          code: 'TIER_UPGRADE_REQUIRED',
+          message: 'Live accounting CSV export with date filters & monthly totals requires PegPay Pro or Studio.',
+          upgradeUrl: '/pricing',
+        },
+      });
+      return;
+    }
+
+    let fromMs: number | null = null;
+    let toMs: number | null = null;
+    if (fromParam) {
+      const parsed = Date.parse(fromParam.length === 10 ? `${fromParam}T00:00:00.000Z` : fromParam);
+      if (isNaN(parsed)) {
+        res.status(400).json({ error: { code: 'INVALID_DATE', message: 'Invalid from date (use YYYY-MM-DD)' } });
+        return;
+      }
+      fromMs = parsed;
+    }
+    if (toParam) {
+      const parsed = Date.parse(toParam.length === 10 ? `${toParam}T23:59:59.999Z` : toParam);
+      if (isNaN(parsed)) {
+        res.status(400).json({ error: { code: 'INVALID_DATE', message: 'Invalid to date (use YYYY-MM-DD)' } });
+        return;
+      }
+      toMs = parsed;
+    }
+
+    const allRows = queryLedger(merchantId, {
       q: typeof req.query['q'] === 'string' ? req.query['q'] : undefined,
       status: typeof req.query['status'] === 'string' ? req.query['status'] : undefined,
-      mode: typeof req.query['mode'] === 'string' ? req.query['mode'] : undefined,
-      limit: 500,
+      mode: modeFilter,
+      limit: 1000,
       offset: 0,
+    });
+    const rows = allRows.filter((r) => {
+      if (fromMs !== null && r.created_at < fromMs) return false;
+      if (toMs !== null && r.created_at > toMs) return false;
+      return true;
     });
 
     const headers = [
@@ -848,6 +1054,7 @@ router.get(
       'mode',
       'status',
       'customer',
+      'item_title',
       'product_ref',
       'usd_amount',
       'pi_amount_quoted',
@@ -855,19 +1062,46 @@ router.get(
       'pi_usd_rate',
       'refunded_usd',
       'refunded_pi',
+      'txid',
       'pi_payment_id',
       'receipt_path',
     ];
 
     const lines = [headers.join(',')];
+    const monthly = new Map<string, { count: number; usd: number; piPaid: number; refundedUsd: number }>();
+
     for (const r of rows) {
+      let txid = '';
+      let itemTitle = r.product_ref ?? '';
+      if (r.metadata) {
+        try {
+          const parsed = JSON.parse(r.metadata) as Record<string, unknown>;
+          if (typeof parsed['txid'] === 'string') txid = parsed['txid'];
+          if (typeof parsed['title'] === 'string' && parsed['title']) itemTitle = parsed['title'];
+          else if (typeof parsed['itemTitle'] === 'string' && parsed['itemTitle']) itemTitle = parsed['itemTitle'];
+        } catch {
+          // ignore
+        }
+      }
+      const iso = new Date(r.created_at).toISOString();
+      const monthKey = iso.slice(0, 7);
+      const bucket = monthly.get(monthKey) ?? { count: 0, usd: 0, piPaid: 0, refundedUsd: 0 };
+      if (r.status === 'completed' || r.status === 'partially_refunded' || r.status === 'refunded') {
+        bucket.count += 1;
+        bucket.usd += r.usd_amount;
+        bucket.piPaid += r.pi_amount_paid ?? r.pi_amount_quoted;
+        bucket.refundedUsd += r.refunded_usd;
+        monthly.set(monthKey, bucket);
+      }
+
       lines.push(
         [
           r.id,
-          new Date(r.created_at).toISOString(),
+          iso,
           r.mode,
           r.status,
           extractCustomerHandle(r.metadata),
+          itemTitle,
           r.product_ref ?? '',
           r.usd_amount.toFixed(2),
           r.pi_amount_quoted.toFixed(6),
@@ -875,6 +1109,7 @@ router.get(
           r.pi_usd_rate.toFixed(6),
           r.refunded_usd.toFixed(2),
           r.refunded_pi.toFixed(6),
+          txid,
           r.pi_payment_id ?? '',
           `/receipt/${r.id}`,
         ]
@@ -883,8 +1118,28 @@ router.get(
       );
     }
 
+    if (monthly.size > 0) {
+      lines.push('');
+      lines.push('MONTHLY_SUMMARY,month,completed_charges,gross_usd,gross_pi_paid,refunded_usd,net_usd');
+      for (const [mKey, b] of Array.from(monthly.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+        lines.push(
+          [
+            'SUMMARY',
+            mKey,
+            String(b.count),
+            b.usd.toFixed(2),
+            b.piPaid.toFixed(6),
+            b.refundedUsd.toFixed(2),
+            Math.max(0, b.usd - b.refundedUsd).toFixed(2),
+          ]
+            .map(escapeCsvCell)
+            .join(','),
+        );
+      }
+    }
+
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="pipeg-ledger.csv"');
+    res.setHeader('Content-Disposition', 'attachment; filename="pegpay-ledger.csv"');
     res.send(lines.join('\r\n') + '\r\n');
   }),
 );
@@ -899,16 +1154,22 @@ router.get(
     const db = getDb();
     const row = db
       .prepare(
-        `SELECT c.id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid,
+        `SELECT c.id, c.pi_payment_id, c.product_ref, c.usd_amount, c.pi_amount_quoted, c.pi_amount_paid,
                 c.pi_usd_rate, c.status, c.mode, c.entitlement_granted, c.created_at,
-                c.completed_at, c.metadata, m.name AS merchant_name, m.pi_payee_username
+                c.completed_at, c.metadata, q.expires_at AS quote_expires_at,
+                cl.title AS link_title,
+                m.name AS merchant_name, m.pi_payee_username,
+                m.pi_api_key_test_enc, m.pi_api_key_live_enc
            FROM charges c
            JOIN merchants m ON m.id = c.merchant_id
+           LEFT JOIN quotes q ON q.id = c.quote_id
+           LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug
           WHERE c.id=?`,
       )
       .get(req.params['id']) as
       | {
           id: string;
+          pi_payment_id: string | null;
           product_ref: string | null;
           usd_amount: number;
           pi_amount_quoted: number;
@@ -920,8 +1181,12 @@ router.get(
           created_at: number;
           completed_at: number | null;
           metadata: string | null;
+          quote_expires_at: number | null;
+          link_title: string | null;
           merchant_name: string;
           pi_payee_username: string;
+          pi_api_key_test_enc: string | null;
+          pi_api_key_live_enc: string | null;
         }
       | undefined;
 
@@ -954,14 +1219,20 @@ router.get(
         id: row.id,
         merchantName: row.merchant_name,
         payeeUsername: row.pi_payee_username,
+        branding: getMerchantBrandingIfEntitled(
+          (db.prepare('SELECT merchant_id FROM charges WHERE id=?').get(row.id) as { merchant_id: string } | undefined)?.merchant_id ?? ''
+        ).branding,
         customerHandle: extractCustomerHandle(row.metadata),
         productRef: row.product_ref ?? 'Pi Checkout Payment',
+        itemTitle: resolveItemTitle(row.product_ref, row.link_title, row.metadata),
+        piPaymentId: row.pi_payment_id,
         usdAmount: row.usd_amount,
         piAmountQuoted: row.pi_amount_quoted,
         piAmountPaid: row.pi_amount_paid,
         piUsdRate: row.pi_usd_rate,
-        status: row.status,
+        status: computeEffectiveChargeStatus(row.status, row.created_at, row.quote_expires_at),
         mode: row.mode,
+        merchantPiKeyConnected: Boolean(row.mode === 'test' ? row.pi_api_key_test_enc : row.pi_api_key_live_enc),
         entitlementGranted: row.entitlement_granted === 1,
         createdAt: row.created_at,
         completedAt: row.completed_at,

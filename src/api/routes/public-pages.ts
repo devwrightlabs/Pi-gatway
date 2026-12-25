@@ -8,6 +8,7 @@
  * markup; tests/phase7 compare the two.
  */
 import { Router } from 'express';
+import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from './docs-dropin';
 
 export const EFFECTIVE_DATE = 'December 18, 2026';
 
@@ -27,7 +28,7 @@ const PAGE_CSS = [
   ".wrap{width:100%;max-width:430px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));min-height:100vh;display:flex;flex-direction:column}",
   "header.top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px}",
   "a.brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:17px;color:#0F172A;text-decoration:none;min-height:44px}",
-  ".mark{width:30px;height:30px;border-radius:50%;background:#0F6B70;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
+  ".mark{width:30px;height:30px;border-radius:8px;object-fit:cover;background:#084C4E;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:16px}",
   "a.back{display:inline-flex;align-items:center;min-height:44px;font-size:16px;font-weight:600;color:#0F172A;text-decoration:none}",
   "main{flex:1;padding:16px 0 24px}",
   "h1{font-size:26px;line-height:1.2;letter-spacing:-0.01em;margin:0 0 8px}",
@@ -50,6 +51,7 @@ const PAGE_CSS = [
   "code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.9em;overflow-wrap:anywhere}",
   "p code,li code{background:#F1F5F9;padding:1px 5px;border-radius:4px;color:#0F172A}",
   "a{color:#0F6B70}",
+  "p a,li a,section a:not(.cta):not(.quiet){display:inline-flex;align-items:center;min-height:44px;padding:0 2px}",
   ".cta{display:flex;align-items:center;justify-content:center;width:100%;min-height:52px;border:0;border-radius:16px;background:#0F6B70;color:#fff;font-size:16px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:8px;font-family:inherit}",
   ".cta:hover{background:#0D5C63}",
   ".quiet{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;color:#475569;font-size:15px;font-weight:500;text-decoration:none;background:none;border:0}",
@@ -63,7 +65,7 @@ const PAGE_CSS = [
 export function renderPublicShell(title: string, bodyHtml: string, headerBack?: string): string {
   const header = headerBack
     ? '<a class="back" href="/">' + headerBack + '</a><span class="pill">Sandbox Preview</span>'
-    : '<a class="brand" href="/"><span class="mark" aria-hidden="true">π</span>PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
+    : '<a class="brand" href="/"><img class="mark" src="/pegpay-logo-64.png" alt="" aria-hidden="true" width="30" height="30" />PegPay</a><a class="quiet" style="width:auto;padding:0 4px" href="/pricing">Pricing</a>';
   const links = PUBLIC_FOOTER_LINKS.map(([href, label]) => '<a href="' + href + '">' + label + '</a>').join('\n        ');
   return [
     '<!doctype html>',
@@ -99,13 +101,15 @@ export const PRICING_BODY = [
   '<h1>Simple, upfront pricing</h1>',
   '<p class="lead">Every fee is shown here before you sign up. No hidden charges.</p>',
   '<section class="sand" aria-label="Pricing and fees">',
-  '  <div class="row"><span class="k"><strong>Free / Starter</strong><br /><span class="muted">Platform fee per completed payment</span></span><span class="v">1%</span></div>',
-  '  <div class="row"><span class="k"><strong>Pro Plan</strong><br /><span class="muted">Optional monthly plan</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
-  '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate during checkout</span></span><span class="v">+2%</span></div>',
+  '  <div class="row"><span class="k"><strong>Transaction fee</strong><br /><span class="muted">0% PegPay transaction fee — funds settle directly from customer Pi Wallet to your Pi Developer Portal app wallet</span></span><span class="v">0%</span></div>',
+  '  <div class="row"><span class="k"><strong>Starter</strong><br /><span class="muted">Unlimited Test Mode (sandbox.minepi.com), up to 25 Live checkouts/mo, hosted links, 1 webhook</span></span><span class="v">Free</span></div>',
+  '  <div class="row"><span class="k"><strong>Pro</strong><br /><span class="muted">Unlimited Live checkouts, custom branding, POS QR, WooCommerce/Shopify plugins, alerts &amp; retry log</span></span><span class="v stack"><span data-pro-pi>$14.99 value in Pi / mo</span><span class="muted">$14.99 USD value · paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Studio</strong><br /><span class="muted">Multi-app workspaces (5+ apps), x402 AI-agent middleware, team seats &amp; priority webhook SLA</span></span><span class="v stack"><span data-studio-pi>$49/mo</span><span class="muted">$49.00 USD value · paid in Pi</span></span></div>',
+  '  <div class="row"><span class="k"><strong>Quote Protection</strong><br /><span class="muted">Volatility buffer applied to lock the Pi rate for 90s (1:30) during checkout</span></span><span class="v">+2%</span></div>',
   '</section>',
   '<section class="card">',
-  '  <h2>Free / Starter — 1% per completed payment</h2>',
-  '  <p>Sign in with Pi and start accepting dollar-pegged Pi payments. You pay a 1% platform fee only when a payment completes. No setup fee.</p>',
+  '  <h2>Pure SaaS Pricing — 0% PegPay transaction fee</h2>',
+  '  <p>PegPay is a non-custodial SaaS developer tool. You keep 100% of every Pi payment — 0% PegPay transaction fee, with funds settling directly from customer Pi Wallet to your Pi Developer Portal app wallet. Start free on Starter (up to 25 Live checkouts/mo), upgrade to Pro ($14.99 USD value · paid in Pi), or scale with Studio ($49/mo).</p>',
   '  <h2>Pro Plan — <span data-pro-pi>$14.99 value in Pi / mo</span></h2>',
   '  <p>An optional monthly plan priced and billed in Pi. <strong>$14.99 USD value · paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
   '  <h2>Quote Protection — +2% volatility buffer</h2>',
@@ -121,21 +125,22 @@ export const PRICING_BODY = [
 export const DOCS_BODY = [
   '<h1>Quickstart &amp; SDK docs</h1>',
   '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  DOCS_DROPIN_HTML,
   '<section class="card">',
   '  <h2>1. Get your API keys</h2>',
   '  <p>Sign in with Pi on the <a href="/">PegPay dashboard</a> and open the <strong>Dev</strong> tab to create labeled test (<code>pk_test_</code> / <code>sk_test_</code>) or live (<code>pk_live_</code> / <code>sk_live_</code>) keys. Publishable keys (<code>pk_*</code>) are safe in browser code; secret keys (<code>sk_*</code>) must stay on your server.</p>',
-  '  <h2>2. Browser SDK — <code>/sdk/v1/pipeg.js</code></h2>',
-  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pipeg.js"&gt;&lt;/script&gt;',
+  '  <h2>2. Browser SDK — <code>/sdk/v1/pegpay.js</code></h2>',
+  '  <pre>&lt;script src="https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js"&gt;&lt;/script&gt;',
   '&lt;script&gt;',
-  "  PiPeg.init({ publishableKey: 'pk_test_...' });",
-  '  PiPeg.pay({',
+  "  PegPay.init({ publishableKey: 'pk_test_...' });",
+  '  PegPay.pay({',
   '    usdAmount: 10,',
   "    memo: 'Order #1234',",
   "    onSuccess: function (res) { console.log('paid', res); },",
   "    onCancel: function () { console.log('cancelled'); }",
   '  });',
   '&lt;/script&gt;</pre>',
-  "  <p class=\"muted\"><code>PiPeg.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/pipeg-embed.js</code> is an alias of the same SDK.</p>",
+  "  <p class=\"muted\"><code>PegPay.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/sdk/v1/pipeg.js</code> and <code>window.PiPeg</code> remain supported as backward-compatible aliases.</p>",
   '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
@@ -149,47 +154,46 @@ export const DOCS_BODY = [
   "  -d '{ \"quoteId\": \"QUOTE_ID\" }'</pre>",
   '  <p>Approve and complete the Pi payment server-side with <code>POST /v1/charges/:id/approve</code> and <code>POST /v1/charges/:id/complete</code>. PegPay verifies every payment with Pi Network before marking it complete.</p>',
   '  <h2>5. Verify webhooks</h2>',
-  '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries an <code>X-PiPeg-Signature</code> header. The header looks like <code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>. Recompute the HMAC-SHA256 of <code>t + "." + raw request body</code> with your <code>whsec_</code> secret, compare it in constant time, and reject deliveries whose <code>t</code> is more than 5 minutes old (replay protection).</p>',
+  '  <p>Add your HTTPS endpoint in Dev → Webhooks and copy your dedicated <code>whsec_</code> signing secret. Each delivery carries both <code>X-PegPay-Signature</code> and <code>X-PiPeg-Signature</code> headers. The header looks like <code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>. Recompute the HMAC-SHA256 of <code>t + "." + raw request body</code> with your <code>whsec_</code> secret, compare it in constant time, and reject deliveries whose <code>t</code> is more than 5 minutes old (replay protection).</p>',
   "  <pre>const [tPart, v1Part] = signatureHeader.split(',');\nconst t = tPart.slice(2);\nconst expected = 'v1=' + crypto",
   "  .createHmac('sha256', whsecSecret)",
   "  .update(t + '.' + rawBody).digest('hex');",
   'const ok = crypto.timingSafeEqual(',
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
-  '  <p>See <a href="/pricing">pricing</a> for the 1% platform fee, the Pro plan ($14.99 USD value · paid in Pi), and +2% quote buffer.</p>',
+  '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro $14.99 USD value · paid in Pi, Studio $49/mo — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
   '</section>',
 ].join('\n');
 
-// Sandbox preview demo figures (illustrative only — no live funds move).
-const SANDBOX_ITEM_USD = 10.0;
-const SANDBOX_DEMO_RATE_USD = 0.5;
-
-export function sandboxAmounts(): { base: string; buffer: string; total: string } {
-  const base = SANDBOX_ITEM_USD / SANDBOX_DEMO_RATE_USD;
-  const buffer = Math.round(base * 0.02 * 100) / 100;
-  const total = Math.round((base + buffer) * 100) / 100;
-  return { base: base.toFixed(2), buffer: buffer.toFixed(2), total: total.toFixed(2) };
-}
+// Sandbox preview: $10.00 USD demo checkout. The Pi amounts are filled in on the client by
+// SANDBOX_PREVIEW_JS from the live /v1/dashboard/price feed (same math as the homepage quote
+// preview). No hardcoded demo rate is rendered; if the feed is unavailable the page shows a
+// clearly labeled unavailable state instead.
 
 export function checkoutPreviewBody(): string {
-  const a = sandboxAmounts();
   return [
     '<h1 style="font-size:22px">Checkout preview</h1>',
     '<p class="lead"><span class="pill">Sandbox Preview</span> &nbsp;Demo only — no Pi is sent and no live funds move.</p>',
-    '<section class="sand" aria-label="Payment summary">',
-    '  <p style="margin:0 0 4px;font-size:13px;font-weight:600;color:#64748B">Demo Merchant · Handwoven straw bag</p>',
-    '  <div class="row"><span class="k">Item subtotal</span><span class="v">$' + SANDBOX_ITEM_USD.toFixed(2) + ' · ' + a.base + ' Pi</span></div>',
-    '  <div class="row"><span class="k">+2% volatility buffer<br /><span class="muted">Locks the Pi rate during checkout</span></span><span class="v">+' + a.buffer + ' Pi</span></div>',
-    '  <div class="row"><span class="k">1% merchant platform fee<br /><span class="muted">Paid by the merchant, not added to your total</span></span><span class="v">1%</span></div>',
-    '  <div class="row total"><span class="k">Total</span><span class="v">' + a.total + ' Pi</span></div>',
+    '<section class="sand" aria-label="Payment summary" data-sandbox-quote data-state="loading">',
+    '  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin:0 0 6px">',
+    '    <p style="margin:0;font-size:13px;font-weight:600;color:#64748B">Demo Merchant · Handwoven straw bag · $10.00 USD</p>',
+    '    <span data-sandbox-lock style="display:inline-block;padding:4px 10px;border-radius:999px;background:#fff;color:#0F6B70;font-size:12px;font-weight:600;border:1px solid #E6DAC8;white-space:nowrap;flex-shrink:0">Rate locked 1:30</span>',
+    '  </div>',
+    '  <p class="muted" data-sandbox-rate style="margin:0 0 8px">Fetching live Pi rate…</p>',
+    '  <p id="sandbox-fallback" data-sandbox-fallback role="status" hidden style="margin:0 0 8px;padding:8px 10px;border-radius:10px;background:#FEF3C7;color:#92400E;font-size:13px;font-weight:600">Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.</p>',
+    '  <div class="row"><span class="k">Item price ($10.00 USD)</span><span class="v" data-sandbox-base>— Pi</span></div>',
+    '  <div class="row"><span class="k">Price protection (2%)<br /><span class="muted">Locks the Pi rate during checkout</span></span><span class="v" data-sandbox-protection>— Pi</span></div>',
+    '  <div class="row"><span class="k">PegPay transaction fee<br /><span class="muted">Pure SaaS pricing — 0% per-transaction cut</span></span><span class="v">0%</span></div>',
+    '  <div class="row total"><span class="k">Total</span><span class="v" data-sandbox-total>— Pi</span></div>',
+    '  <p class="muted" data-sandbox-network-fee style="margin:8px 0 0">Network fee (~0.01 Pi) · Paid separately to Pi Network</p>',
     '</section>',
-    "<p>You're sending " + a.total + " Pi to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
+    "<p>You're sending <span data-sandbox-total>— Pi</span> to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
     '<div style="position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:#F8FAFC">',
-    '  <button type="button" class="cta" id="sandbox-send" data-total="' + a.total + '">Send ' + a.total + ' Pi</button>',
+    '  <button type="button" class="cta" id="sandbox-send" data-total="">Send — Pi</button>',
     '  <a class="quiet" href="/">Cancel</a>',
     '</div>',
     '<p class="feedback" id="sandbox-feedback" role="status" aria-live="polite" hidden></p>',
-    '<p class="muted">Demo rate: 1 Pi = $' + SANDBOX_DEMO_RATE_USD.toFixed(2) + ' (illustrative). Real checkouts use the live median rate.</p>',
+    '<noscript><p class="muted">Enable JavaScript to load the live Pi quote for this preview.</p></noscript>',
     '<script src="/sandbox-preview.js" defer><\/script>',
   ].join('\n');
 }
@@ -198,13 +202,19 @@ export const PRO_PLAN_PRICE_JS = [
   '(function () {',
   "  'use strict';",
   "  var nodes = document.querySelectorAll('[data-pro-pi]');",
-  '  if (!nodes.length) return;',
+  "  var studioNodes = document.querySelectorAll('[data-studio-pi]');",
+  '  if (!nodes.length && !studioNodes.length) return;',
+  "  function toPi(label) { return label ? String(label).split('π').join('Pi') : ''; }",
+  '  function apply(list, label) {',
+  '    label = toPi(label);',
+  "    if (!label || label.indexOf('Pi') === -1) return;",
+  '    for (var i = 0; i < list.length; i++) list[i].textContent = label;',
+  '  }',
   "  fetch('/v1/pricing', { headers: { Accept: 'application/json' } })",
   '    .then(function (res) { return res.ok ? res.json() : null; })',
   '    .then(function (data) {',
-  '      var label = data && data.proPlan && data.proPlan.display;',
-  "      if (!label || label.indexOf('π') === -1) return;",
-  '      for (var i = 0; i < nodes.length; i++) nodes[i].textContent = label;',
+  '      apply(nodes, data && data.proPlan && data.proPlan.display);',
+  '      apply(studioNodes, data && data.studioPlan && data.studioPlan.display);',
   '    })',
   '    .catch(function () {});',
   '}());',
@@ -214,13 +224,84 @@ export const PRO_PLAN_PRICE_JS = [
 export const SANDBOX_PREVIEW_JS = [
   "(function () {",
   "  'use strict';",
+  "  // /checkout Sandbox Preview: live Pi quote from /v1/dashboard/price, same math as the",
+  "  // homepage live quote preview (base = ceil(usd / rate), total = ceil(usd * 1.02 / rate) in",
+  "  // micro-Pi, then reconciled so Item price + 2% protection === Total at 2 decimals).",
+  "  var USD = 10;",
+  "  var TIMEOUT_MS = 8000;",
+  "  var root = document.querySelector('[data-sandbox-quote]');",
   "  var btn = document.getElementById('sandbox-send');",
   "  var out = document.getElementById('sandbox-feedback');",
-  "  if (!btn || !out) return;",
-  "  btn.addEventListener('click', function () {",
-  "    out.hidden = false;",
-  "    out.textContent = 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + btn.getAttribute('data-total') + ' Pi to Demo Merchant. No payment was created and no Pi was sent.';",
-  "  });",
+  "  var note = document.getElementById('sandbox-fallback');",
+  "  if (!root) return;",
+  "  function ceilMicroPi(usd, rate, buffer) {",
+  "    var cents = Math.round(usd * 100);",
+  "    var micro = (cents / 100) * (1 + buffer) / rate * 1000000;",
+  "    return Math.ceil(Math.round(micro * 1e6) / 1e6) / 1000000;",
+  "  }",
+  "  function reconcile(basePi, totalPi) {",
+  "    var totalCents = Math.round(totalPi * 100);",
+  "    var baseCents = Math.round(basePi * 100);",
+  "    var prot = Math.max(0, totalCents - baseCents);",
+  "    return { base: (baseCents / 100).toFixed(2), protection: (prot / 100).toFixed(2), total: (totalCents / 100).toFixed(2) };",
+  "  }",
+  "  function setAll(sel, text) {",
+  "    var nodes = document.querySelectorAll(sel);",
+  "    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = text;",
+  "  }",
+  "  function formatSource(source) {",
+  "    if (!source) return '';",
+  "    var m = String(source).match(/^median\\((.+)\\)$/);",
+  "    var names = (m ? m[1].split(',') : [source]).map(function (s) {",
+  "      var k = s.trim().toLowerCase();",
+  "      return k === 'gateio' ? 'Gate.io' : k === 'okx' ? 'OKX' : k === 'bitget' ? 'Bitget' : s.trim();",
+  "    });",
+  "    return names.join(' \\u00b7 ');",
+  "  }",
+  "  function showQuote(rate, source) {",
+  "    var q = reconcile(ceilMicroPi(USD, rate, 0), ceilMicroPi(USD, rate, 0.02));",
+  "    root.setAttribute('data-state', 'live');",
+  "    setAll('[data-sandbox-base]', q.base + ' Pi');",
+  "    setAll('[data-sandbox-protection]', '+' + q.protection + ' Pi');",
+  "    setAll('[data-sandbox-total]', q.total + ' Pi');",
+  "    var src = formatSource(source);",
+  "    setAll('[data-sandbox-rate]', '1 Pi = $' + Number(rate).toFixed(4) + (src ? ' \\u00b7 ' + src : '') + ' \\u00b7 Live median rate');",
+  "    if (note) note.hidden = true;",
+  "    if (btn) { btn.setAttribute('data-total', q.total); btn.textContent = 'Send ' + q.total + ' Pi'; }",
+  "  }",
+  "  function showUnavailable() {",
+  "    // Fail closed like the server: never substitute a hardcoded rate.",
+  "    root.setAttribute('data-state', 'unavailable');",
+  "    setAll('[data-sandbox-base]', '\\u2014 Pi');",
+  "    setAll('[data-sandbox-protection]', '\\u2014 Pi');",
+  "    setAll('[data-sandbox-total]', '\\u2014 Pi');",
+  "    setAll('[data-sandbox-rate]', 'Live Pi rate temporarily unavailable');",
+  "    if (note) note.hidden = false;",
+  "    if (btn) { btn.setAttribute('data-total', ''); btn.textContent = 'Send \\u2014 Pi'; }",
+  "  }",
+  "  if (btn && out) {",
+  "    btn.addEventListener('click', function () {",
+  "      out.hidden = false;",
+  "      var total = btn.getAttribute('data-total');",
+  "      out.textContent = total",
+  "        ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'",
+  "        : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.';",
+  "    });",
+  "  }",
+  "  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;",
+  "  var timedOut = false;",
+  "  var timer = setTimeout(function () { timedOut = true; if (ctrl) { try { ctrl.abort(); } catch (e) {} } showUnavailable(); }, TIMEOUT_MS);",
+  "  var opts = { headers: { Accept: 'application/json' } };",
+  "  if (ctrl) opts.signal = ctrl.signal;",
+  "  fetch('/v1/dashboard/price', opts)",
+  "    .then(function (res) { return res.ok ? res.json() : null; })",
+  "    .then(function (data) {",
+  "      if (timedOut) return;",
+  "      clearTimeout(timer);",
+  "      var r = data ? Number(data.piUsdRate || data.priceUsd) : NaN;",
+  "      if (isFinite(r) && r > 0) showQuote(r, data.source || null); else showUnavailable();",
+  "    })",
+  "    .catch(function () { if (timedOut) return; clearTimeout(timer); showUnavailable(); });",
   "}());",
   "",
 ].join('\n');
@@ -238,7 +319,7 @@ export const REFUND_BODY = [
   '  <h2>Manual Pi payout recording</h2>',
   '  <p>Pi Network payments settle directly between wallets, so PegPay records each refund with status <code>recorded</code> — it does not move Pi automatically. The merchant sends the Pi back to the buyer manually from their own Pi wallet, and the recorded refund, its Pi amount, and the ledger export serve as the record of what is owed and paid.</p>',
   '  <h2>Platform fees</h2>',
-  '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 1% platform fee per completed payment on Free / Starter, the Pro plan ($14.99 USD value · paid in Pi), and the +2% quote volatility buffer.</p>',
+  '  <p>Pricing is listed upfront on the <a href="/pricing">Pricing</a> page: 0% PegPay transaction fee on all Pure SaaS plans — Starter (Free), Pro ($14.99 USD value · paid in Pi), and Studio ($49/mo) — plus the +2% 90s quote volatility buffer.</p>',
   '  <h2>Questions</h2>',
   '  <p>Contact DevWright Labs at <a href="mailto:support@devwrightlabs.io">support@devwrightlabs.io</a>. See also the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.</p>',
   '</section>',
@@ -271,8 +352,9 @@ function normalizePath(pathname: string): string {
 
 /** Paths that the React SPA renders (served index.html with HTTP 200). */
 export function isSpaRoute(pathname: string): boolean {
+  if (pathname === '/support' || pathname === '/support/') return true;
   const p = normalizePath(pathname);
-  if (p === '/' || p === '/index.html' || p === '/pos') return true;
+  if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug') return true;
   return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }
 
@@ -296,6 +378,9 @@ router.get(['/refund', '/refund/'], (_req, res) => {
 });
 router.get('/sandbox-preview.js', (_req, res) => {
   res.status(200).type('application/javascript').send(SANDBOX_PREVIEW_JS);
+});
+router.get('/docs-dropin.js', (_req, res) => {
+  res.status(200).type('application/javascript').send(DOCS_DROPIN_JS);
 });
 router.get('/pro-plan-price.js', (_req, res) => {
   res.status(200).type('application/javascript').send(PRO_PLAN_PRICE_JS);

@@ -2,17 +2,73 @@
 @tailwind components;
 @tailwind utilities;
 
+/* PegPay Light Fintech Kit — Scoped Design Tokens (var(--pp-*)) */
 :root {
-  --surface-canvas: #F8FAFC;
-  --surface-card: #FFFFFF;
-  --surface-sand: #F5EFE6;
-  --border-sand: #E6DAC8;
-  --border-subtle: #E2E8F0;
-  --accent-teal: #0F6B70;
-  --accent-teal-hover: #0D5C63;
-  --ink-primary: #0F172A;
-  --ink-secondary: #475569;
-  --ink-muted: #64748B;
+  /* Color: Surfaces & Borders */
+  --pp-bg-canvas: #F8FAFC;
+  --pp-bg-surface: #FFFFFF;
+  --pp-bg-warm: #F5EFE6;
+  --pp-bg-warm-border: #E6DAC8;
+  --pp-border-hairline: #E2E8F0;
+  --pp-border-inset: #F1F5F9;
+
+  /* Color: Ink */
+  --pp-ink-primary: #0F172A;
+  --pp-ink-secondary: #475569;
+  --pp-ink-muted: #64748B;
+
+  /* Color: Brand Accents (Approved PegPay Palette — Zero Purple) */
+  --pp-accent-teal: #0F6B70;
+  --pp-accent-teal-hover: #0D5C63;
+  --pp-accent-teal-deep: #084C4E;
+  --pp-accent-gold: #C9963B;
+  --pp-accent-cream: #FBF6EC;
+
+  /* Color: Semantic Status */
+  --pp-status-paid: #059669;
+  --pp-status-paid-bg: #ECFDF5;
+  --pp-status-pending: #D97706;
+  --pp-status-pending-bg: #FEF3C7;
+  --pp-status-pending-ink: #92400E;
+  --pp-status-failed: #DC2626;
+  --pp-status-failed-bg: #FEF2F2;
+  --pp-status-failed-ink: #B91C1C;
+
+  /* Typography */
+  --pp-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --pp-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --pp-type-hero: 28px;
+  --pp-type-title: 20px;
+  --pp-type-body: 15px;
+  --pp-type-secondary: 13px;
+  --pp-type-caption: 12px;
+
+  /* Spacing (8pt Grid) */
+  --pp-space-1: 8px;
+  --pp-space-2: 16px;
+  --pp-space-3: 24px;
+  --pp-space-4: 32px;
+
+  /* Radii & Targets */
+  --pp-radius-control: 12px;
+  --pp-radius-card: 16px;
+  --pp-radius-pill: 9999px;
+  --pp-tap-min: 44px;
+  --pp-cta-height: 52px;
+  --pp-header-height: 56px;
+  --pp-tabbar-height: 82px;
+
+  /* Legacy aliases mapped to --pp-* */
+  --surface-canvas: var(--pp-bg-canvas);
+  --surface-card: var(--pp-bg-surface);
+  --surface-sand: var(--pp-bg-warm);
+  --border-sand: var(--pp-bg-warm-border);
+  --border-subtle: var(--pp-border-hairline);
+  --accent-teal: var(--pp-accent-teal);
+  --accent-teal-hover: var(--pp-accent-teal-hover);
+  --ink-primary: var(--pp-ink-primary);
+  --ink-secondary: var(--pp-ink-secondary);
+  --ink-muted: var(--pp-ink-muted);
 }
 
 html,
@@ -20,10 +76,15 @@ body,
 #root {
   max-width: 100%;
   overflow-x: hidden;
-  background-color: var(--surface-canvas);
-  color: var(--ink-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background-color: var(--pp-bg-canvas);
+  color: var(--pp-ink-primary);
+  font-family: var(--pp-font-sans);
+  font-size: var(--pp-type-body);
   -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Safe-area helpers for notched iPhones and Pi Browser */
@@ -34,13 +95,29 @@ body,
   padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
 
-/* Layout-matching skeleton shimmer */
-@keyframes pipeg-shimmer {
+/* Layout-matching skeleton shimmer (zero spinners) */
+@keyframes pp-shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
 }
 .skeleton-block {
   background: linear-gradient(90deg, #E2E8F0 25%, #F1F5F9 50%, #E2E8F0 75%);
   background-size: 200% 100%;
-  animation: pipeg-shimmer 1.4s ease-in-out infinite;
+  animation: pp-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Slide-up bottom sheet transition (220ms ease-out) */
+@keyframes pp-sheet-up {
+  from { transform: translateY(24px); opacity: 0.4; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.pp-sheet-enter {
+  animation: pp-sheet-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-block,
+  .pp-sheet-enter {
+    animation: none;
+  }
 }

@@ -7,7 +7,7 @@ import { APP_STUDIO_LOGIN_URL } from '../../src/auth/pi-verify';
 import type { Db } from '../../src/db';
 
 const EXPECTED_CSP =
-  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com";
+  "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
 
 describe('Phase 7b — Pi App Studio Pi Auth (sole sign-in), session cookie, CSP headers', () => {
   let app: ReturnType<typeof createApp>;
@@ -232,9 +232,15 @@ describe('Phase 7b — Pi App Studio Pi Auth (sole sign-in), session cookie, CSP
       const connect = csp.split(';').map(s => s.trim()).find(s => s.startsWith('connect-src'))!;
       expect(connect).toBe("connect-src 'self' https://socialchain.app");
       expect(connect).not.toContain('*');
-      expect(csp).not.toContain('appstudio');
-      expect(csp).not.toContain('piappengine');
-      expect(csp).toContain("frame-ancestors 'self' https://*.pinet.com https://*.minepi.com");
+      // The App Studio backend origin must never be a browser connect-src target
+      // (the server exchanges the token). Pi App Studio's preview iframe is hosted on
+      // *.piappengine.com, so that origin family is allowed only as a frame ancestor.
+      expect(connect).not.toContain('appstudio');
+      expect(connect).not.toContain('piappengine');
+      const ancestors = csp.split(';').map(s => s.trim()).find(s => s.startsWith('frame-ancestors'))!;
+      expect(ancestors).toBe("frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com");
+      expect(ancestors.split(' ')).not.toContain('*');
+      expect(csp.split(';').map(s => s.trim()).find(s => s.startsWith('script-src'))).not.toContain('unsafe-inline');
     });
   });
 });

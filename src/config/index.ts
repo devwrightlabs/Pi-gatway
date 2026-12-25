@@ -26,6 +26,9 @@ const schema = z.object({
   PI_API_BASE_URL: z.string().default('https://api.minepi.com'),
   PI_TESTNET: z.string().default('true').transform((v) => v === 'true'),
 
+  PEGPAY_VAULT_KEY: z.string().default(''),
+  SESSION_SECRET: z.string().default(''),
+
   OPERATOR_ADMIN_KEY: z.string().default(''),
 
   WEBHOOK_RETRY_INTERVALS_MS: z

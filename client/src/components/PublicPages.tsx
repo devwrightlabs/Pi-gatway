@@ -13,13 +13,17 @@ import {
   approvePublicSdkCharge,
   completePublicSdkCharge,
   getPublicReceipt,
+  simulatePublicTestCheckout,
   type PublicCheckoutData,
   type PublicInvoiceData,
   type PublicReceiptData,
 } from '../api';
-import { BagIcon, CheckIcon, ChevronLeftIcon, CopyIcon, ReceiptIcon } from './Icons';
+import { CheckCircleIcon, CheckIcon, ChevronLeftIcon, QrIcon, ReceiptIcon, ShareIcon } from './Icons';
 import { ErrorState, LoadingSkeleton, SuccessToast } from './States';
+import { BottomSheet } from './BottomSheet';
 import { QrCodeSvg } from './QrCode';
+import { ensureBuyerPiAuthenticated, isPiSandbox } from '../utils/piPayments';
+import { formatPi2, reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -46,15 +50,84 @@ const BuyerCancelled: React.FC<{ what: string }> = ({ what }) => (
   </div>
 );
 
+function fmtCountdown(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+const StepTracker3: React.FC<{ step: 0 | 1 | 2 | 3 }> = ({ step }) => {
+  const steps = [
+    { n: 1, label: 'Quote locked' },
+    { n: 2, label: 'Confirm in Pi Wallet' },
+    { n: 3, label: 'Confirmed' },
+  ];
+  return (
+    <ol aria-label="Payment progress" className="grid grid-cols-3 gap-2 rounded-2xl bg-white border border-[var(--pp-border-hairline)] p-3">
+      {steps.map((s) => {
+        const done = step >= s.n;
+        const current = step === s.n - 1 && step > 0;
+        return (
+          <li key={s.n} className="flex flex-col items-center text-center gap-1">
+            <span
+              className={`w-6 h-6 rounded-full text-[12px] font-bold flex items-center justify-center tabular-nums ${
+                done
+                  ? 'bg-[var(--pp-status-paid)] text-white'
+                  : current
+                  ? 'bg-[var(--pp-accent-teal)] text-white'
+                  : 'bg-[#E2E8F0] text-[var(--pp-ink-secondary)]'
+              }`}
+            >
+              {done ? '✓' : s.n}
+            </span>
+            <span
+              className={`text-[12px] leading-tight font-medium ${
+                done || current ? 'text-[var(--pp-ink-primary)]' : 'text-[var(--pp-ink-muted)]'
+              }`}
+            >
+              {s.label}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+};
+
 export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [data, setData] = useState<PublicCheckoutData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
+  const [progressStep, setProgressStep] = useState<0 | 1 | 2 | 3>(0);
   const [stepMsg, setStepMsg] = useState<string | null>(null);
-  const [showQr, setShowQr] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+  const [lockSeconds, setLockSeconds] = useState<number | null>(null);
+  const [lockedQuotePi, setLockedQuotePi] = useState<number | null>(null);
+  const [quoteExpired, setQuoteExpired] = useState(false);
+  const [pendingSync, setPendingSync] = useState<{
+    chargeId: string;
+    clientToken: string;
+    paymentId: string;
+    txid: string;
+    piAmount: number;
+  } | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
+  const [qrSheetOpen, setQrSheetOpen] = useState(false);
   const [buyerCancelled, setBuyerCancelled] = useState(false);
-  const handleBuyerCancel = () => { if (!buyerCancelBack()) setBuyerCancelled(true); };
+  const [confirmedReceipt, setConfirmedReceipt] = useState<{
+    piAmount: number;
+    usdAmount: number;
+    merchantName: string;
+    itemTitle: string;
+    paidAt: number;
+    receiptUrl?: string;
+    paymentId?: string;
+  } | null>(null);
+  const handleBuyerCancel = () => {
+    if (!buyerCancelBack()) setBuyerCancelled(true);
+  };
   const [toast, setToast] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -71,25 +144,109 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   }, [slug]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
+
+  // Live 90s (1:30) countdown once quote is locked
+  useEffect(() => {
+    if (lockSeconds === null) return;
+    if (lockSeconds <= 0) {
+      setQuoteExpired(true);
+      return;
+    }
+    const id = setInterval(() => {
+      setLockSeconds((s) => (s !== null && s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [lockSeconds !== null, lockSeconds === 0]);
+
+  const handleRefreshQuote = async () => {
+    setQuoteExpired(false);
+    setPayError(null);
+    setLockedQuotePi(null);
+    setLockSeconds(null);
+    setProgressStep(0);
+    await load();
+  };
+
+  const handleRetrySync = async () => {
+    if (!pendingSync || !data) return;
+    setRetryingSync(true);
+    try {
+      const res = await completePublicCheckoutCharge(slug, pendingSync.chargeId, {
+        piPaymentId: pendingSync.paymentId,
+        txid: pendingSync.txid,
+        clientToken: pendingSync.clientToken,
+      });
+      setPendingSync(null);
+      setProgressStep(3);
+      setConfirmedReceipt({
+        piAmount: pendingSync.piAmount,
+        usdAmount: data.checkout.usdAmount,
+        merchantName: data.checkout.displayName,
+        itemTitle: data.checkout.title,
+        paidAt: Date.now(),
+        receiptUrl: res.receiptUrl ?? `/receipt/${pendingSync.chargeId}`,
+        paymentId: pendingSync.paymentId,
+      });
+    } catch (err) {
+      setPayError(err instanceof Error ? err.message : 'Still syncing confirmation. Please tap Retry confirmation again.');
+    } finally {
+      setRetryingSync(false);
+    }
+  };
 
   const handlePay = async () => {
     if (!data) return;
     setPaying(true);
-    setStepMsg('Locking live Pi quote...');
+    setPayError(null);
+    setQuoteExpired(false);
+    setPendingSync(null);
+    setProgressStep(1);
+    setStepMsg('Locking live Pi rate for 90 seconds (1:30)...');
     try {
+      const piSdk = (window as unknown as {
+        Pi?: { init: (o: { version: string; sandbox?: boolean }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void };
+      }).Pi;
+
+      // Test Mode honesty & isolation: test links NEVER trigger live Mainnet Pi.
+      // Outside sandbox.minepi.com, run isolated simulated sandbox completion cleanly.
+      if (data.checkout.mode === 'test' && (!piSdk || !isPiSandbox())) {
+        const sim = await simulatePublicTestCheckout(slug);
+        setProgressStep(3);
+        setStepMsg('Sandbox test payment confirmed.');
+        setToast('Sandbox test payment confirmed');
+        setPaying(false);
+        setConfirmedReceipt({
+          piAmount: sim.charge.piAmountPaid,
+          usdAmount: data.checkout.usdAmount,
+          merchantName: data.checkout.displayName,
+          itemTitle: data.checkout.title,
+          paidAt: sim.charge.completedAt || Date.now(),
+          receiptUrl: sim.receiptUrl,
+          paymentId: sim.charge.piPaymentId,
+        });
+        return;
+      }
+
       const { quote, charge, clientToken } = await lockPublicCheckoutQuote(slug);
-      const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
+      // Exact wallet charge match: immediately update displayed total to quote.piAmount
+      setLockedQuotePi(quote.piAmount);
+      const ttlSec = quote.expiresAt ? Math.max(1, Math.round((quote.expiresAt - Date.now()) / 1000)) : 90;
+      setLockSeconds(ttlSec);
+
       if (!piSdk) {
-        setStepMsg(`Quote locked (${fmtPi(quote.piAmount)} Pi). Open this link in the Pi Browser to confirm in your Pi Wallet.`);
-        setToast('Quote locked for Pi Wallet');
+        setStepMsg('Rate locked for 1:30. Open this link in Pi Browser to confirm in your Pi Wallet.');
+        setQrSheetOpen(true);
+        setToast('Rate locked for Pi Wallet');
         setTimeout(() => setToast(null), 3200);
         setPaying(false);
         return;
       }
-      setStepMsg('Confirming in your Pi Wallet...');
-      await piSdk.init({ version: '2.0' });
+      setProgressStep(2);
+      setStepMsg('Confirm this payment inside your Pi Wallet.');
+      // Ensure buyer Pi auth + incomplete payment recovery before Pi.createPayment()
+      await ensureBuyerPiAuthenticated(data.checkout.mode === 'test');
       piSdk.createPayment(
         {
           amount: quote.piAmount,
@@ -101,163 +258,383 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
             setStepMsg('Approving payment with merchant...');
             try {
               await approvePublicCheckoutCharge(slug, charge.id, { piPaymentId: paymentId, clientToken });
-              setStepMsg('Approved! Waiting for Pi blockchain settlement...');
+              setStepMsg('Approved. Waiting for Pi Network confirmation...');
             } catch (err) {
-              setStepMsg(err instanceof Error ? err.message : 'Server approval failed. You were not charged.');
+              const msg = err instanceof Error ? err.message : 'Payment did not go through. You were not charged.';
+              if (msg.toLowerCase().includes('expired')) {
+                setQuoteExpired(true);
+                setPayError('This rate lock expired — tap below to lock a fresh rate.');
+              } else {
+                setPayError(msg);
+              }
+              setProgressStep(0);
               setPaying(false);
             }
           },
           onReadyForServerCompletion: async (paymentId: string, txid: string) => {
-            setStepMsg('Verifying settlement on Pi Network...');
+            setStepMsg('Verifying confirmation on Pi Network...');
             try {
               const res = await completePublicCheckoutCharge(slug, charge.id, { piPaymentId: paymentId, txid, clientToken });
-              setStepMsg('Payment confirmed! Opening receipt...');
+              setProgressStep(3);
+              setStepMsg('Payment confirmed.');
               setToast('Payment confirmed');
               setPaying(false);
-              if (res.receiptUrl) window.location.href = res.receiptUrl;
+              setConfirmedReceipt({
+                piAmount: quote.piAmount,
+                usdAmount: data.checkout.usdAmount,
+                merchantName: data.checkout.displayName,
+                itemTitle: data.checkout.title,
+                paidAt: Date.now(),
+                receiptUrl: res.receiptUrl,
+                paymentId,
+              });
             } catch (err) {
-              setStepMsg(err instanceof Error ? err.message : 'Settlement verification failed.');
+              setPayError(err instanceof Error ? err.message : 'Confirmation check failed. Please check your receipt.');
               setPaying(false);
             }
           },
           onCancel: () => {
-            setStepMsg('Payment cancelled. You were not charged.');
+            setPayError('Payment cancelled. You were not charged.');
+            setProgressStep(0);
             setPaying(false);
           },
           onError: () => {
-            setStepMsg('Payment did not go through. You were not charged. Try again.');
+            setPayError("Payment didn't go through. You were not charged.");
+            setProgressStep(0);
             setPaying(false);
           },
         },
       );
     } catch (e) {
-      setStepMsg(e instanceof Error ? e.message : 'Could not lock quote. You were not charged.');
+      setPayError(e instanceof Error ? e.message : 'Could not lock quote. You were not charged.');
+      setProgressStep(0);
       setPaying(false);
     }
   };
 
   if (buyerCancelled) return <BuyerCancelled what="Checkout" />;
+  const reconciled = reconcilePiDisplay(data?.quotePreview.basePi ?? 0, lockedQuotePi ?? data?.quotePreview.totalPi ?? 0);
+
+  // Dedicated Confirmation Receipt Screen (never an abrupt redirect)
+  if (confirmedReceipt) {
+    const shareReceipt = async () => {
+      const targetUrl = confirmedReceipt.receiptUrl
+        ? new URL(confirmedReceipt.receiptUrl, window.location.origin).toString()
+        : window.location.href;
+      try {
+        if (navigator.share) {
+          await navigator.share({
+            title: `Receipt — ${confirmedReceipt.merchantName}`,
+            text: `Paid ${formatPi2(confirmedReceipt.piAmount)} Pi (≈ $${confirmedReceipt.usdAmount.toFixed(2)}) for ${confirmedReceipt.itemTitle}`,
+            url: targetUrl,
+          });
+          return;
+        }
+        await navigator.clipboard.writeText(targetUrl);
+        setToast('Receipt link copied');
+        setTimeout(() => setToast(null), 2600);
+      } catch {
+        // ignore cancel
+      }
+    };
+
+    return (
+      <div className="min-h-screen bg-[var(--pp-bg-canvas)] flex flex-col">
+        <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col justify-between gap-6 py-6">
+          <div className="space-y-5">
+            <div className="flex flex-col items-center text-center space-y-3 pt-4">
+              <div className="w-16 h-16 rounded-full bg-[var(--pp-status-paid-bg)] text-[var(--pp-status-paid)] flex items-center justify-center">
+                <CheckCircleIcon className="w-9 h-9" />
+              </div>
+              <h1 className="text-[24px] font-bold text-[var(--pp-ink-primary)]">Payment confirmed</h1>
+              <p className="text-[28px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
+                {formatPi2(confirmedReceipt.piAmount)} Pi
+              </p>
+              <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
+                ≈ ${confirmedReceipt.usdAmount.toFixed(2)} USD · Paid directly to {confirmedReceipt.merchantName}
+              </p>
+            </div>
+
+            <StepTracker3 step={3} />
+
+            <section className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] divide-y divide-[var(--pp-border-inset)] text-[14px]">
+              <div className="px-4 py-3 flex justify-between gap-2">
+                <span className="text-[var(--pp-ink-muted)]">Item</span>
+                <span className="font-semibold text-[var(--pp-ink-primary)]">{confirmedReceipt.itemTitle}</span>
+              </div>
+              <div className="px-4 py-3 flex justify-between gap-2">
+                <span className="text-[var(--pp-ink-muted)]">Merchant</span>
+                <span className="font-semibold text-[var(--pp-ink-primary)]">{confirmedReceipt.merchantName}</span>
+              </div>
+              <div className="px-4 py-3 flex justify-between gap-2">
+                <span className="text-[var(--pp-ink-muted)]">Time</span>
+                <span className="text-[var(--pp-ink-primary)] tabular-nums">
+                  {new Date(confirmedReceipt.paidAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                </span>
+              </div>
+            </section>
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={shareReceipt}
+              className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[16px] font-semibold flex items-center justify-center gap-2"
+            >
+              <ShareIcon className="w-4 h-4" />
+              <span>Share receipt</span>
+            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = [
+                    'PegPay Payment Proof',
+                    `Merchant: ${confirmedReceipt.merchantName}`,
+                    `Item: ${confirmedReceipt.itemTitle}`,
+                    `Amount: ${formatPi2(confirmedReceipt.piAmount)} Pi (≈ ${confirmedReceipt.usdAmount.toFixed(2)} USD)`,
+                    confirmedReceipt.paymentId ? `Reference: ${confirmedReceipt.paymentId}` : '',
+                    `Time: ${new Date(confirmedReceipt.paidAt).toISOString()}`,
+                  ].filter(Boolean).join('\n');
+                  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `pegpay-receipt-${confirmedReceipt.paymentId || 'proof'}.txt`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setToast('Proof downloaded');
+                  setTimeout(() => setToast(null), 2600);
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[14px] font-semibold flex items-center justify-center"
+              >
+                Download proof
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirmedReceipt.receiptUrl) {
+                    window.location.href = confirmedReceipt.receiptUrl;
+                  } else {
+                    buyerCancelBack();
+                  }
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[14px] font-semibold flex items-center justify-center"
+              >
+                Return to store
+              </button>
+            </div>
+            <div className="text-center pt-1">
+              <a
+                href={`/support?category=payment_issue${confirmedReceipt.paymentId ? `&chargeId=${encodeURIComponent(confirmedReceipt.paymentId)}` : ''}`}
+                className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[var(--pp-accent-teal)]"
+              >
+                Need help with this payment?
+              </a>
+            </div>
+          </div>
+        </div>
+        <SuccessToast message={toast} />
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+    <div className="min-h-screen bg-[var(--pp-bg-canvas)] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
-        {/* Top bar */}
-        <header className="flex items-center justify-between py-3 mb-4">
-          <a
-            href="/"
-            className="inline-flex items-center gap-1.5 min-h-[44px] text-[16px] font-semibold text-[#0F172A] hover:text-[#0F6B70]"
-          >
-            <ChevronLeftIcon className="w-5 h-5" />
-            <span className="truncate max-w-[260px]">
-              {data ? `Pay ${data.checkout.displayName}` : 'Pi Checkout'}
-            </span>
-          </a>
+        {/* Merchant-only header (NO back-link to merchant landing) */}
+        <header className="flex items-center justify-between min-h-[56px] py-2 mb-2">
+          <span className="inline-flex items-center gap-2 text-[16px] font-semibold text-[var(--pp-ink-primary)] truncate">
+            {(data as { branding?: { logoUrl?: string | null } } | null)?.branding?.logoUrl && (
+              <img
+                src={(data as { branding?: { logoUrl?: string | null } }).branding!.logoUrl!}
+                alt={data?.checkout.displayName ?? 'Store logo'}
+                className="w-7 h-7 rounded-lg object-cover shrink-0 border border-[#E2E8F0]"
+              />
+            )}
+            <span className="truncate">{data ? `Pay ${data.checkout.displayName}` : 'PegPay Checkout'}</span>
+          </span>
           {data?.checkout.mode === 'test' && (
-            <span className="px-2.5 py-1 rounded-full text-[12px] font-semibold bg-[#FEF3C7] text-[#92400E]">
+            <span className="px-2.5 py-1 rounded-full text-[12px] font-semibold bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)] shrink-0">
               Test
             </span>
           )}
         </header>
 
-        <main className="flex-1 flex flex-col justify-between gap-6">
+        <main className="flex-1 flex flex-col justify-between gap-5">
           {loading && <LoadingSkeleton variant="checkout" />}
-          {!loading && error && <ErrorState title="Checkout unavailable" message={error} onRetry={load} />}
+          {!loading && error && (
+            <ErrorState
+              title="Checkout unavailable"
+              message={error}
+              reassurance="You were not charged. Contact the merchant if this link expired."
+              onRetry={load}
+            />
+          )}
           {!loading && !error && data && (
             <>
-              <div className="space-y-4">
-                {/* Warm sand itemized summary card */}
-                <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4">
-                  <div className="flex items-start gap-3">
-                    <div
-                      className="w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0"
-                      style={{ backgroundColor: data.checkout.brandColor || '#0F6B70' }}
+              <div className="space-y-3">
+                {/* Verified Merchant Trust Shield + Test Mode, merged into one compact strip */}
+                <div
+                  data-checkout-trust-strip
+                  className={`rounded-xl border px-3 py-1.5 ${data.checkout.mode === 'test' ? 'bg-[#FEF3C7] border-[#F59E0B]/40' : 'bg-[#E6F4F4] border-[var(--pp-accent-teal)]/25'}`}
+                >
+                  <p className="text-[12px] leading-snug font-semibold text-[var(--pp-accent-teal)]">
+                    Verified merchant · Official Pi Wallet checkout · Zero hidden fees
+                  </p>
+                  {data.checkout.mode === 'test' && (
+                    <p className="text-[12px] leading-snug font-semibold text-[#92400E]">
+                      Pi Sandbox Test Mode (Test-Pi on sandbox.minepi.com — no Mainnet Pi moves)
+                    </p>
+                  )}
+                </div>
+
+                {quoteExpired && (
+                  <div className="rounded-2xl bg-[#FEF3C7] border border-[#F59E0B]/40 p-4 space-y-2.5">
+                    <p className="text-[14px] font-semibold text-[#92400E]">
+                      This rate lock expired — tap below to lock a fresh rate.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleRefreshQuote}
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold"
                     >
-                      <BagIcon className="w-6 h-6" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h1 className="text-[18px] font-semibold text-[#0F172A] leading-snug">
-                        {data.checkout.title}
-                      </h1>
-                      <p className="text-[14px] text-[#475569] mt-0.5">
-                        Sold by {data.checkout.displayName} (@{data.checkout.payeeUsername})
-                      </p>
-                      {data.checkout.description && (
-                        <p className="text-[13px] text-[#64748B] mt-1.5 leading-relaxed">
-                          {data.checkout.description}
-                        </p>
-                      )}
+                      Refresh quote
+                    </button>
+                    <div className="text-center">
+                      <a
+                        href={`/support?category=payment_issue&error=QUOTE_EXPIRED`}
+                        className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#92400E] underline"
+                      >
+                        Need help?
+                      </a>
                     </div>
                   </div>
+                )}
 
-                  <div className="h-px bg-[#E6DAC8]" />
+                {pendingSync && (
+                  <div className="rounded-2xl bg-white border border-[#F59E0B]/50 p-4 space-y-2.5">
+                    <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)]">
+                      Your Pi Wallet submitted this payment — confirmation is still syncing
+                    </p>
+                    <p className="text-[12px] text-[var(--pp-ink-secondary)] font-mono break-all">
+                      Pi Tx ID: {pendingSync.txid}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={retryingSync}
+                        onClick={handleRetrySync}
+                        className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-60"
+                      >
+                        {retryingSync ? 'Checking...' : 'Retry confirmation'}
+                      </button>
+                      <a
+                        href={`/receipt/${pendingSync.chargeId}`}
+                        className="min-h-[44px] px-3 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[14px] font-semibold inline-flex items-center justify-center"
+                      >
+                        Receipt
+                      </a>
+                    </div>
+                  </div>
+                )}
 
-                  {/* Itemized breakdown up front */}
+                {/* Price-First Hero */}
+                <section className="space-y-1 px-0.5">
+                  <p className="text-[32px] leading-[38px] font-bold tracking-tight text-[var(--pp-ink-primary)] tabular-nums">
+                    {reconciled.total} Pi
+                  </p>
+                  <p className="text-[15px] font-medium text-[var(--pp-ink-secondary)] tabular-nums">
+                    ≈ ${data.checkout.usdAmount.toFixed(2)} USD
+                  </p>
+                  <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] pt-1">
+                    {data.checkout.title}
+                  </p>
+                  <p className="text-[13px] text-[var(--pp-ink-muted)]">
+                    Sold by {data.checkout.displayName} (@{data.checkout.payeeUsername})
+                  </p>
+                  {lockSeconds !== null && (
+                    <div className="pt-1.5">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--pp-status-paid-bg)] text-[#047857] text-[12px] font-semibold tabular-nums">
+                        Price locked for {fmtCountdown(lockSeconds)}
+                      </span>
+                    </div>
+                  )}
+                </section>
+
+                {/* 3-Step Live Progress Tracker */}
+                <StepTracker3 step={progressStep} />
+
+                {/* Warm Sand Itemized Summary */}
+                <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-3">
                   <dl className="space-y-2 text-[14px]">
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#475569]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
-                      <dd className="font-medium text-[#0F172A]">{fmtPi(data.quotePreview.basePi)} Pi</dd>
+                    <div className="flex justify-between gap-2 tabular-nums">
+                      <dt className="text-[var(--pp-ink-secondary)]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
+                      <dd className="font-medium text-[var(--pp-ink-primary)]">{reconciled.base} Pi</dd>
                     </div>
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#475569]">Quote buffer ({data.quotePreview.bufferPercent}%)</dt>
-                      <dd className="font-medium text-[#0F172A]">+{fmtPi(data.quotePreview.bufferPi)} Pi</dd>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[#475569]">Pi Network fee (est.)</dt>
-                      <dd className="font-medium text-[#0F172A]">{data.quotePreview.networkFeePi} Pi</dd>
+                    <div className="flex justify-between gap-2 tabular-nums">
+                      <dt className="text-[var(--pp-ink-secondary)]">
+                        Price protection ({data.quotePreview.bufferPercent}%)
+                      </dt>
+                      <dd className="font-medium text-[var(--pp-ink-primary)]">+{reconciled.protection} Pi</dd>
                     </div>
                   </dl>
 
-                  <div className="h-px bg-[#E6DAC8]" />
+                  <div className="h-px bg-[var(--pp-bg-warm-border)]" />
 
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[15px] font-semibold text-[#0F172A]">Total</span>
-                    <div className="text-right">
-                      <p className="text-[24px] font-bold text-[#0F172A] tracking-tight">
-                        {fmtPi(data.quotePreview.totalPi)} Pi
-                      </p>
-                      <p className="text-[12px] text-[#64748B]">
-                        1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} ({data.quotePreview.source})
-                      </p>
-                    </div>
+                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                    <span className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Total</span>
+                    <span className="text-[20px] font-bold text-[var(--pp-ink-primary)]">
+                      {reconciled.total} Pi
+                    </span>
                   </div>
+
+                  <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
+
+                  <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
+                    1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay
+                  </p>
                 </section>
 
-                {/* Plain-English Pi Wallet reassurance */}
-                <p className="text-[14px] text-[#475569] leading-relaxed px-1">
-                  You&apos;re sending <strong className="text-[#0F172A]">{fmtPi(data.quotePreview.totalPi)} Pi</strong> to{' '}
-                  <strong className="text-[#0F172A]">{data.checkout.displayName}</strong>. You&apos;ll confirm it in your Pi Wallet.
-                  PegPay never asks for your wallet passphrase.
+                {/* Plain-English Pi Wallet Reassurance */}
+                <p className="text-[13px] text-[var(--pp-ink-secondary)] leading-relaxed px-0.5">
+                  You&apos;re paying <strong className="text-[var(--pp-ink-primary)]">{data.checkout.displayName}</strong> directly in Pi. Confirm in your Pi Wallet. PegPay never asks for your passphrase.
                 </p>
 
-                {stepMsg && (
-                  <div className="rounded-xl bg-white border border-[#E2E8F0] p-3.5 text-[14px] text-[#0F172A]">
+                {payError && (
+                  <ErrorState
+                    title="Payment did not complete"
+                    message={payError}
+                    reassurance="You were not charged."
+                    onRetry={handlePay}
+                  />
+                )}
+
+                {stepMsg && !payError && (
+                  <div className="rounded-xl bg-white border border-[var(--pp-border-hairline)] px-4 py-3 text-[13px] text-[var(--pp-ink-primary)]">
                     {stepMsg}
                   </div>
                 )}
 
-                {/* Optional inline QR code */}
-                <div className="pt-1">
+                {/* Outside Pi Browser QR Sheet Trigger */}
+                <div>
                   <button
                     type="button"
-                    onClick={() => setShowQr((v) => !v)}
-                    className="text-[14px] font-medium text-[#0F6B70] min-h-[44px] inline-flex items-center"
+                    onClick={() => setQrSheetOpen(true)}
+                    className="min-h-[44px] inline-flex items-center gap-2 text-[14px] font-semibold text-[var(--pp-accent-teal)]"
                   >
-                    {showQr ? 'Hide QR code' : 'Show QR code for Pi Browser'}
+                    <QrIcon className="w-4 h-4" />
+                    <span>Open in Pi Browser (QR)</span>
                   </button>
-                  {showQr && (
-                    <div className="mt-2 bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col items-center gap-2">
-                      <QrCodeSvg value={window.location.href} size={176} label={`QR code to pay ${data.checkout.displayName}`} />
-                      <p className="text-[12px] text-[#64748B]">Scan inside the Pi Browser to pay</p>
-                    </div>
-                  )}
                 </div>
               </div>
 
-              {/* Bottom thumb zone: quiet Cancel + ONE deep-teal primary CTA */}
-              <div className="pt-4 pb-2 space-y-2">
+              {/* Thumb Zone: Quiet Cancel + Single Primary CTA Naming Exact Pi Amount */}
+              <div className="pt-2 pb-2 space-y-2">
                 <button
                   type="button"
                   onClick={handleBuyerCancel}
-                  className="block w-full text-center min-h-[44px] leading-[44px] text-[15px] font-medium text-[#475569] hover:text-[#0F172A]"
+                  className="block w-full text-center min-h-[44px] text-[15px] font-medium text-[var(--pp-ink-secondary)] hover:text-[var(--pp-ink-primary)]"
                 >
                   Cancel
                 </button>
@@ -265,21 +642,37 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   type="button"
                   disabled={paying}
                   onClick={handlePay}
-                  className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition"
+                  className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition tabular-nums"
                 >
-                  {paying ? 'Confirming in Pi Wallet...' : `Send ${fmtPi(data.quotePreview.totalPi)} Pi`}
+                  {paying ? 'Confirming in Pi Wallet…' : `Pay ${reconciled.total} Pi`}
                 </button>
               </div>
             </>
           )}
         </main>
       </div>
+
+      {/* Outside Pi Browser QR Sheet */}
+      <BottomSheet
+        open={qrSheetOpen}
+        onClose={() => setQrSheetOpen(false)}
+        title="Open in Pi Browser"
+        subtitle="Scan with your phone to confirm in Pi Wallet"
+      >
+        <div className="flex flex-col items-center gap-3 pb-2">
+          <div className="bg-white p-3 rounded-2xl border border-[var(--pp-border-hairline)]">
+            <QrCodeSvg value={window.location.href} size={188} label={`QR code to pay ${data?.checkout.displayName ?? 'merchant'}`} />
+          </div>
+          <p className="text-[13px] text-[var(--pp-ink-secondary)] text-center">
+            Open Pi Browser and scan this code to pay directly from your Pi Wallet.
+          </p>
+        </div>
+      </BottomSheet>
+
       <SuccessToast message={toast} />
     </div>
   );
 };
-
-// ── Public Invoice / Recurring Billing Page (/invoice/:id) ───────────────────
 
 export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
   const [invPaying, setInvPaying] = useState(false);
@@ -297,7 +690,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
         setInvPaying(false);
         return;
       }
-      await piSdk.init({ version: '2.0' });
+      await ensureBuyerPiAuthenticated(false);
       piSdk.createPayment(
         { amount: quote.piAmount, memo: `Invoice: ${invTitle}`, metadata: { invoiceId: id, chargeId: charge.id } },
         {
@@ -389,11 +782,11 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <dl className="space-y-2 text-[14px]">
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Amount (${data.invoice.usdAmount.toFixed(2)} USD)</dt>
-                      <dd className="font-medium text-[#0F172A]">{fmtPi(data.quotePreview.basePi)} Pi</dd>
+                      <dd className="font-medium text-[#0F172A]">{reconcilePiDisplay(data.quotePreview.basePi, data.quotePreview.totalPi).base} Pi</dd>
                     </div>
                     <div className="flex justify-between">
-                      <dt className="text-[#475569]">Quote buffer ({data.quotePreview.bufferPercent}%)</dt>
-                      <dd className="font-medium text-[#0F172A]">+{fmtPi(data.quotePreview.bufferPi)} Pi</dd>
+                      <dt className="text-[#475569]">Price protection ({data.quotePreview.bufferPercent}%)</dt>
+                      <dd className="font-medium text-[#0F172A]">+{reconcilePiDisplay(data.quotePreview.basePi, data.quotePreview.totalPi).protection} Pi</dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Status</dt>
@@ -403,12 +796,12 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <div className="h-px bg-[#E6DAC8]" />
                   <div className="flex items-baseline justify-between">
                     <span className="text-[15px] font-semibold text-[#0F172A]">Total due</span>
-                    <span className="text-[24px] font-bold text-[#0F172A]">{fmtPi(data.quotePreview.totalPi)} Pi</span>
+                    <span className="text-[24px] font-bold text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</span>
                   </div>
                 </section>
 
                 <p className="text-[14px] text-[#475569] leading-relaxed px-1">
-                  You&apos;re sending <strong className="text-[#0F172A]">{fmtPi(data.quotePreview.totalPi)} Pi</strong> to{' '}
+                  You&apos;re sending <strong className="text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</strong> to{' '}
                   <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>. You&apos;ll confirm it in your Pi Wallet.
                 </p>
 
@@ -437,7 +830,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                     onClick={() => handlePayInvoice(data.invoice.title)}
                     className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[16px] font-semibold transition"
                   >
-                    Send {fmtPi(data.quotePreview.totalPi)} Pi
+                    Send {formatPi2(data.quotePreview.totalPi)} Pi
                   </button>
                 )}
               </div>
@@ -496,7 +889,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
 
         <main className="flex-1 space-y-4">
           {loading && <LoadingSkeleton variant="checkout" />}
-          {!loading && error && <ErrorState title="Receipt not found" message={error} onRetry={load} />}
+          {!loading && error && <ErrorState title="Receipt not found" message={error} reassurance="You were not charged." onRetry={load} />}
           {!loading && !error && data && (
             <>
               <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4">
@@ -508,10 +901,24 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                     </h1>
                     <p className="text-[13px] text-[#475569]">${data.receipt.usdAmount.toFixed(2)} USD pegged</p>
                   </div>
-                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold bg-white border border-[#E6DAC8] text-[#0F6B70] capitalize">
-                    <CheckIcon className="w-3.5 h-3.5" />
-                    {data.receipt.status.replace('_', ' ')}
-                  </span>
+                  {data.receipt.status === 'completed' ? (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold bg-[#ECFDF5] border border-[#10B981]/30 text-[#047857]">
+                      <CheckIcon className="w-3.5 h-3.5" />
+                      Confirmed
+                    </span>
+                  ) : data.receipt.status === 'pending' || data.receipt.status === 'approved' ? (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E]">
+                      Pending
+                    </span>
+                  ) : data.receipt.status === 'expired' ? (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold bg-[#F1F5F9] border border-[#CBD5E1] text-[#475569]">
+                      Expired
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold bg-[#FEE2E2] border border-[#EF4444]/30 text-[#B91C1C] capitalize">
+                      {data.receipt.status.replace('_', ' ')}
+                    </span>
+                  )}
                 </div>
 
                 <div className="h-px bg-[#E6DAC8]" />
@@ -519,7 +926,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                 <dl className="space-y-2 text-[14px]">
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Item</dt>
-                    <dd className="font-medium text-[#0F172A] text-right">{data.receipt.productRef}</dd>
+                    <dd className="font-medium text-[#0F172A] text-right">{(data.receipt as { itemTitle?: string }).itemTitle || data.receipt.productRef}</dd>
                   </div>
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Customer</dt>
@@ -564,14 +971,62 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
 
               <ReceiptPass id={id} completed={data.receipt.status === 'completed'} />
 
-              <button
-                type="button"
-                onClick={copyLink}
-                className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[15px] font-semibold inline-flex items-center justify-center gap-2 transition"
-              >
-                <CopyIcon className="w-4 h-4" />
-                Copy receipt link
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={copyLink}
+                  className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[15px] font-semibold inline-flex items-center justify-center gap-2 transition"
+                >
+                  <ShareIcon className="w-4 h-4" />
+                  Share receipt
+                </button>
+                {(data.receipt as { branding?: { thankYou?: string | null } }).branding?.thankYou && (
+                  <div className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] px-4 py-3 text-[13px] text-[#0F172A]">
+                    {(data.receipt as { branding?: { thankYou?: string | null } }).branding!.thankYou}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = [
+                        'PegPay Payment Receipt',
+                        `Status: ${data.receipt.status}`,
+                        `Merchant: ${data.receipt.merchantName}`,
+                        `Item: ${(data.receipt as { itemTitle?: string }).itemTitle || data.receipt.productRef}`,
+                        `Amount: ${fmtPi(data.receipt.piAmountPaid ?? data.receipt.piAmountQuoted)} Pi (${data.receipt.usdAmount.toFixed(2)} USD)`,
+                        `Receipt ID: ${data.receipt.id}`,
+                      ].join('\n');
+                      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `pegpay-receipt-${data.receipt.id.slice(0, 8)}.txt`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      setToast('Proof downloaded');
+                      setTimeout(() => setToast(null), 2600);
+                    }}
+                    className="min-h-[48px] px-3 rounded-xl bg-white border border-[#E2E8F0] text-[#0F172A] text-[14px] font-semibold inline-flex items-center justify-center"
+                  >
+                    Download proof
+                  </button>
+                  <a
+                    href="/"
+                    className="min-h-[48px] px-3 rounded-xl bg-white border border-[#E2E8F0] text-[#0F172A] text-[14px] font-semibold inline-flex items-center justify-center"
+                  >
+                    Return to store
+                  </a>
+                </div>
+                <div className="text-center pt-1">
+                  <a
+                    href={`/support?category=payment_issue&chargeId=${encodeURIComponent(data.receipt.id)}`}
+                    className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#0F6B70]"
+                  >
+                    Need help with this payment?
+                  </a>
+                </div>
+              </div>
             </>
           )}
         </main>
@@ -616,11 +1071,11 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     try {
       const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
       if (!piSdk) {
-        setStepMsg(`Open this page in the Pi Browser to pay ${fmtPi(pos.piAmount)} Pi to ${pos.merchantName}.`);
+        setStepMsg(`Open this page in the Pi Browser to pay ${formatPi2(pos.piAmount)} Pi to ${pos.merchantName}.`);
         setPaying(false);
         return;
       }
-      await piSdk.init({ version: '2.0' });
+      await ensureBuyerPiAuthenticated(false);
       piSdk.createPayment(
         {
           amount: pos.piAmount,
@@ -685,7 +1140,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
               <div className="space-y-1">
                 <p className="text-[12px] font-semibold uppercase tracking-wider text-[#64748B]">{pos.merchantName}</p>
                 <p className="text-[28px] font-bold text-[#0F172A]">${pos.usdAmount.toFixed(2)} USD</p>
-                <p className="text-[16px] font-semibold text-[#0F6B70]">{fmtPi(pos.piAmount)} π</p>
+                <p className="text-[16px] font-semibold text-[#0F6B70]">{formatPi2(pos.piAmount)} π</p>
                 {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
               </div>
               <div className="h-px bg-[#E6DAC8]" />
@@ -712,7 +1167,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   onClick={handlePayPos}
                   className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
                 >
-                  {paying ? 'Processing...' : `Pay ${fmtPi(pos.piAmount)} π with Pi Wallet`}
+                  {paying ? 'Processing...' : `Pay ${formatPi2(pos.piAmount)} π with Pi Wallet`}
                 </button>
               )}
               <p className="text-[12px] text-[#64748B] text-center">

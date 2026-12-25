@@ -200,7 +200,7 @@ export const OfflineVerifier: React.FC<{ onToast: (msg: string) => void }> = ({ 
           <h3 id="offline-verify-title" className="text-[15px] font-semibold text-[#0F172A]">Offline receipt check</h3>
           <p className="text-[12px] text-[#64748B]">Verify a customer's signed paid-receipt QR with no signal.</p>
         </div>
-        <span className={`shrink-0 px-2 py-1 rounded-full text-[11px] font-semibold ${online ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#FEF3C7] text-[#92400E]'}`}>
+        <span className={`shrink-0 px-2 py-1 rounded-full text-[12px] font-semibold ${online ? 'bg-[#F1F5F9] text-[#475569]' : 'bg-[#FEF3C7] text-[#92400E]'}`}>
           {online ? 'Online' : 'Offline'}
         </span>
       </div>
@@ -220,7 +220,7 @@ export const OfflineVerifier: React.FC<{ onToast: (msg: string) => void }> = ({ 
           type="button"
           onClick={refreshKeys}
           disabled={refreshing}
-          className="shrink-0 min-h-[36px] px-3 rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] disabled:opacity-60"
+          className="shrink-0 min-h-[44px] px-3 rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] disabled:opacity-60"
         >
           {refreshing ? 'Refreshing…' : 'Refresh Keys'}
         </button>
@@ -320,14 +320,14 @@ export const OfflineVerifier: React.FC<{ onToast: (msg: string) => void }> = ({ 
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-[13px] font-semibold text-[#0F172A]">Offline verification log</h4>
           <div className="flex items-center gap-2">
-            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${pending ? 'bg-[#FEF3C7] text-[#92400E]' : 'bg-[#ECFDF5] text-[#047857]'}`}>
+            <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${pending ? 'bg-[#FEF3C7] text-[#92400E]' : 'bg-[#ECFDF5] text-[#047857]'}`}>
               {pending ? `${pending} pending` : `${synced} synced`}
             </span>
             <button
               type="button"
               onClick={() => syncNow(false)}
               disabled={syncing}
-              className="min-h-[36px] px-3 rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] disabled:opacity-60"
+              className="min-h-[44px] px-3 rounded-lg bg-white border border-[#E2E8F0] text-[12px] font-semibold text-[#0F6B70] disabled:opacity-60"
             >
               {syncing ? 'Syncing…' : 'Sync now'}
             </button>
@@ -343,9 +343,9 @@ export const OfflineVerifier: React.FC<{ onToast: (msg: string) => void }> = ({ 
               <li key={e.payment_id} className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-[13px] font-semibold text-[#0F172A]">{e.amount_pi.replace(/\.?0+$/, '')} π · <span className="font-mono">{e.short_code}</span></p>
-                  <p className="text-[11px] text-[#64748B]">{new Date(e.verified_at * 1000).toLocaleTimeString()}</p>
+                  <p className="text-[12px] text-[#64748B]">{new Date(e.verified_at * 1000).toLocaleTimeString()}</p>
                 </div>
-                <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${e.sync_status === 'synced' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#FEF3C7] text-[#92400E]'}`}>
+                <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${e.sync_status === 'synced' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#FEF3C7] text-[#92400E]'}`}>
                   {e.sync_status === 'synced' ? (e.reconcile_status === 'rejected' ? 'Flagged' : 'Synced') : 'Pending sync'}
                 </span>
               </li>

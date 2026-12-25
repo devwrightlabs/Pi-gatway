@@ -21,8 +21,8 @@ export class PiNetworkClient implements PiPaymentClient {
     return getConfig().PI_API_KEY;
   }
 
-  private async request(path: string, method: 'GET' | 'POST', body?: unknown): Promise<PiPaymentRecord> {
-    const apiKey = this.apiKey?.trim();
+  private async request(path: string, method: 'GET' | 'POST', body?: unknown, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    const apiKey = (apiKeyOverride ?? this.apiKey)?.trim();
     if (!apiKey) {
       throw new PiApiUnconfiguredError();
     }
@@ -57,16 +57,16 @@ export class PiNetworkClient implements PiPaymentClient {
     return res.json() as Promise<PiPaymentRecord>;
   }
 
-  async approvePayment(paymentId: string): Promise<PiPaymentRecord> {
-    return this.request(`/v2/payments/${encodeURIComponent(paymentId)}/approve`, 'POST');
+  async approvePayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    return this.request(`/v2/payments/${encodeURIComponent(paymentId)}/approve`, 'POST', undefined, apiKeyOverride);
   }
 
-  async completePayment(paymentId: string, txid: string): Promise<PiPaymentRecord> {
-    return this.request(`/v2/payments/${encodeURIComponent(paymentId)}/complete`, 'POST', { txid });
+  async completePayment(paymentId: string, txid: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    return this.request(`/v2/payments/${encodeURIComponent(paymentId)}/complete`, 'POST', { txid }, apiKeyOverride);
   }
 
-  async getPayment(paymentId: string): Promise<PiPaymentRecord> {
-    const record = await this.request(`/v2/payments/${encodeURIComponent(paymentId)}`, 'GET');
+  async getPayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    const record = await this.request(`/v2/payments/${encodeURIComponent(paymentId)}`, 'GET', undefined, apiKeyOverride);
     if (!record) throw new ChargeNotFoundError(paymentId);
     return record;
   }
@@ -78,12 +78,16 @@ export class PiNetworkClient implements PiPaymentClient {
  */
 export class MockPiClient implements PiPaymentClient {
   private payments = new Map<string, PiPaymentRecord>();
+  public lastApiKeyUsed: string | undefined = undefined;
+  public callCount = 0;
 
   seedPayment(record: PiPaymentRecord): void {
     this.payments.set(record.identifier, record);
   }
 
-  async approvePayment(paymentId: string): Promise<PiPaymentRecord> {
+  async approvePayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    this.lastApiKeyUsed = apiKeyOverride;
+    this.callCount += 1;
     const p = this.payments.get(paymentId);
     if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     const updated = {
@@ -94,7 +98,9 @@ export class MockPiClient implements PiPaymentClient {
     return updated;
   }
 
-  async completePayment(paymentId: string, txid: string): Promise<PiPaymentRecord> {
+  async completePayment(paymentId: string, txid: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    this.lastApiKeyUsed = apiKeyOverride;
+    this.callCount += 1;
     const p = this.payments.get(paymentId);
     if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     const updated = {
@@ -106,7 +112,9 @@ export class MockPiClient implements PiPaymentClient {
     return updated;
   }
 
-  async getPayment(paymentId: string): Promise<PiPaymentRecord> {
+  async getPayment(paymentId: string, apiKeyOverride?: string): Promise<PiPaymentRecord> {
+    this.lastApiKeyUsed = apiKeyOverride;
+    this.callCount += 1;
     const p = this.payments.get(paymentId);
     if (!p) throw new PaymentVerificationError(`MockPiClient: payment ${paymentId} not found`);
     return p;

@@ -11,6 +11,13 @@ CREATE TABLE IF NOT EXISTS merchants (
   pi_payee_username TEXT NOT NULL,
   webhook_url     TEXT,
   webhook_secret  TEXT,            -- dedicated whsec_* HMAC signing secret
+  pi_app_id       TEXT,            -- merchant's Pi Developer Portal app slug/id
+  pi_api_key_test_enc   TEXT,      -- AES-256-GCM encrypted sandbox Pi API key
+  pi_api_key_live_enc   TEXT,      -- AES-256-GCM encrypted mainnet Pi API key
+  pi_api_key_test_last4 TEXT,      -- last 4 chars of sandbox key for masked display
+  pi_api_key_live_last4 TEXT,      -- last 4 chars of live key for masked display
+  pi_api_key_updated_at INTEGER,   -- Unix ms timestamp of last key rotation
+  allowed_origins TEXT,            -- JSON array of allowed SDK embed origins
   buffer_override REAL,            -- NULL = use system default
   rate_limit_tier TEXT NOT NULL DEFAULT 'standard',  -- standard | premium
   fee_model       TEXT NOT NULL DEFAULT 'percentage', -- percentage | subscription | hybrid

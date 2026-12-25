@@ -1,60 +1,149 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { listCheckoutLinks, createCheckoutLink, deleteCheckoutLink, getPrice, type CheckoutLink } from '../api';
+import {
+  listCheckoutLinks,
+  createCheckoutLink,
+  deleteCheckoutLink,
+  getQuotePreview,
+  getPrice,
+  type CheckoutLink,
+  type QuotePreviewResult,
+  type PriceResult,
+} from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
-import { BagIcon, CopyIcon, LinkIcon } from './Icons';
+import { BottomSheet, ConfirmSheet } from './BottomSheet';
+import { BagIcon, ChevronRightIcon, CopyIcon, QrIcon, ShareIcon } from './Icons';
 import { QrCodeSvg } from './QrCode';
+import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
+
+function linkPaymentStatus(link: CheckoutLink): { label: string; cls: string } | null {
+  const st = link.paymentStatus;
+  if (!st || st === 'none') return (link.paidCount ?? 0) > 0 ? { label: 'Paid', cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' } : null;
+  if ((link.paidCount ?? 0) > 0 && st !== 'completed') return { label: `Paid · ${link.paidCount}`, cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' };
+  if (st === 'completed') return { label: 'Paid', cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' };
+  if (st === 'pending' || st === 'approved') return { label: 'Pending', cls: 'bg-[var(--pp-status-pending-bg)] text-[var(--pp-status-pending-ink)]' };
+  if (st === 'expired') return { label: 'Expired', cls: 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]' };
+  if (st === 'failed' || st === 'rejected') return { label: 'Failed', cls: 'bg-[#FEE2E2] text-[var(--pp-status-failed-ink)]' };
+  return null;
+}
 
 export const CheckoutTab: React.FC<{
   mode: 'test' | 'live';
   merchantName: string;
   onToast: (msg: string) => void;
-}> = ({ mode, merchantName, onToast }) => {
-  const [subTab, setSubTab] = useState<'links' | 'embed'>('links');
+  autoOpenCreate?: boolean;
+  onConsumedAutoOpen?: () => void;
+  onOpenEmbed?: (slug: string) => void;
+}> = ({ mode, merchantName, onToast, autoOpenCreate = false, onConsumedAutoOpen, onOpenEmbed }) => {
   const [links, setLinks] = useState<CheckoutLink[]>([]);
-  const [piRate, setPiRate] = useState<number>(0.055);
+  const [, setPrice] = useState<PriceResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
 
-  // Builder form state
+  // Slide-up sheets
+  const [createOpen, setCreateOpen] = useState(false);
+  const [shareLink, setShareLink] = useState<CheckoutLink | null>(null);
+  const [detailLink, setDetailLink] = useState<CheckoutLink | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<CheckoutLink | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Create Link form (NO prefilled 12.50 price; accent color tucked under More options)
   const [title, setTitle] = useState('');
-  const [usdAmount, setUsdAmount] = useState('12.50');
+  const [usdAmount, setUsdAmount] = useState('');
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [displayName, setDisplayName] = useState(merchantName);
   const [brandColor, setBrandColor] = useState('#0F6B70');
   const [saving, setSaving] = useState(false);
   const [formErrors, setFormErrors] = useState<{ title?: string; usd?: string; form?: string }>({});
-  const [expandedQrId, setExpandedQrId] = useState<string | null>(null);
 
-  // Embed snippet state (Feature 2)
-  const [selectedSlug, setSelectedSlug] = useState('');
-  const [buttonLabel, setButtonLabel] = useState('Pay with Pi');
+  // Server-computed integer stroops preview (ZERO client-side float math)
+  const [preview, setPreview] = useState<QuotePreviewResult | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [res, price] = await Promise.all([listCheckoutLinks(mode), getPrice().catch(() => null)]);
+      const [res, p] = await Promise.all([listCheckoutLinks(mode), getPrice().catch(() => null)]);
       setLinks(res.checkoutLinks);
-      if (price?.piUsdRate) setPiRate(price.piUsdRate);
-      if (res.checkoutLinks.length > 0 && !selectedSlug) {
-        setSelectedSlug(res.checkoutLinks[0].slug);
-      }
+      setPrice(p);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load checkout links.');
+      setError(e instanceof Error ? e.message : 'Unable to load payment links.');
     } finally {
       setLoading(false);
     }
-  }, [mode, selectedSlug]);
+  }, [mode]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
+
+  useEffect(() => {
+    const refreshQuiet = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await listCheckoutLinks(mode);
+        setLinks(res.checkoutLinks);
+      } catch {
+        // silent background refresh
+      }
+    };
+    const interval = window.setInterval(() => { void refreshQuiet(); }, 15_000);
+    const onVis = () => { if (document.visibilityState === 'visible') void refreshQuiet(); };
+    const onFocus = () => { void refreshQuiet(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [mode]);
+
+  useEffect(() => {
+    if (autoOpenCreate) {
+      setCreateOpen(true);
+      onConsumedAutoOpen?.();
+    }
+  }, [autoOpenCreate, onConsumedAutoOpen]);
+
+  // Fetch server-computed integer stroops quote preview whenever USD amount changes
+  useEffect(() => {
+    const parsed = Number(usdAmount.trim());
+    if (!usdAmount.trim() || !isFinite(parsed) || parsed <= 0) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const timer = setTimeout(() => {
+      getQuotePreview(parsed)
+        .then((res) => {
+          if (!cancelled) setPreview(res);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setPreview(null);
+            setPreviewError(err instanceof Error ? err.message : 'Live rate temporarily unavailable');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setPreviewLoading(false);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [usdAmount]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const usd = parseFloat(usdAmount);
+    const usd = Number(usdAmount.trim());
     const errs: { title?: string; usd?: string } = {};
-    if (!title.trim()) errs.title = 'Enter an item or service name.';
+    if (!title.trim()) errs.title = 'Enter what you are selling.';
     if (!usdAmount.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD price greater than $0.';
     setFormErrors(errs);
     if (errs.title || errs.usd) return;
@@ -68,9 +157,12 @@ export const CheckoutTab: React.FC<{
         mode,
       });
       setTitle('');
-      setShowForm(false);
-      setSelectedSlug(created.checkoutLink.slug);
-      onToast('Checkout link created');
+      setUsdAmount('');
+      setMoreOptionsOpen(false);
+      setPreview(null);
+      setCreateOpen(false);
+      setShareLink(created.checkoutLink);
+      onToast('Link created');
       await load();
     } catch (err) {
       setFormErrors({ form: err instanceof Error ? err.message : 'Could not create link' });
@@ -79,15 +171,24 @@ export const CheckoutTab: React.FC<{
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleConfirmDelete = async () => {
+    if (!confirmDelete) return;
+    setDeleting(true);
     try {
-      await deleteCheckoutLink(id);
-      onToast('Checkout link deleted');
+      await deleteCheckoutLink(confirmDelete.id);
+      setConfirmDelete(null);
+      setDetailLink(null);
+      onToast('Link deleted');
       await load();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not delete link');
+    } finally {
+      setDeleting(false);
     }
   };
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://pi-gateway-app.pages.dev';
+  const linkUrl = (slug: string) => `${origin}/pay/${slug}`;
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -98,291 +199,386 @@ export const CheckoutTab: React.FC<{
     }
   };
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://pi-gateway-app.pages.dev';
-  const activeLink = links.find((l) => l.slug === selectedSlug) ?? links[0] ?? null;
-  const embedSlug = activeLink?.slug ?? 'your-checkout-slug';
-  const embedUrl = `${origin}/pay/${embedSlug}`;
-  const embedSnippet = `<!-- PegPay Pay with Pi Button -->
-<a href="${embedUrl}" data-pipeg-checkout="${embedSlug}" style="display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:12px 20px;border-radius:12px;background:${activeLink?.brand_color ?? '#0F6B70'};color:#FFFFFF;font:600 15px/1 -apple-system,BlinkMacSystemFont,sans-serif;text-decoration:none;">
-  ${buttonLabel}
-</a>
-<script async src="${origin}/pipeg-embed.js"></script>`;
-
-  const previewUsd = parseFloat(usdAmount) || 12.5;
-  const previewPi = Math.ceil((previewUsd / piRate) * 1.02 * 100) / 100;
+  const nativeShare = async (link: CheckoutLink) => {
+    const url = linkUrl(link.slug);
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: link.title, text: `Pay $${link.usd_amount.toFixed(2)} in Pi`, url });
+        onToast('Link shared');
+        return;
+      }
+      await copyText(url, 'Link copied');
+    } catch {
+      // User cancelled share sheet
+    }
+  };
 
   return (
     <div className="space-y-4">
-      {/* Sub-navigation: Hosted Links vs Embed Button */}
-      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#E2E8F0]/70">
+      <div className="px-0.5">
+        <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)]">Payment links</h1>
+        <p className="text-[13px] text-[var(--pp-ink-muted)] mt-0.5">
+          Share a link or QR code to get paid in Pi at dollar prices.
+        </p>
+      </div>
+
+      {loading ? (
+        <LoadingSkeleton variant="list" />
+      ) : error ? (
+        <ErrorState title="Could not load payment links" message={error} onRetry={load} />
+      ) : links.length === 0 ? (
+        <EmptyState
+          icon={<BagIcon className="w-6 h-6" />}
+          title="No payment links yet"
+          description="Create a hosted checkout link in seconds and share it anywhere."
+          actionLabel="Create payment link"
+          onAction={() => setCreateOpen(true)}
+        />
+      ) : (
+        <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
+          {links.map((link) => (
+            <button
+              key={link.id}
+              type="button"
+              onClick={() => setDetailLink(link)}
+              className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFC] transition"
+            >
+              <div className="min-w-0">
+                <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">{link.title}</p>
+                <p className="text-[13px] text-[var(--pp-ink-muted)] tabular-nums mt-0.5">
+                  ${link.usd_amount.toFixed(2)} USD · {link.mode === 'test' ? 'Test' : 'Live'}
+                </p>
+                {(() => {
+                  const ps = linkPaymentStatus(link);
+                  return ps ? (
+                    <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[12px] font-semibold ${ps.cls}`} data-link-status={ps.label}>
+                      {ps.label}
+                    </span>
+                  ) : null;
+                })()}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-2.5 py-1 rounded-full bg-[var(--pp-bg-warm)] text-[12px] font-semibold text-[var(--pp-accent-teal)]">
+                  Share
+                </span>
+                <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)]" />
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {/* Single Thumb-Zone Primary CTA */}
+      <div className="pt-1">
         <button
           type="button"
-          onClick={() => setSubTab('links')}
-          className={`min-h-[40px] rounded-lg text-[14px] font-semibold transition ${
-            subTab === 'links' ? 'bg-white text-[#0F172A] shadow-sm' : 'text-[#475569]'
-          }`}
+          onClick={() => {
+            setFormErrors({});
+            setCreateOpen(true);
+          }}
+          className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] text-white text-[16px] font-semibold shadow-sm transition"
         >
-          Checkout links
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('embed')}
-          className={`min-h-[40px] rounded-lg text-[14px] font-semibold transition ${
-            subTab === 'embed' ? 'bg-white text-[#0F172A] shadow-sm' : 'text-[#475569]'
-          }`}
-        >
-          Embed button
+          Create payment link
         </button>
       </div>
 
-      {subTab === 'links' && (
-        <>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[16px] font-semibold text-[#0F172A]">Hosted checkout links</h2>
-              <p className="text-[13px] text-[#64748B]">Share a link or QR code—no backend needed.</p>
+      {/* Create Link Slide-Up Sheet */}
+      <BottomSheet
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Create payment link"
+        subtitle="We lock your exact USD value in Pi so rate swings never eat your margin."
+      >
+        <form onSubmit={handleCreate} className="space-y-4">
+          {/* Proactive 1-Tap Quick-Start Chips (keeps inputs empty-first until tapped) */}
+          <div className="flex flex-wrap gap-2" aria-label="Quick start presets">
+            {links[0] && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle(links[0].title);
+                  setUsdAmount(links[0].usd_amount.toFixed(2));
+                  setFormErrors({});
+                }}
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] text-[13px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
+              >
+                Repeat: {links[0].title.slice(0, 18)} · ${links[0].usd_amount.toFixed(2)}
+              </button>
+            )}
+            {[5, 15, 25, 50].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  if (!title.trim()) setTitle(`Quick ${preset} payment`);
+                  setUsdAmount(preset.toFixed(2));
+                  setFormErrors({});
+                }}
+                className="min-h-[44px] min-w-[48px] px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-[13px] font-semibold text-[var(--pp-accent-teal)] hover:border-[var(--pp-accent-teal)] tabular-nums transition"
+              >
+                ${preset}
+              </button>
+            ))}
+          </div>
+          <label className="block">
+            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">What are you selling?</span>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setFormErrors((prev) => ({ ...prev, title: undefined }));
+              }}
+              placeholder="e.g. Espresso beans, consultation"
+              className="mt-1.5 w-full min-h-[48px] px-3.5 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
+            />
+            <FieldError message={formErrors.title} />
+          </label>
+
+          <label className="block">
+            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Price (USD)</span>
+            <div className="mt-1.5 relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[18px] font-semibold text-[var(--pp-ink-muted)]">
+                $
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0.01"
+                value={usdAmount}
+                onChange={(e) => {
+                  setUsdAmount(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, usd: undefined }));
+                }}
+                placeholder="0.00"
+                className="w-full min-h-[52px] pl-8 pr-3.5 rounded-xl border border-[#CBD5E1] text-[20px] font-bold text-[var(--pp-ink-primary)] bg-white tabular-nums"
+              />
             </div>
+            <FieldError message={formErrors.usd} />
+          </label>
+
+          {/* Server-Computed Integer Stroops Live Preview (Zero Client Float Math) */}
+          {previewLoading && (
+            <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+              <div className="h-4 w-36 rounded skeleton-block" />
+              <div className="h-6 w-48 rounded skeleton-block" />
+            </div>
+          )}
+
+          {!previewLoading && preview && (
+            <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[13px] font-semibold text-[var(--pp-ink-secondary)]">Customer pays</span>
+                <span className="text-[20px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
+                  {reconcilePiDisplay(preview.basePi, preview.totalPi).total} Pi
+                </span>
+              </div>
+              <div className="text-[13px] text-[var(--pp-ink-secondary)] space-y-1 pt-1 border-t border-[var(--pp-bg-warm-border)]">
+                <div className="flex justify-between tabular-nums">
+                  <span>Item price (${preview.usdAmount.toFixed(2)})</span>
+                  <span>{reconcilePiDisplay(preview.basePi, preview.totalPi).base} Pi</span>
+                </div>
+                <div className="flex justify-between tabular-nums">
+                  <span>Price protection (2%)</span>
+                  <span>+{reconcilePiDisplay(preview.basePi, preview.totalPi).protection} Pi</span>
+                </div>
+                <div className="flex justify-between gap-2 tabular-nums pt-1 border-t border-[var(--pp-bg-warm-border)] text-[12px]">
+                  <span className="font-semibold text-[var(--pp-ink-primary)]">Total</span>
+                  <span className="font-semibold text-[var(--pp-ink-primary)]">{reconcilePiDisplay(preview.basePi, preview.totalPi).total} Pi</span>
+                </div>
+              </div>
+              <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
+              <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums pt-1">
+                1 Pi = ${preview.piUsdRate.toFixed(4)} · rate locked for 1:30 (90s) while paying
+              </p>
+            </div>
+          )}
+
+          {!previewLoading && previewError && (
+            <p className="text-[12px] text-[var(--pp-status-pending-ink)]">{previewError}</p>
+          )}
+
+          {/* More options disclosure (Merchant display name + Accent color tucked away) */}
+          <div className="border-t border-[var(--pp-border-inset)] pt-2">
             <button
               type="button"
-              onClick={() => setShowForm((v) => !v)}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[14px] font-semibold shrink-0"
+              onClick={() => setMoreOptionsOpen((v) => !v)}
+              className="min-h-[44px] w-full flex items-center justify-between text-[14px] font-medium text-[var(--pp-ink-secondary)]"
             >
-              {showForm ? 'Close' : 'New link'}
+              <span>More options</span>
+              <span className="text-[13px] text-[var(--pp-accent-teal)] font-semibold">
+                {moreOptionsOpen ? 'Hide' : 'Show'}
+              </span>
             </button>
-          </div>
-
-          {showForm && (
-            <form onSubmit={handleCreate} noValidate className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
-              <label className="block">
-                <span className="text-[12px] font-medium text-[#475569]">Item or service name</span>
-                <input
-                  type="text"
-                  required
-                  placeholder="Handwoven straw bag"
-                  value={title}
-                  aria-invalid={!!formErrors.title}
-                  onChange={(e) => { setTitle(e.target.value); if (formErrors.title) setFormErrors((f) => ({ ...f, title: undefined })); }}
-                  className={`mt-1 w-full min-h-[44px] px-3 rounded-xl border text-[14px] ${formErrors.title ? 'border-[#DC2626]' : 'border-[#CBD5E1]'}`}
-                />
-                <FieldError message={formErrors.title} />
-              </label>
-
-              <div className="grid grid-cols-2 gap-3">
+            {moreOptionsOpen && (
+              <div className="space-y-3 pt-2">
                 <label className="block">
-                  <span className="text-[12px] font-medium text-[#475569]">Price (USD)</span>
+                  <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Store display name</span>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.50"
-                    required
-                    value={usdAmount}
-                    aria-invalid={!!formErrors.usd}
-                    onChange={(e) => { setUsdAmount(e.target.value); if (formErrors.usd) setFormErrors((f) => ({ ...f, usd: undefined })); }}
-                    className={`mt-1 w-full min-h-[44px] px-3 rounded-xl border text-[14px] ${formErrors.usd ? 'border-[#DC2626]' : 'border-[#CBD5E1]'}`}
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[15px] bg-white"
                   />
-                  <FieldError message={formErrors.usd} />
                 </label>
                 <label className="block">
-                  <span className="text-[12px] font-medium text-[#475569]">Accent color</span>
-                  <div className="mt-1 flex items-center gap-2 min-h-[44px] px-2.5 rounded-xl border border-[#CBD5E1]">
+                  <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Accent color</span>
+                  <div className="mt-1 flex items-center gap-3">
                     <input
                       type="color"
                       value={brandColor}
                       onChange={(e) => setBrandColor(e.target.value)}
-                      className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent"
+                      className="h-[44px] w-14 rounded-xl border border-[#CBD5E1] bg-white p-1"
                     />
-                    <span className="text-[13px] font-mono text-[#475569]">{brandColor}</span>
+                    <span className="text-[13px] font-mono text-[var(--pp-ink-secondary)]">{brandColor}</span>
                   </div>
                 </label>
               </div>
-
-              <label className="block">
-                <span className="text-[12px] font-medium text-[#475569]">Merchant display name</span>
-                <input
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
-                />
-              </label>
-
-              {/* Live High-Trust Checkout Card Preview */}
-              <div className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-3.5 space-y-2">
-                <p className="text-[11px] font-semibold text-[#64748B]">Customer checkout preview</p>
-                <div className="flex items-center gap-2.5">
-                  <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center text-white shrink-0"
-                    style={{ backgroundColor: brandColor }}
-                  >
-                    <BagIcon className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[14px] font-semibold text-[#0F172A] truncate">{title || 'Your item name'}</p>
-                    <p className="text-[12px] text-[#475569] truncate">Sold by {displayName || merchantName}</p>
-                  </div>
-                  <p className="text-[15px] font-bold text-[#0F172A] shrink-0">{previewPi} Pi</p>
-                </div>
-                <p className="text-[12px] text-[#475569]">
-                  Includes 2% quote buffer · Customer confirms in Pi Wallet
-                </p>
-              </div>
-
-              <FieldError message={formErrors.form} />
-              <button
-                type="submit"
-                disabled={saving}
-                className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[15px] font-semibold transition"
-              >
-                {saving ? 'Creating link...' : 'Create checkout link'}
-              </button>
-            </form>
-          )}
-
-          {loading && <LoadingSkeleton variant="list" />}
-          {!loading && error && <ErrorState message={error} onRetry={load} />}
-          {!loading && !error && links.length === 0 && !showForm && (
-            <EmptyState
-              icon={<LinkIcon className="w-6 h-6" />}
-              title="No checkout links yet"
-              description="Create a hosted Pi checkout page with custom branding and an instant QR code."
-              actionLabel="Create checkout link"
-              onAction={() => setShowForm(true)}
-            />
-          )}
-
-          {!loading && !error && links.length > 0 && (
-            <div className="space-y-3">
-              {links.map((link) => {
-                const fullUrl = `${origin}/pay/${link.slug}`;
-                const isQrOpen = expandedQrId === link.id;
-                return (
-                  <article key={link.id} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-[15px] font-semibold text-[#0F172A] truncate">{link.title}</p>
-                        <p className="text-[13px] text-[#475569] mt-0.5">
-                          ${link.usd_amount.toFixed(2)} USD · /pay/{link.slug}
-                        </p>
-                      </div>
-                      <span
-                        className="w-3.5 h-3.5 rounded-full shrink-0 mt-1 border border-black/10"
-                        style={{ backgroundColor: link.brand_color }}
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => copyText(fullUrl, 'Checkout link copied')}
-                        className="min-h-[40px] px-3 rounded-xl bg-[#F5EFE6] text-[#0F6B70] text-[13px] font-semibold inline-flex items-center gap-1.5"
-                      >
-                        <CopyIcon className="w-3.5 h-3.5" />
-                        Copy link
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedQrId(isQrOpen ? null : link.id)}
-                        className="min-h-[40px] px-3 rounded-xl bg-[#F1F5F9] text-[#0F172A] text-[13px] font-semibold"
-                      >
-                        {isQrOpen ? 'Hide QR' : 'Show QR'}
-                      </button>
-                      <a
-                        href={`/pay/${link.slug}`}
-                        className="min-h-[40px] px-3 leading-[40px] rounded-xl bg-[#F1F5F9] text-[#0F6B70] text-[13px] font-semibold"
-                      >
-                        Preview
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(link.id)}
-                        className="min-h-[40px] px-2.5 text-[13px] font-medium text-[#B91C1C] ml-auto"
-                      >
-                        Delete
-                      </button>
-                    </div>
-
-                    {isQrOpen && (
-                      <div className="pt-2 border-t border-[#F1F5F9] flex flex-col items-center gap-2">
-                        <QrCodeSvg value={fullUrl} size={168} label={`QR code for ${link.title}`} />
-                        <p className="text-[12px] text-[#64748B] break-all text-center">{fullUrl}</p>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </>
-      )}
-
-      {/* Feature 2: Embeddable "Pay with Pi" Button & Drop-In JS Snippet Generator */}
-      {subTab === 'embed' && (
-        <section className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-4">
-          <div>
-            <h2 className="text-[16px] font-semibold text-[#0F172A]">Embeddable Pay with Pi button</h2>
-            <p className="text-[13px] text-[#64748B]">Drop this HTML + JS snippet onto any website or storefront.</p>
+            )}
           </div>
 
-          <div className="space-y-3">
-            <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Checkout link</span>
-              <select
-                value={embedSlug}
-                onChange={(e) => setSelectedSlug(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
-              >
-                {links.length === 0 ? (
-                  <option value="your-checkout-slug">Create a checkout link first</option>
-                ) : (
-                  links.map((l) => (
-                    <option key={l.id} value={l.slug}>
-                      {l.title} (${l.usd_amount.toFixed(2)})
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-
-            <label className="block">
-              <span className="text-[12px] font-medium text-[#475569]">Button label</span>
-              <input
-                type="text"
-                value={buttonLabel}
-                onChange={(e) => setButtonLabel(e.target.value)}
-                className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
-              />
-            </label>
-          </div>
-
-          {/* Live Button Preview */}
-          <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] p-4 flex flex-col items-center gap-2">
-            <p className="text-[12px] text-[#64748B]">Live button preview</p>
-            <a
-              href={activeLink ? `/pay/${activeLink.slug}` : '#'}
-              onClick={(e) => {
-                if (!activeLink) e.preventDefault();
-              }}
-              className="inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 rounded-xl text-white text-[15px] font-semibold"
-              style={{ backgroundColor: activeLink?.brand_color ?? '#0F6B70' }}
-            >
-              {buttonLabel || 'Pay with Pi'}
-            </a>
-          </div>
-
-          <pre className="p-3 rounded-xl bg-[#0F172A] text-[#E2E8F0] text-[12px] overflow-x-auto whitespace-pre-wrap break-all font-mono">
-            {embedSnippet}
-          </pre>
+          <FieldError message={formErrors.form} />
 
           <button
-            type="button"
-            onClick={() => copyText(embedSnippet, 'Embed snippet copied')}
-            className="w-full min-h-[44px] px-4 py-3 rounded-xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[15px] font-semibold inline-flex items-center justify-center gap-2 transition"
+            type="submit"
+            disabled={saving}
+            className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold transition"
           >
-            <CopyIcon className="w-4 h-4" />
-            Copy HTML &amp; JS snippet
+            {saving ? 'Creating link...' : 'Create link'}
           </button>
-        </section>
-      )}
+        </form>
+      </BottomSheet>
+
+      {/* Share Link Slide-Up Sheet (auto-opens after creation or from Detail) */}
+      <BottomSheet
+        open={!!shareLink}
+        onClose={() => setShareLink(null)}
+        title="Share payment link"
+        subtitle={shareLink ? `${shareLink.title} · $${shareLink.usd_amount.toFixed(2)}` : undefined}
+      >
+        {shareLink && (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 flex flex-col items-center gap-3">
+              <div className="bg-white p-3 rounded-2xl border border-[var(--pp-border-hairline)]">
+                <QrCodeSvg value={linkUrl(shareLink.slug)} size={176} label={`QR code for ${shareLink.title}`} />
+              </div>
+              <p className="text-[13px] font-mono text-[var(--pp-ink-secondary)] break-all text-center">
+                {linkUrl(shareLink.slug)}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => nativeShare(shareLink)}
+                className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] text-white text-[16px] font-semibold flex items-center justify-center gap-2"
+              >
+                <ShareIcon className="w-5 h-5" />
+                <span>Share link</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText(linkUrl(shareLink.slug), 'Link copied')}
+                className="w-full min-h-[48px] px-4 rounded-2xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[15px] font-semibold flex items-center justify-center gap-2"
+              >
+                <CopyIcon className="w-4 h-4" />
+                <span>Copy link</span>
+              </button>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <a
+                  href={linkUrl(shareLink.slug)}
+                  className="min-h-[44px] px-3 rounded-xl text-[14px] font-semibold text-[var(--pp-accent-teal)] flex items-center justify-center"
+                >
+                  Preview as customer
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setShareLink(null)}
+                  className="min-h-[44px] px-3 rounded-xl text-[14px] font-medium text-[var(--pp-ink-secondary)]"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Link Detail Slide-Up Sheet */}
+      <BottomSheet
+        open={!!detailLink}
+        onClose={() => setDetailLink(null)}
+        title={detailLink?.title || 'Payment link'}
+        subtitle={detailLink ? `$${detailLink.usd_amount.toFixed(2)} USD · ${detailLink.mode === 'test' ? 'Test' : 'Live'}` : undefined}
+      >
+        {detailLink && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                const l = detailLink;
+                setDetailLink(null);
+                setShareLink(l);
+              }}
+              className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] text-white text-[15px] font-semibold flex items-center justify-center gap-2"
+            >
+              <QrIcon className="w-5 h-5" />
+              <span>Share &amp; QR code</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => copyText(linkUrl(detailLink.slug), 'Link copied')}
+              className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[15px] font-semibold flex items-center justify-center gap-2"
+            >
+              <CopyIcon className="w-4 h-4" />
+              <span>Copy link</span>
+            </button>
+            <a
+              href={linkUrl(detailLink.slug)}
+              className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[15px] font-semibold flex items-center justify-center"
+            >
+              Preview as customer
+            </a>
+            {onOpenEmbed && (
+              <button
+                type="button"
+                onClick={() => {
+                  const slug = detailLink.slug;
+                  setDetailLink(null);
+                  onOpenEmbed(slug);
+                }}
+                className="w-full min-h-[44px] px-4 rounded-xl text-[14px] font-semibold text-[var(--pp-accent-teal)]"
+              >
+                Embed button on website
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(detailLink)}
+              className="w-full min-h-[44px] px-4 rounded-xl text-[14px] font-semibold text-[var(--pp-status-failed-ink)]"
+            >
+              Delete link
+            </button>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Delete Link Confirmation Sheet */}
+      <ConfirmSheet
+        open={!!confirmDelete}
+        onClose={() => setConfirmDelete(null)}
+        title="Delete payment link?"
+        description={
+          confirmDelete
+            ? `Customers who open "${confirmDelete.title}" will no longer be able to pay through this link. Past receipts remain intact.`
+            : ''
+        }
+        confirmLabel="Delete link"
+        destructive
+        busy={deleting}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

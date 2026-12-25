@@ -2,13 +2,30 @@
 
 const BASE = '/v1';
 
+// Storage can throw SecurityError inside cross-origin / sandboxed iframes (e.g. the
+// Pi App Studio preview on iOS WebKit when third-party storage is blocked).
+// Fall back to an in-memory copy so the app still renders and sign-in works for the visit.
+const TOKEN_KEY = 'pipeg_token';
+let memoryToken: string | null = null;
+
 function getToken(): string | null {
-  return localStorage.getItem('pipeg_token');
+  try {
+    const t = window.localStorage.getItem(TOKEN_KEY);
+    if (t) return t;
+  } catch {
+    // storage blocked — use in-memory token
+  }
+  return memoryToken;
 }
 
 export function setToken(t: string | null): void {
-  if (t) localStorage.setItem('pipeg_token', t);
-  else localStorage.removeItem('pipeg_token');
+  memoryToken = t;
+  try {
+    if (t) window.localStorage.setItem(TOKEN_KEY, t);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // storage blocked — memoryToken keeps the session for this page visit
+  }
 }
 
 export function isLoggedIn(): boolean {
@@ -74,9 +91,26 @@ export async function signOut(): Promise<void> {
   }
 }
 
+export interface MerchantPiAppStatus {
+  piAppId: string | null;
+  allowedOrigins: string[];
+  testKeyConfigured: boolean;
+  testKeyMasked: string | null;
+  liveKeyConfigured: boolean;
+  liveKeyMasked: string | null;
+  updatedAt: number | null;
+  usingPlatformFallback: boolean;
+}
+
 export interface MeResult {
+  piApp?: MerchantPiAppStatus | null;
   piUsername: string;
-  tier: 'free' | 'pro';
+  tier: 'free' | 'pro' | 'studio';
+  tierExpiresAt?: number | null;
+  daysRemaining?: number | null;
+  isExpired?: boolean;
+  liveCheckoutsThisMonth?: number;
+  branding?: MerchantBranding;
   expiresAt: number;
   merchant: {
     id: string;
@@ -119,10 +153,31 @@ export interface PriceResult {
   proPlan?: ProPlanQuote;
 }
 
-export const getPrice = () => apiFetch<PriceResult>('/dashboard/price');
+export const getPrice = (signal?: AbortSignal) => apiFetch<PriceResult>('/dashboard/price', signal ? { signal } : undefined);
+
+export interface QuotePreviewResult {
+  usdAmount: number;
+  usdCents: number;
+  piUsdRate: number;
+  source: string;
+  isLive: boolean;
+  bufferPercent: number;
+  basePi: number;
+  baseStroops: string;
+  protectionPi: number;
+  protectionStroops: string;
+  networkFeePi: number;
+  networkFeeStroops: string;
+  totalPi: number;
+  totalStroops: string;
+  lockSeconds: number;
+}
+
+export const getQuotePreview = (usdAmount: number) =>
+  apiFetch<QuotePreviewResult>(`/dashboard/quote-preview?usd=${encodeURIComponent(String(usdAmount))}`);
 
 export const getProPlanPricing = () =>
-  apiFetch<{ platformFeePercent: number; quoteBufferPercent: number; proPlan: ProPlanQuote }>('/pricing');
+  apiFetch<{ platformFeePercent: number; quoteBufferPercent: number; proPlan: ProPlanQuote; studioPlan?: ProPlanQuote }>('/pricing');
 
 export interface ProUpgradeResult {
   success: boolean;
@@ -197,6 +252,10 @@ export interface CheckoutLink {
   active: number;
   created_at: number;
   updated_at: number;
+  /** Latest charge status for this link: completed (Paid) | pending | approved | expired | failed | none */
+  paymentStatus?: string;
+  paymentCount?: number;
+  paidCount?: number;
 }
 
 export const listCheckoutLinks = (mode?: 'test' | 'live') =>
@@ -381,6 +440,7 @@ export interface LedgerEntry {
   quote_id: string;
   pi_payment_id: string | null;
   product_ref: string | null;
+  itemTitle?: string;
   usd_amount: number;
   pi_amount_quoted: number;
   pi_amount_paid: number | null;
@@ -406,11 +466,13 @@ export const listLedger = (params: { q?: string; status?: string; mode?: string 
   return apiFetch<{ entries: LedgerEntry[]; total: number }>(`/dashboard/ledger${suffix}`);
 };
 
-export async function downloadLedgerCsv(params: { q?: string; status?: string; mode?: string }): Promise<void> {
+export async function downloadLedgerCsv(params: { q?: string; status?: string; mode?: string; from?: string; to?: string }): Promise<void> {
   const qs = new URLSearchParams();
   if (params.q) qs.set('q', params.q);
   if (params.status && params.status !== 'all') qs.set('status', params.status);
   if (params.mode && params.mode !== 'all') qs.set('mode', params.mode);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
   const token = getToken();
   const headers: Record<string, string> = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -418,12 +480,19 @@ export async function downloadLedgerCsv(params: { q?: string; status?: string; m
     headers,
     credentials: 'include',
   });
-  if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+  if (!res.ok) {
+    let msg = `Export failed (HTTP ${res.status})`;
+    try {
+      const errBody = (await res.json()) as { error?: { message?: string } };
+      if (errBody?.error?.message) msg = errBody.error.message;
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'pipeg-ledger.csv';
+  a.download = 'pegpay-ledger.csv';
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -783,3 +852,190 @@ export const resumeSubscription = (id: string) =>
 
 export const cancelSubscription = (id: string) =>
   apiFetch<{ subscription: SubscriptionItem }>(`/dashboard/subscriptions/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+
+// ── Per-Merchant Pi API Key Vault & Allowed Origins ──────────────────────────
+
+export async function getPiAppConfig(): Promise<{ piApp: MerchantPiAppStatus }> {
+  return apiFetch<{ piApp: MerchantPiAppStatus }>('/dashboard/pi-app');
+}
+
+export async function savePiAppConfig(body: {
+  piAppId?: string | null;
+  allowedOrigins?: string[] | string | null;
+  mode?: 'test' | 'live';
+  piApiKey?: string;
+}): Promise<{ piApp: MerchantPiAppStatus }> {
+  return apiFetch<{ piApp: MerchantPiAppStatus }>('/dashboard/pi-app', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function clearPiAppKey(mode: 'test' | 'live'): Promise<{ piApp: MerchantPiAppStatus }> {
+  return apiFetch<{ piApp: MerchantPiAppStatus }>(`/dashboard/pi-app?mode=${mode}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function verifyPiAppKey(mode: 'test' | 'live'): Promise<{
+  verified: boolean;
+  mode: 'test' | 'live';
+  source: 'merchant_vault' | 'platform_env' | 'none';
+  message: string;
+  piApp: MerchantPiAppStatus;
+}> {
+  return apiFetch('/dashboard/pi-app/verify', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export async function simulatePublicTestCheckout(slug: string): Promise<{
+  simulated: boolean;
+  mode: 'test';
+  charge: { id: string; status: string; usdAmount: number; piAmountQuoted: number; piAmountPaid: number; piPaymentId: string; completedAt: number };
+  receiptUrl: string;
+}> {
+  const res = await fetch(`${BASE}/public/checkout/${encodeURIComponent(slug)}/simulate-test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+  if (!res.ok) {
+    const errObj = data['error'] as { message?: string } | undefined;
+    throw new Error(errObj?.message ?? `Request failed (HTTP ${res.status})`);
+  }
+  return data as {
+    simulated: boolean;
+    mode: 'test';
+    charge: { id: string; status: string; usdAmount: number; piAmountQuoted: number; piAmountPaid: number; piPaymentId: string; completedAt: number };
+    receiptUrl: string;
+  };
+}
+
+
+// ── Cycle 3: Branding, Studio Tier & Portable Support/Feedback Hub ───────────
+
+export interface MerchantBranding {
+  logoUrl: string | null;
+  accentColor: string | null;
+  thankYou: string | null;
+}
+
+export const getMerchantBranding = () =>
+  apiFetch<{ branding: MerchantBranding; allowed: boolean; tier: 'free' | 'pro' | 'studio' }>('/dashboard/branding');
+
+export const updateMerchantBranding = (input: {
+  logoUrl?: string | null;
+  accentColor?: string | null;
+  thankYou?: string | null;
+}) =>
+  apiFetch<{ branding: MerchantBranding; saved: boolean }>('/dashboard/branding', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+
+export const initiatePlanUpgrade = (plan: 'pro' | 'studio', renew = false) =>
+  apiFetch<{
+    success: boolean;
+    mock?: boolean;
+    message?: string;
+    newTier?: 'pro' | 'studio';
+    tierExpiresAt?: number;
+    piAmount?: number;
+    usdValue?: number;
+    paymentDescriptor?: { amount: number; memo: string; metadata: Record<string, unknown> };
+  }>('/dashboard/upgrade', {
+    method: 'POST',
+    body: JSON.stringify({ plan, renew }),
+  });
+
+export const confirmPlanUpgrade = (piPaymentId: string, plan: 'pro' | 'studio', txid?: string) =>
+  apiFetch<{ success: boolean; newTier: 'pro' | 'studio'; tierExpiresAt?: number; paymentId: string }>(
+    '/dashboard/upgrade/confirm',
+    {
+      method: 'POST',
+      body: JSON.stringify({ piPaymentId, plan, ...(txid ? { txid } : {}) }),
+    },
+  );
+
+export type SupportCategory = 'payment_issue' | 'bug_report' | 'feature_request' | 'account_api_help';
+
+export interface SupportTicketItem {
+  id: string;
+  app: string;
+  category: SupportCategory;
+  subject: string;
+  body: string;
+  linked_charge_id: string | null;
+  status: 'open' | 'in_review' | 'resolved';
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SupportTicketMessage {
+  id: string;
+  ticket_id: string;
+  author_role: 'user' | 'team';
+  body: string;
+  attachment_data: string | null;
+  created_at: number;
+}
+
+export interface FeedbackPostItem {
+  id: string;
+  app: string;
+  title: string;
+  description: string;
+  status: 'planned' | 'building' | 'live';
+  created_by: string | null;
+  created_at: number;
+  vote_count: number;
+  voted?: boolean;
+}
+
+export const createSupportTicketApi = (input: {
+  app?: string;
+  category: SupportCategory;
+  subject: string;
+  body: string;
+  linkedChargeId?: string | null;
+  context?: Record<string, unknown>;
+  attachmentData?: string | null;
+}) =>
+  apiFetch<{ ticket: SupportTicketItem; initialMessage: SupportTicketMessage }>('/support/tickets', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const listSupportTicketsApi = (ids?: string[]) => {
+  const qs = ids && ids.length > 0 ? `?ids=${encodeURIComponent(ids.join(','))}` : '';
+  return apiFetch<{ tickets: SupportTicketItem[] }>(`/support/tickets${qs}`);
+};
+
+export const getSupportTicketApi = (id: string) =>
+  apiFetch<{ ticket: SupportTicketItem; messages: SupportTicketMessage[] }>(`/support/tickets/${encodeURIComponent(id)}`);
+
+export const replySupportTicketApi = (id: string, body: string) =>
+  apiFetch<{ message: SupportTicketMessage }>(`/support/tickets/${encodeURIComponent(id)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ body }),
+  });
+
+export const listFeedbackPostsApi = (voterKey?: string) => {
+  const qs = voterKey ? `?voterKey=${encodeURIComponent(voterKey)}` : '';
+  return apiFetch<{ posts: FeedbackPostItem[] }>(`/support/feedback${qs}`);
+};
+
+export const createFeedbackPostApi = (input: { title: string; description: string; voterKey?: string }) =>
+  apiFetch<{ post: FeedbackPostItem }>('/support/feedback', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const voteFeedbackPostApi = (id: string, voterKey?: string) =>
+  apiFetch<{ post: FeedbackPostItem; voted: boolean }>(`/support/feedback/${encodeURIComponent(id)}/vote`, {
+    method: 'POST',
+    body: JSON.stringify({ voterKey }),
+  });

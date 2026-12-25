@@ -93,7 +93,8 @@ export const ReceiptPass: React.FC<{ id: string; completed: boolean }> = ({ id, 
 
   const remaining = pass.receipt.paid_at + REPLAY_WINDOW_SECONDS - now;
   const valid = remaining > 0;
-  const pi = pass.receipt.amount_pi.replace(/\.?0+$/, '');
+  const piExact = pass.receipt.amount_pi;
+  const pi = Number(pass.receipt.amount_pi).toFixed(2);
 
   return (
     <section className="rounded-3xl bg-[#0B1220] text-white p-5 space-y-4 shadow-lg" aria-label="Offline receipt pass">
@@ -110,8 +111,9 @@ export const ReceiptPass: React.FC<{ id: string; completed: boolean }> = ({ id, 
       </div>
 
       <div className="text-center">
-        <p className="text-[40px] leading-none font-extrabold tabular-nums">{pi} <span className="text-[24px]">π</span></p>
+        <p className="text-[40px] leading-none font-extrabold tabular-nums">{pi} <span className="text-[24px]">Pi</span></p>
         <p className="text-[15px] font-semibold text-[#CBD5E1] mt-1">{'$' + Number(pass.usdAmount).toFixed(2)} USD</p>
+        <p className="text-[12px] text-[#94A3B8] mt-1 tabular-nums" data-signed-amount>{'Signed amount: ' + piExact + ' π'}</p>
       </div>
 
       <div className="bg-white rounded-2xl p-3 flex justify-center">
