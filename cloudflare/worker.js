@@ -801,6 +801,33 @@ function spaRouteTitle(pathname) {
     if (/^\/receipt\/[^/]+$/.test(p)) return 'Payment Receipt — PegPay';
     return 'PegPay — Dollar-Pegged Pi Payments';
 }
+/** Route-specific description + social meta for the SPA routes /pos and /support. */
+const SPA_ROUTE_SEO = {
+  '/pos': { description: 'PegPay Point of Sale: sign in with Pi to take counter payments with a live dollar-locked Pi QR code and check offline receipts for your shop.' },
+  '/support': { description: 'PegPay Help & Support: open a support ticket about a Pi payment, report a bug, track your tickets, or suggest and upvote features on the feature board.' },
+};
+
+/** Swap the SPA shell's homepage description / Open Graph / Twitter tags for route-specific ones. */
+function withSpaRouteSeo(html, pathname) {
+  const p = normalizePath(pathname);
+  const seo = SPA_ROUTE_SEO[p];
+  if (!seo) return html;
+  const desc = escapeHtml(seo.description);
+  const title = escapeHtml(spaRouteTitle(p));
+  const url = SITE_ORIGIN + p;
+  const swaps = [
+    [/<meta name="description" content="[^"]*" \/>/, '<meta name="description" content="' + desc + '" />'],
+    [/<meta property="og:title" content="[^"]*" \/>/, '<meta property="og:title" content="' + title + '" />'],
+    [/<meta property="og:description" content="[^"]*" \/>/, '<meta property="og:description" content="' + desc + '" />'],
+    [/<meta property="og:url" content="[^"]*" \/>/, '<meta property="og:url" content="' + url + '" />'],
+    [/<meta name="twitter:title" content="[^"]*" \/>/, '<meta name="twitter:title" content="' + title + '" />'],
+    [/<meta name="twitter:description" content="[^"]*" \/>/, '<meta name="twitter:description" content="' + desc + '" />'],
+  ];
+  let out = html;
+  for (const [re, tag] of swaps) out = out.replace(re, tag);
+  return out;
+}
+
 const DEFAULT_SPA_TITLE = '<title>PegPay — Dollar-Pegged Pi Payments</title>';
 /** Replace the SPA shell's default <title> with the route-specific title. */
 function withSpaRouteTitle(html, pathname) {
@@ -812,7 +839,7 @@ function withSpaRouteTitle(html, pathname) {
     const existingCanonical = /<link rel="canonical" href="[^"]*" \/>/;
     out = existingCanonical.test(out) ? out.replace(existingCanonical, canonical) : out.replace('</title>', '</title>\n    ' + canonical);
     if (!out.includes('rel="manifest"')) out = out.replace('</title>', '</title>\n    ' + manifest);
-    return out;
+    return withSpaRouteSeo(out, pathname);
 }
 function isAssetPath(pathname) {
     return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/icons.svg' || pathname === '/favicon.ico';

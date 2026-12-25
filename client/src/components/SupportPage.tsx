@@ -611,20 +611,32 @@ export const SupportPage: React.FC<{
         >
             <form onSubmit={handleCreateFeedback} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
               <p className="text-[14px] font-semibold text-[#0F172A]">Suggest a feature</p>
+              <div>
+              <label htmlFor="sup-fb-title" className="block text-[13px] font-semibold text-[#0F172A] mb-1">
+                Short title
+              </label>
               <input
+                id="sup-fb-title"
                 type="text"
                 value={fbTitle}
                 onChange={(e) => setFbTitle(e.target.value)}
                 placeholder="Short title (e.g. Recurring Pi memberships)"
                 className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
               />
+              </div>
+              <div>
+              <label htmlFor="sup-fb-desc" className="block text-[13px] font-semibold text-[#0F172A] mb-1">
+                Why would this help?
+              </label>
               <textarea
+                id="sup-fb-desc"
                 rows={2}
                 value={fbDesc}
                 onChange={(e) => setFbDesc(e.target.value)}
                 placeholder="Why would this help your Pi store or app?"
-                className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
+                className="w-full min-h-[64px] px-3 py-2 rounded-xl border border-[#CBD5E1] text-[14px] bg-white"
               />
+              </div>
               {fbError && <p className="text-[13px] text-[#DC2626]">{fbError}</p>}
               <button
                 type="submit"

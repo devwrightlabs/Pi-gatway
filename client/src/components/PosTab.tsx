@@ -358,9 +358,9 @@ export const PosTab: React.FC<{
             </nav>
             <span className="text-[13px] font-bold text-[#0F172A]">PegPay POS</span>
           </header>
-          <main id="main" tabIndex={-1} className="focus:outline-none flex-1">
+          <main id="main" tabIndex={-1} className={authed ? 'focus:outline-none flex-1' : 'focus:outline-none flex-1 flex flex-col justify-center py-4'}>
           {!authed ? (
-            <section className="rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-4 mt-6" aria-labelledby="pos-signin-title">
+            <section className="rounded-2xl bg-white border border-[#E2E8F0] p-6 text-center space-y-4" aria-labelledby="pos-signin-title">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F5EFE6] text-[#0F6B70] flex items-center justify-center text-[18px] font-bold" aria-hidden="true">Pi</div>
               <h1 id="pos-signin-title" className="text-[20px] font-bold text-[#0F172A]">Sign in to open your POS</h1>
               <p className="text-[14px] text-[#475569] leading-relaxed">Use your Pi account to take counter payments and check offline receipts for your shop.</p>
