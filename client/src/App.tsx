@@ -7,6 +7,7 @@ import { AdminFeaturesPage } from './components/AdminFeaturesPage';
 import { LandingQuotePreview } from './components/LandingQuotePreview';
 import { PublicCheckoutPage, PublicInvoicePage, PublicPosPage, PublicReceiptPage } from './components/PublicPages';
 import { Pirc2SubscribePage } from './components/Pirc2SubscribePage';
+import { PlaygroundPage } from './components/PlaygroundPage';
 import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
 import { CheckoutTab } from './components/CheckoutTab';
@@ -52,7 +53,7 @@ declare global {
 
 type PublicRoute =
   | { type: 'checkout' | 'subscribe' | 'invoice' | 'receipt' | 'pos_pay' | 'pos_terminal'; param: string }
-  | { type: 'pricing' | 'docs' | 'checkout_preview' | 'refund' | 'support' | 'admin_features' | 'home' | 'not_found' | 'pi_debug'; param: string };
+  | { type: 'pricing' | 'docs' | 'playground' | 'checkout_preview' | 'refund' | 'support' | 'admin_features' | 'home' | 'not_found' | 'pi_debug'; param: string };
 
 // Known SPA routes only. Anything else renders the styled "Page not found" view
 // (the server also answers unknown paths with HTTP 404).
@@ -62,6 +63,7 @@ function resolvePublicRoute(): PublicRoute {
   if (path === '/' || path === '/login' || path === '/signup') return { type: 'home', param: '' };
   if (path === '/pricing') return { type: 'pricing', param: '' };
   if (path === '/docs') return { type: 'docs', param: '' };
+  if (path === '/playground') return { type: 'playground', param: '' };
   if (path === '/checkout') return { type: 'checkout_preview', param: '' };
   if (path === '/refund') return { type: 'refund', param: '' };
   if (path === '/support') return { type: 'support', param: '' };
@@ -86,6 +88,7 @@ const ROUTE_TITLES: Record<PublicRoute['type'], string> = {
   home: 'PegPay — Dollar-Pegged Pi Payments',
   pricing: 'Pricing — PegPay (DevWright Labs)',
   docs: 'Docs & Quickstart — PegPay (DevWright Labs)',
+  playground: 'PegPay Playground — Checkout QR & Webhook Verifier',
   checkout_preview: 'Sandbox Checkout Preview — PegPay (DevWright Labs)',
   refund: 'Refund Policy — PegPay (DevWright Labs)',
   support: 'Help & Support — PegPay',
@@ -130,6 +133,7 @@ export default function App() {
   if (publicRoute.type === 'receipt') return <PublicReceiptPage id={publicRoute.param} />;
   if (publicRoute.type === 'pricing') return <PricingPage />;
   if (publicRoute.type === 'docs') return <DocsPage />;
+  if (publicRoute.type === 'playground') return <PlaygroundPage />;
   if (publicRoute.type === 'checkout_preview') return <SandboxCheckoutPreviewPage />;
   if (publicRoute.type === 'refund') return <RefundPolicyPage />;
   if (publicRoute.type === 'support') return <SupportPage />;
