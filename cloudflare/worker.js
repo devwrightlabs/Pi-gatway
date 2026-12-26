@@ -365,6 +365,7 @@ const PUBLIC_PAGES_EFFECTIVE_DATE = 'December 18, 2026';
 const PUBLIC_FOOTER_LINKS = [
     ['/pricing', 'Pricing'],
     ['/docs', 'Docs'],
+    ['/playground', 'Playground'],
     ['/checkout', 'Sandbox Preview'],
     ['/terms', 'Terms'],
     ['/privacy', 'Privacy'],
@@ -473,7 +474,7 @@ function publicPageSeoTags(title) {
 }
 
 /** Public routes listed in /sitemap.xml. */
-const SITEMAP_PATHS = ['/', '/pricing', '/docs', '/checkout', '/support', '/pos'];
+const SITEMAP_PATHS = ['/', '/pricing', '/docs', '/playground', '/checkout', '/support', '/pos'];
 
 function renderSitemapXml() {
   return [
@@ -570,6 +571,7 @@ const PRICING_BODY = [
 const DOCS_BODY = [
   '<h1>Quickstart &amp; SDK docs</h1>',
   '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  '<p><a href="/playground">Open the PegPay Playground</a> — build a live checkout link and printable POS QR, copy an embed snippet, and test webhook signatures without signing in.</p>',
   DOCS_DROPIN_HTML,
   '<section class="card">',
   '  <h2>1. Get your API keys</h2>',
@@ -799,7 +801,7 @@ function isSpaRoute(pathname) {
   if (pathname === "/support" || pathname === "/support/") return true;
     const p = normalizePath(pathname);
     if (p === "/admin/features") return true;
-    if (p === '/' || p === '/index.html' || p === '/pos' || p === '/pi-debug')
+    if (p === '/' || p === '/index.html' || p === '/pos' || p === '/playground' || p === '/pi-debug')
         return true;
     return /^\/pay\/pos\/[^/]+$/.test(p) || /^\/pay\/[^/]+$/.test(p) || /^\/subscribe\/[^/]+$/.test(p) || /^\/invoice\/[^/]+$/.test(p) || /^\/receipt\/[^/]+$/.test(p);
 }
@@ -808,6 +810,7 @@ function spaRouteTitle(pathname) {
     const p = normalizePath(pathname);
     if (p === '/support') return 'Help & Support — PegPay';
     if (p === '/pos') return 'Point of Sale — PegPay';
+    if (p === '/playground') return 'PegPay Playground — Checkout QR & Webhook Verifier';
     if (p === '/admin/features') return 'Feature flags · PegPay';
     if (p === '/pi-debug') return 'Pi SDK Debug — PegPay';
     if (/^\/pay\/pos\/[^/]+$/.test(p)) return 'POS Payment — PegPay';
@@ -819,6 +822,7 @@ function spaRouteTitle(pathname) {
 }
 /** Route-specific description + social meta for the SPA routes /pos and /support. */
 const SPA_ROUTE_SEO = {
+  '/playground': { description: 'PegPay Playground: build a live Pi checkout link and printable POS QR card, copy a Drop-in SDK embed snippet, and simulate and verify PegPay webhook HMAC signatures — no sign-in required.' },
   '/pos': { description: 'PegPay Point of Sale: sign in with Pi to take counter payments with a live dollar-locked Pi QR code and check offline receipts for your shop.' },
   '/support': { description: 'PegPay Help & Support: open a support ticket about a Pi payment, report a bug, track your tickets, or suggest and upvote features on the feature board.' },
 };
@@ -2890,7 +2894,7 @@ export default {
     }
 
     // ── Dashboard Price (public) ──────────────────────────────────────────────
-    if (method === "GET" && path === "/v1/dashboard/price") {
+    if (method === "GET" && (path === "/v1/dashboard/price" || path === "/v1/rate")) {
       const p = await getPiUsdPrice(env);
       if (!p) {
         return json({

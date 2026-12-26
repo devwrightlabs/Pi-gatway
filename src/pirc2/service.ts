@@ -43,7 +43,10 @@ export async function verifyPiAccessTokenViaMe(
     const res = await fetch(`${base}/v2/me`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: controller.signal,
+      signal:
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
+          : controller.signal,
     });
     if (res.status !== 200) return null;
     const body = (await res.json()) as { uid?: unknown; username?: unknown };

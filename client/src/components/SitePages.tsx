@@ -25,6 +25,7 @@ const FOOTER_LINKS: Array<[string, string]> = [
   ['/', 'Home'],
   ['/pricing', 'Pricing'],
   ['/docs', 'Docs'],
+  ['/playground', 'Playground'],
   ['/checkout', 'Sandbox Preview'],
   ['/terms', 'Terms'],
   ['/privacy', 'Privacy'],

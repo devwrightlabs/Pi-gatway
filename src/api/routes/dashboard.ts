@@ -344,7 +344,7 @@ router.get(
  * Public endpoint — no auth required. Returns live Pi/USD price.
  */
 router.get(
-  '/v1/dashboard/price',
+  ['/v1/dashboard/price', '/v1/rate'],
   asyncHandler(async (_req, res) => {
     const svc = getPriceService();
     try {
