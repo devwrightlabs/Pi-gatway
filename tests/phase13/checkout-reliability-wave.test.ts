@@ -188,7 +188,7 @@ describe('PegPay Checkout Reliability Wave (PG-1, PG-2, PG-3, GS-PG-1, CTO curl 
       expect(html).toContain('Copy exact amount');
       expect(html).toContain('Pi network fee 0.01 Pi is paid separately in Pi Wallet. Do not subtract it from the total.');
       expect(html).toContain('This rate lock expired. Refresh to see the current Pi amount.');
-      expect(html).toContain('Refresh rate');
+      expect(html).toContain('Refresh quote');
       expect(html).toContain('If you already approved in Pi Wallet');
       expect(html).toContain('Check status');
       expect(html).not.toContain('π');

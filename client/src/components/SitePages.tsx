@@ -373,6 +373,15 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
             <p data-expired-old-total className="text-[22px] font-bold text-[#475569] line-through tabular-nums">
               {total}
             </p>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => fetchRate(true)}
+              data-refresh-quote-cta
+              className="mt-1 w-full min-h-[48px] px-4 rounded-xl bg-[#0D6E6E] text-white text-[16px] font-semibold"
+            >
+              {refreshing ? 'Refreshing quote…' : 'Refresh quote'}
+            </button>
           </div>
         ) : (
           <div className="space-y-1">
@@ -421,7 +430,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       </section>
 
       {/* PG-1: Exact-Amount Match row directly under itemized card */}
-      <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || lockPhase === 'expired' || refreshing} />
+      <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || refreshing} expired={lockPhase === 'expired'} />
 
       <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
@@ -437,7 +446,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
               data-refresh-rate-cta
               className="mt-2 w-full min-h-[52px] rounded-2xl bg-[#0D6E6E] text-white text-[16px] font-semibold"
             >
-              {refreshing ? 'Refreshing rate…' : 'Refresh rate'}
+              {refreshing ? 'Refreshing quote…' : 'Refresh quote'}
             </button>
             <div data-already-approved-guard className="rounded-2xl bg-[#FFFFFF] border border-[#D6CFC4] p-3 space-y-2">
               <p className="text-[13px] text-[#475569]">If you already approved in Pi Wallet, don&apos;t pay again — check status</p>

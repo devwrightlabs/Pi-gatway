@@ -638,6 +638,15 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                       <p className="text-[13px] text-[#475569]">
                         {data.checkout.title} · Sold by {data.checkout.displayName}
                       </p>
+                      <button
+                        type="button"
+                        disabled={refreshingQuote}
+                        onClick={() => void handleRefreshQuote()}
+                        data-refresh-quote-cta
+                        className="mt-1 w-full min-h-[48px] px-4 rounded-xl bg-[#0D6E6E] hover:bg-[#084C4E] disabled:opacity-60 text-white text-[16px] font-semibold"
+                      >
+                        {refreshingQuote ? 'Refreshing quote…' : 'Refresh quote'}
+                      </button>
                     </div>
                   ) : (
                     <div className="space-y-1 px-0.5">
@@ -721,7 +730,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 </section>
 
                 {/* PG-1: Exact-Amount Match Row directly under itemized card */}
-                <ExactAmountRow piAmount={reconciled.total} disabled={lockPhase === 'expired' || refreshingQuote} />
+                <ExactAmountRow piAmount={reconciled.total} disabled={refreshingQuote} expired={lockPhase === 'expired'} />
 
                 {/* Plain-English Pi Wallet Reassurance */}
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] leading-relaxed px-0.5">
@@ -770,7 +779,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                       data-refresh-rate-cta
                       className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0D6E6E] hover:bg-[#084C4E] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition"
                     >
-                      {refreshingQuote ? 'Refreshing rate…' : 'Refresh rate'}
+                      {refreshingQuote ? 'Refreshing quote…' : 'Refresh quote'}
                     </button>
                     <div
                       data-already-approved-guard
