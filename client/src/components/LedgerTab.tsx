@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { listLedger, refundCharge, type LedgerEntry } from '../api';
-import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
+import { EmptyState, ErrorState, FieldError } from './States';
 import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { ChevronRightIcon, ReceiptIcon } from './Icons';
+import { PaymentTimeline } from './PaymentTimeline';
+import { comparePaymentStroops, topUpUsdFromStroops } from '../utils/stroops';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -65,11 +67,19 @@ const FILTERS: Array<{ key: string; label: string }> = [
   { key: 'refunded', label: 'Refunded' },
 ];
 
+export interface TopUpLinkPrefill {
+  title: string;
+  usdAmount: number;
+  diffPi: string;
+}
+
 export const LedgerTab: React.FC<{
   mode: 'test' | 'live';
   initialStatus?: string;
   onToast: (msg: string) => void;
-}> = ({ mode, initialStatus = 'all', onToast }) => {
+  onCreatePaymentLink?: () => void;
+  onCreateTopUpLink?: (prefill: TopUpLinkPrefill) => void;
+}> = ({ mode, initialStatus = 'all', onToast, onCreatePaymentLink, onCreateTopUpLink }) => {
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState('');
@@ -226,20 +236,45 @@ export const LedgerTab: React.FC<{
 
       {/* 1px Inset Grouped Activity List */}
       {loading ? (
-        <LoadingSkeleton variant="list" />
+        <div
+          data-activity-loading
+          aria-busy="true"
+          aria-label="Loading payment matches"
+          className="rounded-2xl bg-[#FFFFFF] border border-[#D6CFC4] p-4 space-y-3"
+        >
+          <div className="w-[72px] h-[24px] rounded-full skeleton-block" />
+          <div className="w-full h-5 rounded skeleton-block" />
+          <div className="w-full h-5 rounded skeleton-block" />
+          <div className="w-full h-5 rounded skeleton-block" />
+        </div>
       ) : error ? (
-        <ErrorState title="Could not load activity" message={error} onRetry={load} />
+        <ErrorState
+          title="We couldn't confirm this payment yet. Your customer's Pi is not affected by this screen."
+          message={error}
+          actionLabel="Check again"
+          onRetry={load}
+        />
       ) : entries.length === 0 ? (
         <EmptyState
           icon={<ReceiptIcon className="w-6 h-6" />}
-          title="No matching payments"
+          title={statusFilter === 'all' ? 'No payments to match yet' : 'No matching payments'}
           description={
             statusFilter === 'all'
               ? 'Payments made through your links, POS, or API appear here automatically.'
               : 'No payments match this filter right now.'
           }
-          actionLabel={statusFilter !== 'all' ? 'Show all payments' : undefined}
-          onAction={statusFilter !== 'all' ? () => setStatusFilter('all') : undefined}
+          actionLabel={
+            statusFilter !== 'all'
+              ? 'Show all payments'
+              : onCreatePaymentLink
+                ? 'Create payment link'
+                : undefined
+          }
+          onAction={
+            statusFilter !== 'all'
+              ? () => setStatusFilter('all')
+              : onCreatePaymentLink
+          }
         />
       ) : (
         <section className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] overflow-hidden">
@@ -256,10 +291,25 @@ export const LedgerTab: React.FC<{
                   <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">
                     {humanItemTitle(entry)}
                   </p>
-                  <div className="flex items-center gap-2 mt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                     <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${st.cls}`}>
                       {st.label}
                     </span>
+                    {(entry.pi_amount_paid !== null || entry.status === 'completed') && (() => {
+                      const match = comparePaymentStroops(entry.pi_amount_quoted, entry.pi_amount_paid ?? entry.pi_amount_quoted);
+                      const chipCls =
+                        match.status === 'matched'
+                          ? 'bg-[#ECFDF5] text-[#0D6E6E]'
+                          : 'bg-[#FEF3C7] text-[#92400E]';
+                      return (
+                        <span
+                          data-match-verdict={match.status}
+                          className={`px-2 py-0.5 rounded-full text-[12px] font-semibold tabular-nums ${chipCls}`}
+                        >
+                          {match.label}
+                        </span>
+                      );
+                    })()}
                     <span className="text-[12px] text-[var(--pp-ink-muted)] truncate">{fmtDate(entry.created_at)}</span>
                   </div>
                 </div>
@@ -290,12 +340,28 @@ export const LedgerTab: React.FC<{
         {selected && (() => {
           const st = statusInfo(selected.status);
           const canRefund = selected.status === 'completed' && selected.usd_amount - selected.refunded_usd > 0.005;
+          const hasPaidAmount = selected.pi_amount_paid !== null || selected.status === 'completed';
+          const match = hasPaidAmount
+            ? comparePaymentStroops(selected.pi_amount_quoted, selected.pi_amount_paid ?? selected.pi_amount_quoted)
+            : null;
           return (
             <div className="space-y-4">
               <div className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-2">
-                <span className={`inline-block px-2.5 py-1 rounded-full text-[12px] font-semibold ${st.cls}`}>
-                  {st.label}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`inline-block px-2.5 py-1 rounded-full text-[12px] font-semibold ${st.cls}`}>
+                    {st.label}
+                  </span>
+                  {match && (
+                    <span
+                      data-detail-match-verdict={match.status}
+                      className={`inline-block px-2.5 py-1 rounded-full text-[12px] font-semibold tabular-nums ${
+                        match.status === 'matched' ? 'bg-[#ECFDF5] text-[#0D6E6E]' : 'bg-[#FEF3C7] text-[#92400E]'
+                      }`}
+                    >
+                      {match.label}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[26px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
                   {fmtPi(selected.pi_amount_paid ?? selected.pi_amount_quoted)} Pi
                 </p>
@@ -304,6 +370,42 @@ export const LedgerTab: React.FC<{
                 </p>
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] pt-1">{st.explain}</p>
               </div>
+
+              {match && match.status === 'short' && (
+                <div
+                  data-short-topup-nudge
+                  className="rounded-2xl bg-[#FEF3C7] border border-[#D97706] p-4 space-y-2.5"
+                >
+                  <p className="text-[14px] font-semibold text-[#92400E]">
+                    Short by {match.absDiffPi} Pi — send the buyer a top-up link for the difference
+                  </p>
+                  {onCreateTopUpLink && (
+                    <button
+                      type="button"
+                      data-create-topup-link
+                      onClick={() => {
+                        const target = selected;
+                        setSelected(null);
+                        onCreateTopUpLink({
+                          title: `Top-up for ${humanItemTitle(target)}`,
+                          usdAmount: topUpUsdFromStroops(match.diffStroops, target.pi_usd_rate),
+                          diffPi: match.absDiffPi,
+                        });
+                      }}
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-[#0D6E6E] text-white text-[14px] font-semibold"
+                    >
+                      Create top-up link
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <PaymentTimeline
+                state="populated"
+                status={selected.status}
+                createdAt={selected.created_at}
+                completedAt={selected.completed_at}
+              />
 
               <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl divide-y divide-[var(--pp-border-inset)] text-[13px]">
                 <div className="px-4 py-3 flex justify-between gap-2">

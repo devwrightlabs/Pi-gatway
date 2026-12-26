@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getPrice, getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
-import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
+import { ExactAmountRow } from './ExactAmountRow';
+import {
+  reconcileStroopsSummary,
+  getRateLockPhase,
+  getRateLockBadgeText,
+} from '../utils/stroops';
 import { PiMarkIcon } from './Icons';
 import { DocsDropInBuilder } from './DocsDropInBuilder';
 
@@ -219,17 +224,43 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
   const [rate, setRate] = useState<number | null>(null);
   const [source, setSource] = useState<string | null>(null);
   const [state, setState] = useState<'loading' | 'live' | 'unavailable'>('loading');
+  const [lockSeconds, setLockSeconds] = useState<number | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
 
-  // Same live feed + math as the homepage live quote preview: base = ceil($10 / rate),
-  // total = ceil($10 * 1.02 / rate) in micro-Pi, reconciled to 2 decimals.
-  useEffect(() => {
+  const initialLockSec = () => {
+    if (typeof window !== 'undefined') {
+      const p = Number(new URLSearchParams(window.location.search).get('lock'));
+      if (Number.isFinite(p) && p >= 1 && p <= 90) return Math.floor(p);
+    }
+    return 90;
+  };
+
+  const fetchRate = React.useCallback((isRefresh = false) => {
     let cancelled = false;
     let timedOut = false;
+    if (isRefresh) {
+      setRefreshing(true);
+      setRefreshError(null);
+      setStatusNote(null);
+    } else {
+      setState('loading');
+    }
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = window.setTimeout(() => {
       timedOut = true;
       try { ctrl?.abort(); } catch { /* ignore */ }
-      if (!cancelled) setState('unavailable');
+      if (!cancelled) {
+        if (isRefresh) {
+          setRefreshing(false);
+          setRefreshError("Couldn't refresh the rate. Your previous amount is no longer valid.");
+          setExpired(true);
+        } else {
+          setState('unavailable');
+        }
+      }
     }, 8000);
     getPrice(ctrl?.signal)
       .then((res) => {
@@ -240,14 +271,27 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
           setRate(r);
           setSource(res.source ?? null);
           setState('live');
+          setExpired(false);
+          setRefreshError(null);
+          setLockSeconds(initialLockSec());
+        } else if (isRefresh) {
+          setRefreshError("Couldn't refresh the rate. Your previous amount is no longer valid.");
+          setExpired(true);
         } else {
           setState('unavailable');
         }
+        if (isRefresh) setRefreshing(false);
       })
       .catch(() => {
         if (cancelled || timedOut) return;
         window.clearTimeout(timer);
-        setState('unavailable');
+        if (isRefresh) {
+          setRefreshing(false);
+          setRefreshError("Couldn't refresh the rate. Your previous amount is no longer valid.");
+          setExpired(true);
+        } else {
+          setState('unavailable');
+        }
       });
     return () => {
       cancelled = true;
@@ -255,10 +299,27 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => fetchRate(false), [fetchRate]);
+
+  useEffect(() => {
+    if (lockSeconds === null) return;
+    if (lockSeconds <= 0) {
+      setExpired(true);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setLockSeconds((s) => (s !== null && s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [lockSeconds !== null, lockSeconds === 0]);
+
   const quote = useMemo(() => {
     if (state !== 'live' || !rate) return null;
-    return reconcilePiDisplay(ceilMicroPiQuote(SANDBOX_USD, rate, 0), ceilMicroPiQuote(SANDBOX_USD, rate, 0.02));
+    return reconcileStroopsSummary(ceilMicroPiQuote(SANDBOX_USD, rate, 0), ceilMicroPiQuote(SANDBOX_USD, rate, 0.02));
   }, [state, rate]);
+
+  const lockPhase = state === 'live' ? getRateLockPhase(lockSeconds, expired) : 'idle';
+  const lockBadgeText = state === 'live' ? getRateLockBadgeText(lockSeconds, expired) : null;
 
   const base = quote ? quote.base + ' Pi' : '— Pi';
   const protection = quote ? '+' + quote.protection + ' Pi' : '— Pi';
@@ -274,67 +335,149 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
     <Shell checkoutHeader>
       <ol aria-label="Checkout steps" data-checkout-steps className="flex items-center gap-1.5 mb-3 list-none p-0">
         {([['1.', 'Review'], ['2.', 'Pi Wallet'], ['3.', 'Receipt']] as Array<[string, string]>).map(([n, label], i) => (
-          <li key={label} aria-current={i === 0 ? 'step' : undefined} className={'flex-1 flex items-center justify-center gap-1.5 min-h-[36px] px-1 py-1.5 rounded-full border text-[13px] font-semibold whitespace-nowrap ' + (i === 0 ? 'bg-[#F5EFE6] border-[#0F6B70] text-[#0F172A]' : 'bg-white border-[#E2E8F0] text-[#475569]')}>
-            <span className={'inline-flex items-center justify-center min-w-[20px] h-5 px-0.5 rounded-full text-[12px] font-bold ' + (i === 0 ? 'bg-[#0F6B70] text-white' : 'bg-[#F1F5F9] text-[#475569]')}>{n}</span>
+          <li key={label} aria-current={i === 0 ? 'step' : undefined} className={'flex-1 flex items-center justify-center gap-1.5 min-h-[36px] px-1 py-1.5 rounded-full border text-[13px] font-semibold whitespace-nowrap ' + (i === 0 ? 'bg-[#F5EFE6] border-[#0D6E6E] text-[#14181F]' : 'bg-white border-[#D6CFC4] text-[#475569]')}>
+            <span className={'inline-flex items-center justify-center min-w-[20px] h-5 px-0.5 rounded-full text-[12px] font-bold ' + (i === 0 ? 'bg-[#0D6E6E] text-white' : 'bg-[#F1F5F9] text-[#475569]')}>{n}</span>
             {label}
           </li>
         ))}
       </ol>
-      <h1 className="text-[22px] font-bold text-[#0F172A]">Checkout preview</h1>
+      <h1 className="text-[22px] font-bold text-[#14181F]">Checkout preview</h1>
       <p className="text-[15px] text-[#475569] mt-2">
         <span className="px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[12px] font-bold">Sandbox Preview</span>{' '}
         Demo only — no Pi is sent and no live funds move.
       </p>
-      <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 my-3">
-        <div className="flex flex-col items-start gap-2 pb-1">
-          <p className="text-[13px] font-semibold text-[#475569]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
-          {state !== 'unavailable' && (
-            <span data-sandbox-lock aria-hidden={state !== 'live'} className={'shrink-0 px-2.5 py-1 rounded-full bg-white border border-[#E6DAC8] text-[#0F6B70] text-[12px] font-semibold whitespace-nowrap' + (state === 'live' ? '' : ' invisible')}>Rate locked 1:30</span>
-          )}
-        </div>
-        <p className={'text-[13px] text-[#475569] mb-2 tabular-nums' + (state === 'loading' ? ' animate-pulse' : '')} data-sandbox-rate>{rateLine}</p>
+
+      {/* PG-2 Reserved-Height Price Hero */}
+      <section
+        data-checkout-price-hero
+        data-lock-phase={lockPhase}
+        className="min-h-[124px] flex flex-col justify-center mt-3"
+      >
+        {refreshing || state === 'loading' ? (
+          <div data-refresh-shimmer aria-busy="true" aria-label="Loading Pi rate" className="space-y-2 py-2">
+            <div className="h-9 w-44 rounded-xl skeleton-block" />
+            <div className="h-4 w-32 rounded skeleton-block" />
+            <div className="h-6 w-36 rounded-full skeleton-block" />
+          </div>
+        ) : refreshError ? (
+          <div data-refresh-error role="alert" className="rounded-2xl bg-[#FEF2F2] border border-[#FCA5A5] p-4 space-y-2">
+            <p className="text-[14px] font-semibold text-[#DC2626]">{refreshError}</p>
+            {quote && <p className="text-[16px] font-semibold text-[#475569] line-through tabular-nums">{total}</p>}
+            <button type="button" onClick={() => fetchRate(true)} className="min-h-[44px] px-4 rounded-xl bg-white border border-[#FCA5A5] text-[#DC2626] text-[14px] font-semibold">Try again</button>
+          </div>
+        ) : lockPhase === 'expired' ? (
+          <div data-expired-lock-card role="status" className="rounded-2xl bg-[#FEF3C7] border border-[#D97706] p-4 space-y-1.5">
+            <p className="text-[14px] font-semibold text-[#92400E]">
+              This rate lock expired. Refresh to see the current Pi amount.
+            </p>
+            <p data-expired-old-total className="text-[22px] font-bold text-[#475569] line-through tabular-nums">
+              {total}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <p className="text-[30px] leading-tight font-bold text-[#14181F] tabular-nums" data-sandbox-total>{total}</p>
+            <p className="text-[13px] font-semibold text-[#475569]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
+            {lockBadgeText && (
+              <span
+                data-sandbox-lock
+                data-lock-countdown
+                data-lock-phase={lockPhase}
+                className={
+                  'inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold whitespace-nowrap tabular-nums ' +
+                  (lockPhase === 'warning'
+                    ? 'bg-[#FEF3C7] text-[#92400E] border border-[#D97706]/40'
+                    : 'bg-[#ECFDF5] text-[#0D6E6E]')
+                }
+              >
+                {lockBadgeText}
+              </span>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#D6CFC4] p-5 my-3">
+        <p className="text-[13px] text-[#475569] mb-2 tabular-nums" data-sandbox-rate>{rateLine}</p>
         {state === 'unavailable' && (
           <p id="sandbox-fallback" data-sandbox-fallback role="status" className="mb-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
             Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.
           </p>
         )}
-        <div className="divide-y divide-[#E6DAC8]">
-          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price ($10.00 USD)</span><span className="font-semibold tabular-nums" data-sandbox-base>{base}</span></div>
-          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#475569]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums" data-sandbox-protection>{protection}</span></div>
-          <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#475569]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0F6B70]">0%</span></div>
-          <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span>Total</span><span className="tabular-nums" data-sandbox-total>{total}</span></div>
-        </div>
-        <p className="text-[13px] text-[#475569] mt-2" data-sandbox-network-fee>{NETWORK_FEE_NOTE}</p>
+        {refreshing ? (
+          <div aria-busy="true" className="space-y-2.5 py-2">
+            <div className="h-5 w-full rounded skeleton-block" />
+            <div className="h-5 w-5/6 rounded skeleton-block" />
+            <div className="h-6 w-full rounded skeleton-block" />
+          </div>
+        ) : (
+          <div className="divide-y divide-[#D6CFC4]">
+            <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price ($10.00 USD)</span><span className="font-semibold tabular-nums text-[#14181F]" data-sandbox-base>{base}</span></div>
+            <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#475569]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums text-[#14181F]" data-sandbox-protection>{protection}</span></div>
+            <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#475569]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0D6E6E]">0%</span></div>
+            <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span className="text-[#14181F]">Total</span><span className={'tabular-nums ' + (lockPhase === 'expired' ? 'text-[#475569] line-through' : 'text-[#14181F]')} data-sandbox-total>{total}</span></div>
+          </div>
+        )}
       </section>
-      <p className="text-[15px] text-[#475569]">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+
+      {/* PG-1: Exact-Amount Match row directly under itemized card */}
+      <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || lockPhase === 'expired' || refreshing} />
+
+      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
         Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
       </p>
-      <div className="sticky bottom-0 bg-[#F8FAFC] py-2">
-        <button
-          type="button"
-          disabled={state !== 'live'}
-          aria-busy={state === 'loading'}
-          onClick={() => {
-            if (state !== 'live') return;
-            setFeedback(
-              quote
-                ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'
-                : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
-            );
-          }}
-          className={
-            'mt-2 w-full min-h-[52px] rounded-2xl text-[16px] font-semibold transition-transform ' +
-            (state === 'live'
-              ? 'bg-[#0F6B70] text-white active:scale-[0.98]'
-              : 'bg-[#E2E8F0] text-[#475569] cursor-not-allowed' + (state === 'loading' ? ' animate-pulse' : ''))
-          }
-        >
-          {state === 'live' ? 'Send ' + total : state === 'unavailable' ? 'Quote unavailable' : 'Loading quote…'}
-        </button>
+      <div className="sticky bottom-0 bg-[#FAF8F5] py-2 space-y-2">
+        {lockPhase === 'expired' ? (
+          <>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => fetchRate(true)}
+              data-refresh-rate-cta
+              className="mt-2 w-full min-h-[52px] rounded-2xl bg-[#0D6E6E] text-white text-[16px] font-semibold"
+            >
+              {refreshing ? 'Refreshing rate…' : 'Refresh rate'}
+            </button>
+            <div data-already-approved-guard className="rounded-2xl bg-[#FFFFFF] border border-[#D6CFC4] p-3 space-y-2">
+              <p className="text-[13px] text-[#475569]">If you already approved in Pi Wallet, don&apos;t pay again — check status</p>
+              <button
+                type="button"
+                data-check-status-btn
+                onClick={() => setStatusNote('Sandbox Preview: no live Pi Wallet payment was sent. In a live checkout, this checks your existing payment status without charging twice.')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#FAF8F5] border border-[#D6CFC4] text-[14px] font-semibold text-[#0D6E6E]"
+              >
+                Check status
+              </button>
+              {statusNote && <p role="status" className="text-[12px] text-[#475569]">{statusNote}</p>}
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={state !== 'live' || refreshing}
+            aria-busy={state === 'loading' || refreshing}
+            onClick={() => {
+              if (state !== 'live') return;
+              setFeedback(
+                quote
+                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'
+                  : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
+              );
+            }}
+            className={
+              'mt-2 w-full min-h-[52px] rounded-2xl text-[16px] font-semibold transition-transform ' +
+              (state === 'live'
+                ? 'bg-[#0D6E6E] text-white active:scale-[0.98]'
+                : 'bg-[#E2E8F0] text-[#475569] cursor-not-allowed')
+            }
+          >
+            {state === 'live' ? 'Pay ' + total + ' with Pi' : state === 'unavailable' ? 'Quote unavailable' : 'Loading quote…'}
+          </button>
+        )}
         <a href="/" className="flex items-center justify-center w-full min-h-[44px] text-[15px] font-medium text-[#475569]">Cancel</a>
       </div>
-      {feedback && <p role="status" aria-live="polite" className="mt-3 p-3 rounded-xl bg-white border border-[#E6DAC8] text-[14px] text-[#0F172A]">{feedback}</p>}
+      {feedback && <p role="status" aria-live="polite" className="mt-3 p-3 rounded-xl bg-white border border-[#D6CFC4] text-[14px] text-[#14181F]">{feedback}</p>}
     </Shell>
   );
 };
