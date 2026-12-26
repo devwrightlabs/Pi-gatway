@@ -23,7 +23,15 @@ import { ErrorState, LoadingSkeleton, SuccessToast } from './States';
 import { BottomSheet } from './BottomSheet';
 import { QrCodeSvg } from './QrCode';
 import { ensureBuyerPiAuthenticated, isPiSandbox } from '../utils/piPayments';
-import { formatPi2, reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
+import { formatPi2, reconcilePiDisplay } from '../utils/piDisplay';
+import { ExactAmountRow } from './ExactAmountRow';
+import { PaymentTimeline } from './PaymentTimeline';
+import {
+  reconcileStroopsSummary,
+  comparePaymentStroops,
+  getRateLockPhase,
+  getRateLockBadgeText,
+} from '../utils/stroops';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -49,13 +57,6 @@ const BuyerCancelled: React.FC<{ what: string }> = ({ what }) => (
     </div>
   </main>
 );
-
-function fmtCountdown(secs: number): string {
-  const s = Math.max(0, Math.floor(secs));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-}
 
 const StepTracker3: React.FC<{ step: 0 | 1 | 2 | 3 }> = ({ step }) => {
   const steps = [
@@ -106,6 +107,10 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [lockSeconds, setLockSeconds] = useState<number | null>(null);
   const [lockedQuotePi, setLockedQuotePi] = useState<number | null>(null);
   const [quoteExpired, setQuoteExpired] = useState(false);
+  const [refreshingQuote, setRefreshingQuote] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [statusCheckMsg, setStatusCheckMsg] = useState<string | null>(null);
   const [pendingSync, setPendingSync] = useState<{
     chargeId: string;
     clientToken: string;
@@ -130,18 +135,30 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   };
   const [toast, setToast] = useState<string | null>(null);
 
+  const initialLockSec = useCallback((mode: string) => {
+    if (mode === 'test' && typeof window !== 'undefined') {
+      const p = Number(new URLSearchParams(window.location.search).get('lock'));
+      if (Number.isFinite(p) && p >= 1 && p <= 90) return Math.floor(p);
+    }
+    return 90;
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await getPublicCheckout(slug);
       setData(res);
+      setQuoteExpired(false);
+      setRefreshError(null);
+      setStatusCheckMsg(null);
+      setLockSeconds(initialLockSec(res.checkout.mode));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load checkout details.');
     } finally {
       setLoading(false);
     }
-  }, [slug]);
+  }, [slug, initialLockSec]);
 
   useEffect(() => {
     void load();
@@ -161,12 +178,44 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   }, [lockSeconds !== null, lockSeconds === 0]);
 
   const handleRefreshQuote = async () => {
-    setQuoteExpired(false);
+    setRefreshingQuote(true);
+    setRefreshError(null);
     setPayError(null);
-    setLockedQuotePi(null);
-    setLockSeconds(null);
-    setProgressStep(0);
-    await load();
+    setStatusCheckMsg(null);
+    try {
+      const res = await getPublicCheckout(slug);
+      setData(res);
+      setLockedQuotePi(null);
+      setQuoteExpired(false);
+      setProgressStep(0);
+      setLockSeconds(initialLockSec(res.checkout.mode));
+    } catch {
+      setRefreshError("Couldn't refresh the rate. Your previous amount is no longer valid.");
+      setQuoteExpired(true);
+    } finally {
+      setRefreshingQuote(false);
+    }
+  };
+
+  const handleCheckStatus = async () => {
+    if (pendingSync) {
+      await handleRetrySync();
+      return;
+    }
+    setCheckingStatus(true);
+    setStatusCheckMsg(null);
+    try {
+      await getPublicCheckout(slug);
+      setStatusCheckMsg(
+        'If you already approved in Pi Wallet, your confirmation and receipt will appear in your Pi Wallet activity. Do not submit a second payment.',
+      );
+    } catch {
+      setStatusCheckMsg(
+        'Status is taking longer than usual to load. If you already approved in Pi Wallet, do not pay again.',
+      );
+    } finally {
+      setCheckingStatus(false);
+    }
   };
 
   const handleRetrySync = async () => {
@@ -197,7 +246,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   };
 
   const handlePay = async () => {
-    if (!data) return;
+    if (!data || quoteExpired || refreshingQuote) return;
     setPaying(true);
     setPayError(null);
     setQuoteExpired(false);
@@ -313,7 +362,9 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   };
 
   if (buyerCancelled) return <BuyerCancelled what="Checkout" />;
-  const reconciled = reconcilePiDisplay(data?.quotePreview.basePi ?? 0, lockedQuotePi ?? data?.quotePreview.totalPi ?? 0);
+  const reconciled = reconcileStroopsSummary(data?.quotePreview.basePi ?? 0, lockedQuotePi ?? data?.quotePreview.totalPi ?? 0);
+  const lockPhase = getRateLockPhase(lockSeconds, quoteExpired);
+  const lockBadgeText = getRateLockBadgeText(lockSeconds, quoteExpired);
 
   // Dedicated Confirmation Receipt Screen (never an abrupt redirect)
   if (confirmedReceipt) {
@@ -506,29 +557,6 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   )}
                 </div>
 
-                {quoteExpired && (
-                  <div className="rounded-2xl bg-[#FEF3C7] border border-[#F59E0B]/40 p-4 space-y-2.5">
-                    <p className="text-[14px] font-semibold text-[#92400E]">
-                      This rate lock expired — tap below to lock a fresh rate.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleRefreshQuote}
-                      className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold"
-                    >
-                      Refresh quote
-                    </button>
-                    <div className="text-center">
-                      <a
-                        href={`/support?category=payment_issue&error=QUOTE_EXPIRED`}
-                        className="inline-flex items-center min-h-[44px] px-2 text-[13px] font-medium text-[#92400E] underline"
-                      >
-                        Need help?
-                      </a>
-                    </div>
-                  </div>
-                )}
-
                 {pendingSync && (
                   <div className="rounded-2xl bg-white border border-[#F59E0B]/50 p-4 space-y-2.5">
                     <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)]">
@@ -556,25 +584,91 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   </div>
                 )}
 
-                {/* Price-First Hero */}
-                <section className="space-y-1 px-0.5">
-                  <p className="text-[32px] leading-[38px] font-bold tracking-tight text-[var(--pp-ink-primary)] tabular-nums">
-                    {reconciled.total} Pi
-                  </p>
-                  <p className="text-[15px] font-medium text-[var(--pp-ink-secondary)] tabular-nums">
-                    ≈ ${data.checkout.usdAmount.toFixed(2)} USD
-                  </p>
-                  <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] pt-1">
-                    {data.checkout.title}
-                  </p>
-                  <p className="text-[13px] text-[var(--pp-ink-muted)]">
-                    Sold by {data.checkout.displayName} (@{data.checkout.payeeUsername})
-                  </p>
-                  {lockSeconds !== null && (
-                    <div className="pt-1.5">
-                      <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--pp-status-paid-bg)] text-[#047857] text-[12px] font-semibold tabular-nums">
-                        Price locked for {fmtCountdown(lockSeconds)}
-                      </span>
+                {/* PG-2 Price-First Hero with reserved min-height (zero layout shift on expiry swap) */}
+                <section
+                  data-checkout-price-hero
+                  data-lock-phase={lockPhase}
+                  className="min-h-[156px] flex flex-col justify-center"
+                >
+                  {refreshingQuote ? (
+                    <div
+                      data-refresh-shimmer
+                      aria-busy="true"
+                      aria-label="Refreshing Pi rate"
+                      className="space-y-2.5 px-0.5 py-2"
+                    >
+                      <div className="h-9 w-44 rounded-xl skeleton-block" />
+                      <div className="h-4 w-28 rounded skeleton-block" />
+                      <div className="h-4 w-52 rounded skeleton-block" />
+                      <div className="h-6 w-32 rounded-full skeleton-block" />
+                    </div>
+                  ) : refreshError ? (
+                    <div
+                      data-refresh-error
+                      role="alert"
+                      className="rounded-2xl bg-[#FEF2F2] border border-[#FCA5A5] p-4 space-y-2.5"
+                    >
+                      <p className="text-[14px] font-semibold text-[#DC2626]">{refreshError}</p>
+                      <p className="text-[15px] font-medium text-[#475569] line-through tabular-nums">
+                        {reconciled.total} Pi
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleRefreshQuote()}
+                        className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-xl bg-white border border-[#FCA5A5] text-[#DC2626] text-[14px] font-semibold"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : lockPhase === 'expired' ? (
+                    <div
+                      data-expired-lock-card
+                      role="status"
+                      className="rounded-2xl bg-[#FEF3C7] border border-[#D97706] p-4 space-y-2"
+                    >
+                      <p className="text-[14px] font-semibold text-[#92400E]">
+                        This rate lock expired. Refresh to see the current Pi amount.
+                      </p>
+                      <p
+                        data-expired-old-total
+                        className="text-[22px] leading-tight font-bold text-[#475569] line-through tabular-nums"
+                      >
+                        {reconciled.total} Pi
+                      </p>
+                      <p className="text-[13px] text-[#475569]">
+                        {data.checkout.title} · Sold by {data.checkout.displayName}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1 px-0.5">
+                      <p className="text-[32px] leading-[38px] font-bold tracking-tight text-[#14181F] tabular-nums">
+                        {reconciled.total} Pi
+                      </p>
+                      <p className="text-[15px] font-medium text-[#475569] tabular-nums">
+                        ≈ ${data.checkout.usdAmount.toFixed(2)} USD
+                      </p>
+                      <p className="text-[15px] font-semibold text-[#14181F] pt-1">
+                        {data.checkout.title}
+                      </p>
+                      <p className="text-[13px] text-[#475569]">
+                        Sold by {data.checkout.displayName} (@{data.checkout.payeeUsername})
+                      </p>
+                      {lockBadgeText && (
+                        <div className="pt-1.5">
+                          <span
+                            data-lock-countdown
+                            data-lock-phase={lockPhase}
+                            className={
+                              'inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold tabular-nums ' +
+                              (lockPhase === 'warning'
+                                ? 'bg-[#FEF3C7] text-[#92400E] border border-[#D97706]/40'
+                                : 'bg-[#ECFDF5] text-[#0D6E6E]')
+                            }
+                          >
+                            {lockBadgeText}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </section>
@@ -583,35 +677,51 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 <StepTracker3 step={progressStep} />
 
                 {/* Warm Sand Itemized Summary */}
-                <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-3">
-                  <dl className="space-y-2 text-[14px]">
-                    <div className="flex justify-between gap-2 tabular-nums">
-                      <dt className="text-[var(--pp-ink-secondary)]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
-                      <dd className="font-medium text-[var(--pp-ink-primary)]">{reconciled.base} Pi</dd>
+                <section className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[#D6CFC4] p-4 space-y-3">
+                  {refreshingQuote ? (
+                    <div aria-busy="true" className="space-y-2.5">
+                      <div className="h-5 w-full rounded skeleton-block" />
+                      <div className="h-5 w-5/6 rounded skeleton-block" />
+                      <div className="h-6 w-full rounded skeleton-block" />
                     </div>
-                    <div className="flex justify-between gap-2 tabular-nums">
-                      <dt className="text-[var(--pp-ink-secondary)]">
-                        Price protection ({data.quotePreview.bufferPercent}%)
-                      </dt>
-                      <dd className="font-medium text-[var(--pp-ink-primary)]">+{reconciled.protection} Pi</dd>
-                    </div>
-                  </dl>
+                  ) : (
+                    <>
+                      <dl className="space-y-2 text-[14px]">
+                        <div className="flex justify-between gap-2 tabular-nums">
+                          <dt className="text-[#475569]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
+                          <dd className="font-medium text-[#14181F]">{reconciled.base} Pi</dd>
+                        </div>
+                        <div className="flex justify-between gap-2 tabular-nums">
+                          <dt className="text-[#475569]">
+                            Price protection ({data.quotePreview.bufferPercent}%)
+                          </dt>
+                          <dd className="font-medium text-[#14181F]">+{reconciled.protection} Pi</dd>
+                        </div>
+                      </dl>
 
-                  <div className="h-px bg-[var(--pp-bg-warm-border)]" />
+                      <div className="h-px bg-[#D6CFC4]" />
 
-                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                    <span className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">Total</span>
-                    <span className="text-[20px] font-bold text-[var(--pp-ink-primary)]">
-                      {reconciled.total} Pi
-                    </span>
-                  </div>
+                      <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                        <span className="text-[15px] font-semibold text-[#14181F]">Total</span>
+                        <span
+                          className={
+                            'text-[20px] font-bold ' +
+                            (lockPhase === 'expired' ? 'text-[#475569] line-through' : 'text-[#14181F]')
+                          }
+                        >
+                          {reconciled.total} Pi
+                        </span>
+                      </div>
 
-                  <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
-
-                  <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
-                    1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay
-                  </p>
+                      <p className="text-[12px] text-[#475569] tabular-nums">
+                        1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay
+                      </p>
+                    </>
+                  )}
                 </section>
+
+                {/* PG-1: Exact-Amount Match Row directly under itemized card */}
+                <ExactAmountRow piAmount={reconciled.total} disabled={lockPhase === 'expired' || refreshingQuote} />
 
                 {/* Plain-English Pi Wallet Reassurance */}
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] leading-relaxed px-0.5">
@@ -649,22 +759,59 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 </div>
               </div>
 
-              {/* Thumb Zone: Quiet Cancel + Single Primary CTA Naming Exact Pi Amount */}
-              <div className="pt-2 pb-2 space-y-2">
+              {/* Thumb Zone: Quiet Cancel + Single Primary CTA (or PG-2 Refresh rate + Check status guard) */}
+              <div className="pt-2 pb-2 space-y-2.5">
+                {lockPhase === 'expired' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={refreshingQuote}
+                      onClick={() => void handleRefreshQuote()}
+                      data-refresh-rate-cta
+                      className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0D6E6E] hover:bg-[#084C4E] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition"
+                    >
+                      {refreshingQuote ? 'Refreshing rate…' : 'Refresh rate'}
+                    </button>
+                    <div
+                      data-already-approved-guard
+                      className="rounded-2xl bg-[#FFFFFF] border border-[#D6CFC4] p-3.5 space-y-2"
+                    >
+                      <p className="text-[13px] text-[#475569] leading-snug">
+                        If you already approved in Pi Wallet, don&apos;t pay again — check status
+                      </p>
+                      <button
+                        type="button"
+                        disabled={checkingStatus}
+                        onClick={() => void handleCheckStatus()}
+                        data-check-status-btn
+                        className="w-full min-h-[44px] px-4 rounded-xl bg-[#FAF8F5] border border-[#D6CFC4] text-[14px] font-semibold text-[#0D6E6E]"
+                      >
+                        {checkingStatus ? 'Checking status…' : 'Check status'}
+                      </button>
+                      {statusCheckMsg && (
+                        <p role="status" className="text-[12px] text-[#475569] leading-snug">
+                          {statusCheckMsg}
+                        </p>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={paying || refreshingQuote}
+                    onClick={handlePay}
+                    data-pay-cta
+                    className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0D6E6E] hover:bg-[#084C4E] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition tabular-nums"
+                  >
+                    {paying ? 'Confirming in Pi Wallet…' : `Pay ${reconciled.total} Pi with Pi`}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleBuyerCancel}
-                  className="block w-full text-center min-h-[44px] text-[15px] font-medium text-[var(--pp-ink-secondary)] hover:text-[var(--pp-ink-primary)]"
+                  className="block w-full text-center min-h-[44px] text-[15px] font-medium text-[#475569] hover:text-[#14181F]"
                 >
                   Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={paying}
-                  onClick={handlePay}
-                  className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition tabular-nums"
-                >
-                  {paying ? 'Confirming in Pi Wallet…' : `Pay ${reconciled.total} Pi`}
                 </button>
               </div>
             </>
@@ -908,7 +1055,12 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
         </header>
 
         <main id="main" tabIndex={-1} className="focus:outline-none flex-1 space-y-4">
-          {loading && <LoadingSkeleton variant="checkout" />}
+          {loading && (
+            <div className="space-y-4">
+              <LoadingSkeleton variant="checkout" />
+              <PaymentTimeline state="loading" />
+            </div>
+          )}
           {!loading && error && <ErrorState
             title="Receipt not found"
             message={error}
@@ -984,12 +1136,39 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                       {data.receipt.entitlementGranted ? 'Active' : 'Revoked / Inactive'}
                     </dd>
                   </div>
+                  {data.receipt.piAmountPaid !== null && (() => {
+                    const match = comparePaymentStroops(data.receipt.piAmountQuoted, data.receipt.piAmountPaid);
+                    const cls =
+                      match.status === 'matched'
+                        ? 'bg-[#ECFDF5] text-[#0D6E6E]'
+                        : 'bg-[#FEF3C7] text-[#92400E]';
+                    return (
+                      <div className="flex justify-between items-center gap-2">
+                        <dt className="text-[#475569]">Amount match</dt>
+                        <dd>
+                          <span
+                            data-receipt-match-verdict={match.status}
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[12px] font-semibold tabular-nums ${cls}`}
+                          >
+                            {match.label}
+                          </span>
+                        </dd>
+                      </div>
+                    );
+                  })()}
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Date</dt>
                     <dd className="font-medium text-[#0F172A]">{new Date(data.receipt.createdAt).toLocaleString()}</dd>
                   </div>
                 </dl>
               </section>
+
+              <PaymentTimeline
+                state="populated"
+                status={data.receipt.status}
+                createdAt={data.receipt.createdAt}
+                completedAt={data.receipt.completedAt}
+              />
 
               {data.receipt.refunds.length > 0 && (
                 <section className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
@@ -1182,7 +1361,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
               <div className="space-y-1">
                 <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">{pos.merchantName}</p>
                 <p className="text-[28px] font-bold text-[#0F172A]">${pos.usdAmount.toFixed(2)} USD</p>
-                <p className="text-[16px] font-semibold text-[#0F6B70]">{formatPi2(pos.piAmount)} π</p>
+                <p className="text-[16px] font-semibold text-[#0F6B70]">{formatPi2(pos.piAmount)} Pi</p>
                 {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
               </div>
               <div className="h-px bg-[#E6DAC8]" />
@@ -1192,7 +1371,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
               </div>
               <div className="flex items-center justify-between text-[13px]">
                 <span className="text-[#475569]">Quoted rate</span>
-                <span className="font-semibold text-[#0F172A]">${pos.piUsdRate.toFixed(4)} / π</span>
+                <span className="font-semibold text-[#0F172A]">${pos.piUsdRate.toFixed(4)} / Pi</span>
               </div>
               {stepMsg && <p className="text-[13px] text-[#0F6B70] font-medium">{stepMsg}</p>}
               {pos.status === 'completed' ? (
@@ -1209,7 +1388,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   onClick={handlePayPos}
                   className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
                 >
-                  {paying ? 'Processing...' : `Pay ${formatPi2(pos.piAmount)} π with Pi Wallet`}
+                  {paying ? 'Processing...' : `Pay ${formatPi2(pos.piAmount)} Pi with Pi Wallet`}
                 </button>
               )}
               <p className="text-[12px] text-[#475569] text-center">

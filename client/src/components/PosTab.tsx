@@ -11,6 +11,7 @@ import {
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
 import { QrCodeSvg } from './QrCode';
 import { CheckIcon, CopyIcon } from './Icons';
+import { RequestMessageButton } from './RequestMessageButton';
 import { OfflineVerifier } from './OfflineVerifier';
 import { ariaCurrentPage } from './SitePages';
 import { authenticateWithPi } from '../utils/piPayments';
@@ -25,7 +26,8 @@ export const PosTab: React.FC<{
   mode: 'test' | 'live';
   onToast: (msg: string) => void;
   standalone?: boolean;
-}> = ({ mode, onToast, standalone }) => {
+  merchantName?: string;
+}> = ({ mode, onToast, standalone, merchantName = 'PegPay Merchant' }) => {
   const [amountStr, setAmountStr] = useState('12.50');
   const [note, setNote] = useState('');
   const [creating, setCreating] = useState(false);
@@ -243,6 +245,14 @@ export const PosTab: React.FC<{
                   <CopyIcon className="w-4 h-4" />
                   Copy payment link
                 </button>
+
+                <RequestMessageButton
+                  merchant={merchantName}
+                  piAmount={activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0}
+                  item={activePos.pos.note || 'POS payment'}
+                  url={fullPayUrl}
+                  lockWindow="1:30"
+                />
 
                 {mode === 'test' && (
                   <button

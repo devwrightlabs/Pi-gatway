@@ -172,3 +172,27 @@ export async function verifyPlaygroundSignature(
   }
   return { valid: true, signatureValid: true, timestampValid: true, format: 'timestamped', skewSec };
 }
+
+export interface WebhookCurlInput {
+  signature: string;
+  body: string;
+  url?: string;
+  headerName?: string;
+}
+
+/** Escape a string for safe inclusion inside POSIX single quotes ('...'). */
+export function escapeShellSingleQuotes(value: string): string {
+  return String(value).replace(/'/g, `'"'"'`);
+}
+
+/**
+ * Build a ready-to-run curl command for testing PegPay webhook signature verification locally.
+ * Properly escapes single quotes in the JSON body and includes X-PegPay-Signature.
+ */
+export function buildWebhookCurlCommand(input: WebhookCurlInput): string {
+  const url = (input.url || 'http://localhost:3000/webhooks/pegpay').trim();
+  const header = (input.headerName || WEBHOOK_SIGNATURE_HEADER).trim();
+  const sig = String(input.signature || '').replace(/[\r\n"]/g, '');
+  const escapedBody = escapeShellSingleQuotes(input.body || '{}');
+  return `curl -X POST ${url} -H "Content-Type: application/json" -H "${header}: ${sig}" -d '${escapedBody}'`;
+}

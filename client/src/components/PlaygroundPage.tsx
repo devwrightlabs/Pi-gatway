@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { generateQrMatrix } from '../utils/qr';
 import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
+import { RequestMessageButton } from './RequestMessageButton';
 import { SiteFooter, ariaCurrentPage } from './SitePages';
 import { PiMarkIcon } from './Icons';
 import {
@@ -20,6 +21,7 @@ import {
   buildSampleWebhookPayload,
   buildTimestampedSignatureHeader,
   verifyPlaygroundSignature,
+  buildWebhookCurlCommand,
   type PlaygroundVerifyResult,
   type PlaygroundWebhookEvent,
 } from '../utils/playgroundWebhook';
@@ -334,6 +336,7 @@ const CheckoutPlayground: React.FC = () => {
         <button type="button" onClick={() => void copy('link', checkoutUrl)} className={secondaryBtn} data-copy-link>
           {copied === 'link' ? 'Copied' : copied === 'link:fail' ? 'Copy failed — select the link' : 'Copy Checkout Link'}
         </button>
+        <RequestMessageButton merchant={merchantName} piAmount={quote ? quote.total : '0.00'} item={itemName} url={checkoutUrl} lockWindow={ttlLabel} />
         <button type="button" onClick={() => void download()} className={primaryBtn} disabled={usd === null} data-download-card>
           Download Printable POS Table-Tent Card (PNG)
         </button>
@@ -436,6 +439,7 @@ const WebhookPlayground: React.FC = () => {
               <pre data-generated-signature className="m-0 p-3 rounded-xl bg-[#0F172A] text-[#E2E8F0] text-[12.5px] leading-relaxed break-all whitespace-pre-wrap">{signature}</pre>
             </div>
             <button type="button" onClick={() => void copy('sig', signature)} className={secondaryBtn}>{copied === 'sig' ? 'Copied' : 'Copy Signature'}</button>
+            <button type="button" onClick={() => void copy('curl', buildWebhookCurlCommand({ signature, body: payload }))} className={secondaryBtn} data-copy-curl>{copied === 'curl' ? 'Copied' : 'Copy curl command'}</button>
             <button type="button" onClick={sendToVerifier} className={primaryBtn} data-send-verifier>Send to Verifier</button>
           </div>
         )}

@@ -132,6 +132,7 @@ export const ErrorState: React.FC<{
   title?: string;
   message: string;
   reassurance?: string;
+  actionLabel?: string;
   onRetry?: () => void;
   /** Use 1 when this error is the whole page, so the page keeps a top-level heading. */
   headingLevel?: 1 | 3;
@@ -141,6 +142,7 @@ export const ErrorState: React.FC<{
   title = 'Something went wrong',
   message,
   reassurance = 'Your data is safe.',
+  actionLabel = 'Try again',
   onRetry,
   headingLevel = 3,
   actions,
@@ -161,7 +163,7 @@ export const ErrorState: React.FC<{
           onClick={onRetry}
           className="mt-3 min-h-[44px] px-4 py-2 rounded-xl bg-white border border-[#FCA5A5] text-[#991B1B] text-[14px] font-semibold hover:bg-[#FEF2F2] transition"
         >
-          Try again
+          {actionLabel}
         </button>
       )}
       {actions}

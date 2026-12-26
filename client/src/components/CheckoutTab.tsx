@@ -14,6 +14,9 @@ import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { BagIcon, ChevronRightIcon, CopyIcon, QrIcon, ShareIcon } from './Icons';
 import { QrCodeSvg } from './QrCode';
 import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
+import { RequestMessageButton } from './RequestMessageButton';
+import { ceilMicroPi } from '../utils/playgroundLinks';
+import type { TopUpLinkPrefill } from './LedgerTab';
 
 function linkPaymentStatus(link: CheckoutLink): { label: string; cls: string } | null {
   const st = link.paymentStatus;
@@ -33,9 +36,11 @@ export const CheckoutTab: React.FC<{
   autoOpenCreate?: boolean;
   onConsumedAutoOpen?: () => void;
   onOpenEmbed?: (slug: string) => void;
-}> = ({ mode, merchantName, onToast, autoOpenCreate = false, onConsumedAutoOpen, onOpenEmbed }) => {
+  topUpPrefill?: TopUpLinkPrefill | null;
+  onConsumedTopUpPrefill?: () => void;
+}> = ({ mode, merchantName, onToast, autoOpenCreate = false, onConsumedAutoOpen, onOpenEmbed, topUpPrefill = null, onConsumedTopUpPrefill }) => {
   const [links, setLinks] = useState<CheckoutLink[]>([]);
-  const [, setPrice] = useState<PriceResult | null>(null);
+  const [price, setPrice] = useState<PriceResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,6 +111,21 @@ export const CheckoutTab: React.FC<{
       onConsumedAutoOpen?.();
     }
   }, [autoOpenCreate, onConsumedAutoOpen]);
+
+  useEffect(() => {
+    if (topUpPrefill) {
+      setTitle(topUpPrefill.title);
+      setUsdAmount(topUpPrefill.usdAmount.toFixed(2));
+      setCreateOpen(true);
+      onConsumedTopUpPrefill?.();
+    }
+  }, [topUpPrefill, onConsumedTopUpPrefill]);
+
+  const estimateLinkPi = (usd: number): number => {
+    const rate = price?.piUsdRate ?? price?.priceUsd ?? null;
+    if (!rate || !Number.isFinite(rate) || rate <= 0) return 0;
+    return ceilMicroPi(usd, rate, 0.02);
+  };
 
   // Fetch server-computed integer stroops quote preview whenever USD amount changes
   useEffect(() => {
@@ -485,6 +505,13 @@ export const CheckoutTab: React.FC<{
                 <CopyIcon className="w-4 h-4" />
                 <span>Copy link</span>
               </button>
+              <RequestMessageButton
+                merchant={shareLink.display_name || merchantName}
+                piAmount={estimateLinkPi(shareLink.usd_amount)}
+                item={shareLink.title}
+                url={linkUrl(shareLink.slug)}
+                lockWindow="1:30"
+              />
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <a
                   href={linkUrl(shareLink.slug)}
@@ -534,6 +561,13 @@ export const CheckoutTab: React.FC<{
               <CopyIcon className="w-4 h-4" />
               <span>Copy link</span>
             </button>
+            <RequestMessageButton
+              merchant={detailLink.display_name || merchantName}
+              piAmount={estimateLinkPi(detailLink.usd_amount)}
+              item={detailLink.title}
+              url={linkUrl(detailLink.slug)}
+              lockWindow="1:30"
+            />
             <a
               href={linkUrl(detailLink.slug)}
               className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[15px] font-semibold flex items-center justify-center"

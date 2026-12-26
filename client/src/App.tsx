@@ -12,7 +12,7 @@ import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
 import { CheckoutTab } from './components/CheckoutTab';
 import { BillingTab } from './components/BillingTab';
-import { LedgerTab } from './components/LedgerTab';
+import { LedgerTab, type TopUpLinkPrefill } from './components/LedgerTab';
 import { DevTab, type DevSection } from './components/DevTab';
 import { ErrorState, LoadingSkeleton, SuccessToast } from './components/States';
 import { BottomSheet } from './components/BottomSheet';
@@ -155,6 +155,7 @@ const MerchantShell: React.FC = () => {
   const [embedSlug, setEmbedSlug] = useState<string>('');
   const [activityFilter, setActivityFilter] = useState<string>('all');
   const [autoCreateLink, setAutoCreateLink] = useState(false);
+  const [topUpPrefill, setTopUpPrefill] = useState<TopUpLinkPrefill | null>(null);
   const [mode, setMode] = useState<'test' | 'live'>('test');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -474,6 +475,8 @@ const MerchantShell: React.FC = () => {
                 onToast={showToast}
                 autoOpenCreate={autoCreateLink}
                 onConsumedAutoOpen={() => setAutoCreateLink(false)}
+                topUpPrefill={topUpPrefill}
+                onConsumedTopUpPrefill={() => setTopUpPrefill(null)}
                 onOpenEmbed={(slug) => {
                   setEmbedSlug(slug);
                   setDevSection('embed');
@@ -482,7 +485,19 @@ const MerchantShell: React.FC = () => {
               />
             )}
             {tab === 'activity' && (
-              <LedgerTab mode={mode} initialStatus={activityFilter} onToast={showToast} />
+              <LedgerTab
+                mode={mode}
+                initialStatus={activityFilter}
+                onToast={showToast}
+                onCreatePaymentLink={() => {
+                  setAutoCreateLink(true);
+                  setTab('links');
+                }}
+                onCreateTopUpLink={(prefill) => {
+                  setTopUpPrefill(prefill);
+                  setTab('links');
+                }}
+              />
             )}
             {tab === 'developers' && (
               <DevTab
@@ -496,7 +511,7 @@ const MerchantShell: React.FC = () => {
                 }}
               />
             )}
-            {tab === 'pos' && <PosTab mode={mode} onToast={showToast} />}
+            {tab === 'pos' && <PosTab mode={mode} onToast={showToast} merchantName={merchantName} />}
           </>
         )}
       </main>
