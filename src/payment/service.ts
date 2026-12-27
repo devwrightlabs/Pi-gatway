@@ -24,7 +24,7 @@ import { logger } from '../logger';
 import { recordChargeMeter } from '../metering/service';
 import { enqueueWebhook } from '../webhooks/delivery';
 import { dispatchMerchantAlert } from '../alerts/service';
-import { parseChargeMetadata, piToStroops, reconcileTopUpCompletion } from './topup';
+import { isUnreconciledTopUp, parseChargeMetadata, piToStroops, reconcileTopUpCompletion } from './topup';
 
 // ── Create Charge ─────────────────────────────────────────────────────────────
 
@@ -242,8 +242,19 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
   const db = getDb();
   const preRow = requireCharge(db, input.chargeId, input.merchantId);
 
-  // Idempotent: already completed → return as-is
+  // Idempotent: already completed → finish pending top-up reconciliation if needed, then return
   if (preRow.status === 'completed') {
+    if (isUnreconciledTopUp(preRow)) {
+      const retryRow = db.transaction((): DbCharge => {
+        const fresh = requireCharge(db, input.chargeId, input.merchantId);
+        if (isUnreconciledTopUp(fresh)) {
+          reconcileTopUpCompletion(db, fresh, fresh.pi_amount_paid ?? input.paidPiAmount, nowMs());
+          return db.prepare(`SELECT * FROM charges WHERE id=?`).get(input.chargeId) as DbCharge;
+        }
+        return fresh;
+      })();
+      return rowToCharge(retryRow);
+    }
     return rowToCharge(preRow);
   }
 

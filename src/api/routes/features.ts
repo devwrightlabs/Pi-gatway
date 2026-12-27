@@ -292,24 +292,35 @@ router.post(
       return;
     }
 
-    db.prepare(
-      `INSERT INTO checkout_links
-         (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-    ).run(
-      id,
-      merchantId,
-      slug,
-      body.title,
-      body.description ?? null,
-      body.displayName ?? merchant.name,
-      body.brandColor,
-      body.productId ?? null,
-      body.usdAmount,
-      body.mode,
-      now,
-      now,
-    );
+    try {
+      db.prepare(
+        `INSERT INTO checkout_links
+           (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+      ).run(
+        id,
+        merchantId,
+        slug,
+        body.title,
+        body.description ?? null,
+        body.displayName ?? merchant.name,
+        body.brandColor,
+        body.productId ?? null,
+        body.usdAmount,
+        body.mode,
+        now,
+        now,
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(msg)) {
+        res.status(409).json({
+          error: { code: 'SLUG_TAKEN', message: `Checkout slug "${slug}" is already in use; please retry.` },
+        });
+        return;
+      }
+      throw err;
+    }
 
     const created = db.prepare(`SELECT * FROM checkout_links WHERE id=?`).get(id);
     res.status(201).json({ checkoutLink: created, sharePath: `/pay/${slug}` });
@@ -505,11 +516,37 @@ router.post(
       ).run(title, description, refUsd, mode, now, linkId, merchantId);
     } else {
       linkId = canonicalLinkId;
-      db.prepare(
-        `INSERT INTO checkout_links
-           (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-      ).run(linkId, merchantId, slug, title, description, merchant.name, '#0F6B70', null, refUsd, mode, now, now);
+      const baseSlug = topUpSlugForCharge(charge.id);
+      let inserted = false;
+      for (let insertAttempt = 0; insertAttempt < 3; insertAttempt++) {
+        try {
+          db.prepare(
+            `INSERT INTO checkout_links
+               (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+          ).run(linkId, merchantId, slug, title, description, merchant.name, '#0F6B70', null, refUsd, mode, now, now);
+          inserted = true;
+          break;
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(msg)) throw err;
+          if (/checkout_links\.slug/i.test(msg) && insertAttempt < 2) {
+            const suffix = uuidv4().replace(/-/g, '').slice(0, 6);
+            slug = `${baseSlug.slice(0, 53)}-${suffix}`;
+            continue;
+          }
+          res.status(409).json({
+            error: { code: 'SLUG_TAKEN', message: 'Could not allocate a unique top-up checkout slug; please retry.' },
+          });
+          return;
+        }
+      }
+      if (!inserted) {
+        res.status(409).json({
+          error: { code: 'SLUG_TAKEN', message: 'Could not allocate a unique top-up checkout slug; please retry.' },
+        });
+        return;
+      }
     }
 
     const topUpRecord = {

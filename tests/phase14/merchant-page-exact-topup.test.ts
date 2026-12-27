@@ -319,6 +319,121 @@ describe('PegPay exact-amount shortfall and server-derived fixed-Pi top-up (end-
     expect([404, 409]).toContain(replayQuote.status);
   });
 
+  it('allows completing an approved top-up charge on an inactive Express link while keeping approval and non-matching completions fail-closed', async () => {
+    const origChargeId = seedShortPaidCharge(10, 9.5);
+    const linkRes = await request(app)
+      .post(`/v1/dashboard/charges/${origChargeId}/top-up-link`)
+      .set('Authorization', `Bearer ${sessionToken}`);
+    expect(linkRes.status).toBe(201);
+    const slug = linkRes.body.checkoutLink.slug as string;
+
+    // Create a second ordinary link to verify cross-link charges are rejected on inactive links
+    const otherLinkRes = await request(app)
+      .post('/v1/dashboard/checkout-links')
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ title: 'Other Link', slug: `other-link-${merchantId.slice(0, 6)}`, usdAmount: 10, mode: 'test' });
+    expect(otherLinkRes.status).toBe(201);
+    const otherSlug = otherLinkRes.body.checkoutLink.slug as string;
+
+    // Quote two top-up charges (one approved, one pending) and one charge on the other link
+    const qApproved = await request(app).post(`/v1/public/checkout/${slug}/quote`);
+    expect(qApproved.status).toBe(201);
+    const qPending = await request(app).post(`/v1/public/checkout/${slug}/quote`);
+    expect(qPending.status).toBe(201);
+    const qOther = await request(app).post(`/v1/public/checkout/${otherSlug}/quote`);
+    expect(qOther.status).toBe(201);
+
+    const piAppr = 'pi_inactive_appr_1';
+    const piPend = 'pi_inactive_pend_1';
+    const piOther = 'pi_inactive_other_1';
+    mockPi.seedPayment(makePiPayment(piAppr, 0.5));
+    mockPi.seedPayment(makePiPayment(piPend, 0.5));
+    mockPi.seedPayment(makePiPayment(piOther, qOther.body.charge.piAmountQuoted));
+
+    const ap1 = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qApproved.body.charge.id}/approve`)
+      .send({ piPaymentId: piAppr, clientToken: qApproved.body.clientToken });
+    expect(ap1.status).toBe(200);
+
+    const apOther = await request(app)
+      .post(`/v1/public/checkout/${otherSlug}/charges/${qOther.body.charge.id}/approve`)
+      .send({ piPaymentId: piOther, clientToken: qOther.body.clientToken });
+    expect(apOther.status).toBe(200);
+
+    // Deactivate the top-up link before completion
+    const db = getDb();
+    db.prepare(`UPDATE checkout_links SET active = 0 WHERE slug = ?`).run(slug);
+
+    // New approval on the inactive link must still be rejected (404)
+    const apInactive = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qPending.body.charge.id}/approve`)
+      .send({ piPaymentId: piPend, clientToken: qPending.body.clientToken });
+    expect(apInactive.status).toBe(404);
+
+    // Pending charge completion on the inactive link must be rejected (404)
+    const pendComplete = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qPending.body.charge.id}/complete`)
+      .send({ piPaymentId: piPend, txid: 'tx_pend_1', paidPi: 0.5, clientToken: qPending.body.clientToken });
+    expect(pendComplete.status).toBe(404);
+
+    // Approved charge belonging to a different link must be rejected (404)
+    const otherComplete = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qOther.body.charge.id}/complete`)
+      .send({ piPaymentId: piOther, txid: 'tx_other_1', paidPi: qOther.body.charge.piAmountQuoted, clientToken: qOther.body.clientToken });
+    expect(otherComplete.status).toBe(404);
+
+    // Approved top-up charge with bad clientToken must still fail closed (403)
+    const badTokenComplete = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qApproved.body.charge.id}/complete`)
+      .send({ piPaymentId: piAppr, txid: 'tx_appr_1', paidPi: 0.5, clientToken: 'bad-token' });
+    expect(badTokenComplete.status).toBe(403);
+
+    // Approved top-up charge with valid clientToken & verified Pi payment completes and reconciles original charge
+    const okComplete = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qApproved.body.charge.id}/complete`)
+      .send({ piPaymentId: piAppr, txid: 'tx_appr_1', paidPi: 0.5, clientToken: qApproved.body.clientToken });
+    expect(okComplete.status).toBe(200);
+    expect(okComplete.body.charge.status).toBe('completed');
+
+    const origAfter = db.prepare(`SELECT pi_amount_paid, status, metadata FROM charges WHERE id = ?`).get(origChargeId) as {
+      pi_amount_paid: number;
+      status: string;
+      metadata: string;
+    };
+    expect(origAfter.pi_amount_paid).toBeCloseTo(10, 7);
+    expect(origAfter.status).toBe('completed');
+    expect(JSON.parse(origAfter.metadata).topUp.status).toBe('settled');
+
+    // Once completed and reconciled, re-hitting /complete on the inactive link returns 404
+    const replayAfterReconciled = await request(app)
+      .post(`/v1/public/checkout/${slug}/charges/${qApproved.body.charge.id}/complete`)
+      .send({ piPaymentId: piAppr, txid: 'tx_appr_1', paidPi: 0.5, clientToken: qApproved.body.clientToken });
+    expect(replayAfterReconciled.status).toBe(404);
+  });
+
+  it('returns 409 SLUG_TAKEN on concurrent checkout link slug collisions instead of 500', async () => {
+    const db = getDb();
+    // Simulate a concurrent writer winning the UNIQUE constraint race after the SELECT pre-check
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_simulate_slug_race
+      BEFORE INSERT ON checkout_links
+      WHEN NEW.slug LIKE 'race-collide-%'
+      BEGIN
+        SELECT RAISE(ABORT, 'UNIQUE constraint failed: checkout_links.slug');
+      END;
+    `);
+    try {
+      const res = await request(app)
+        .post('/v1/dashboard/checkout-links')
+        .set('Authorization', `Bearer ${sessionToken}`)
+        .send({ title: 'Race Item', slug: `race-collide-${merchantId.slice(0, 6)}`, usdAmount: 10, mode: 'test' });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('SLUG_TAKEN');
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS trg_simulate_slug_race;`);
+    }
+  });
+
   it('uses server-derived top-up API in LedgerTab and removes USD reverse conversion and Adjust in Links', () => {
     const ledger = read('client/src/components/LedgerTab.tsx');
     expect(ledger).toContain('data-copy-exact-shortfall');

@@ -7,6 +7,7 @@ import { requireSession } from '../../auth/middleware';
 import { requireMerchantAuth, requirePublicOrSecretAuth } from '../middleware/auth';
 import { createQuote } from '../../pegging/quotes';
 import { approveCharge, completeCharge, createCharge } from '../../payment/service';
+import { isUnreconciledTopUp, parseChargeMetadata } from '../../payment/topup';
 import { getPriceService } from '../../price/service';
 import { computePiAmount } from '../../pegging/compute';
 import { getConfig } from '../../config';
@@ -130,11 +131,33 @@ v3Router.post(
   asyncHandler(async (req, res) => {
     const db = getDb();
     const link = db
-      .prepare(`SELECT id, merchant_id, title FROM checkout_links WHERE slug=? AND active=1`)
-      .get(req.params['slug']) as { id: string; merchant_id: string; title: string } | undefined;
+      .prepare(`SELECT id, merchant_id, slug, title, active FROM checkout_links WHERE slug=?`)
+      .get(req.params['slug']) as { id: string; merchant_id: string; slug: string; title: string; active: number } | undefined;
     if (!link) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Checkout link not found' } });
       return;
+    }
+    if (Number(link.active) !== 1) {
+      const existingCharge = db
+        .prepare(`SELECT id, status, product_ref, metadata FROM charges WHERE id=? AND merchant_id=?`)
+        .get(req.params['chargeId']!, link.merchant_id) as
+        | { id: string; status: string; product_ref: string | null; metadata: string | null }
+        | undefined;
+      if (!existingCharge) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Checkout link not found' } });
+        return;
+      }
+      const chargeMeta = parseChargeMetadata(existingCharge.metadata);
+      const belongsToLink =
+        chargeMeta['checkoutLinkId'] === link.id ||
+        chargeMeta['checkoutSlug'] === link.slug ||
+        existingCharge.product_ref === `checkout:${link.slug}`;
+      const needsFinishOrReconcile =
+        existingCharge.status === 'approved' || isUnreconciledTopUp(existingCharge);
+      if (!belongsToLink || !needsFinishOrReconcile) {
+        res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Checkout link not found or inactive' } });
+        return;
+      }
     }
     const body = (req.body ?? {}) as { piPaymentId?: string; txid?: string; paidPi?: number; clientToken?: string };
     const tokenCheck = verifyChargeClientToken(req.params['chargeId']!, body.clientToken, link.merchant_id);

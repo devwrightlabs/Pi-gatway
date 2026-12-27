@@ -24,6 +24,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS pi_sessions (
 
 let failNextBatch = false;
 let batchCalls = 0;
+let forceDuplicateCasMissCount = 0;
+let forceSlugUniqueErrorCount = 0;
+const capturedConsoleErrors = [];
+const origConsoleError = console.error;
+console.error = (...args) => {
+  capturedConsoleErrors.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+};
 
 function norm(v) {
   if (v === undefined) return null;
@@ -42,10 +49,22 @@ function stmt(sql, args = []) {
       return { results: db.prepare(sql).all(...args), success: true, meta: {} };
     },
     async run() {
+      if (forceDuplicateCasMissCount > 0 && sql.includes('duplicateTopUpPayments') && sql.includes('AND metadata IS ?')) {
+        forceDuplicateCasMissCount--;
+        return { success: true, meta: { changes: 0, last_row_id: 0 } };
+      }
+      if (forceSlugUniqueErrorCount > 0 && sql.includes('INSERT INTO checkout_links')) {
+        forceSlugUniqueErrorCount--;
+        throw new Error('UNIQUE constraint failed: checkout_links.slug');
+      }
       const r = db.prepare(sql).run(...args);
       return { success: true, meta: { changes: r.changes, last_row_id: Number(r.lastInsertRowid) } };
     },
     _exec() {
+      if (forceSlugUniqueErrorCount > 0 && sql.includes('INSERT INTO checkout_links')) {
+        forceSlugUniqueErrorCount--;
+        throw new Error('UNIQUE constraint failed: checkout_links.slug');
+      }
       const r = db.prepare(sql).run(...args);
       return { success: true, meta: { changes: r.changes } };
     },
@@ -557,4 +576,66 @@ const out = {};
   };
 }
 
+// 12. Duplicate top-up CAS exhaustion logs, records audit_log, deactivates link, and remains retryable
+{
+  seedShortPaidCharge('chg_cas_exhaust', 10, 9.5);
+  const linkRes = await call('POST', '/v1/dashboard/charges/chg_cas_exhaust/top-up-link', {}, dashHeaders);
+  const slug = linkRes.data.checkoutLink.slug;
+  const q1 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  const q2 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  registerPiPayment('pi_exh_1', 0.5, { txid: 'tx_exh_1' });
+  registerPiPayment('pi_exh_2', 0.5, { txid: 'tx_exh_2' });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q1.data.charge.id + '/approve', { clientToken: q1.data.clientToken, piPaymentId: 'pi_exh_1', paidPiAmount: 0.5 });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/approve', { clientToken: q2.data.clientToken, piPaymentId: 'pi_exh_2', paidPiAmount: 0.5 });
+  // Settle first payment
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q1.data.charge.id + '/complete', { clientToken: q1.data.clientToken, piPaymentId: 'pi_exh_1', txid: 'tx_exh_1', paidPiAmount: 0.5 });
+
+  // Exhaust all 5 CAS attempts on second (duplicate) payment
+  const errCountBefore = capturedConsoleErrors.length;
+  forceDuplicateCasMissCount = 5;
+  const c2First = await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/complete', { clientToken: q2.data.clientToken, piPaymentId: 'pi_exh_2', txid: 'tx_exh_2', paidPiAmount: 0.5 });
+  const errCountAfter = capturedConsoleErrors.length;
+  const auditRows = db.prepare("SELECT action, entity_id FROM audit_log WHERE entity_id = ? AND action = 'topup_duplicate_cas_exhausted'").all(q2.data.charge.id);
+  const dupChargeAfterExhaust = db.prepare("SELECT metadata FROM charges WHERE id = ?").get(q2.data.charge.id);
+  const dupMetaAfterExhaust = JSON.parse(dupChargeAfterExhaust.metadata || '{}');
+
+  // Retry completion now that contention is gone -> reconciles duplicate & sends alert
+  const c2Retry = await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/complete', { clientToken: q2.data.clientToken, piPaymentId: 'pi_exh_2', txid: 'tx_exh_2', paidPiAmount: 0.5 });
+  const dupChargeAfterRetry = db.prepare("SELECT metadata FROM charges WHERE id = ?").get(q2.data.charge.id);
+  const dupMetaAfterRetry = JSON.parse(dupChargeAfterRetry.metadata || '{}');
+  const origAfterRetry = db.prepare("SELECT metadata FROM charges WHERE id = 'chg_cas_exhaust'").get();
+  const origMetaAfterRetry = JSON.parse(origAfterRetry.metadata || '{}');
+  const dupAlertsAfterRetry = db.prepare("SELECT event_type, payload FROM alert_events WHERE event_type = 'charge.topup_duplicate'").all().filter((a) => String(a.payload || '').includes(q2.data.charge.id));
+
+  out.duplicateCasExhausted = {
+    firstStatus: c2First.status,
+    loggedError: errCountAfter > errCountBefore && capturedConsoleErrors.slice(errCountBefore).some((m) => m.includes('CAS exhausted')),
+    auditRowCount: auditRows.length,
+    reconciledAtAfterExhaust: dupMetaAfterExhaust.topUpReconciledAt ?? null,
+    retryStatus: c2Retry.status,
+    reconciledAtAfterRetry: typeof dupMetaAfterRetry.topUpReconciledAt === 'number',
+    dupStatusAfterRetry: dupMetaAfterRetry.topUpReconcileStatus,
+    origDupCountAfterRetry: Array.isArray(origMetaAfterRetry.duplicateTopUpPayments) ? origMetaAfterRetry.duplicateTopUpPayments.length : 0,
+    dupAlertsAfterRetry: dupAlertsAfterRetry.length,
+  };
+}
+
+// 13. Concurrent slug collisions return 409 SLUG_TAKEN (not 500)
+{
+  forceSlugUniqueErrorCount = 1;
+  const ordRace = await call('POST', '/v1/dashboard/checkout-links', { title: 'Race Regular', slug: 'race-regular-slug', usdAmount: 10, mode: 'test' }, dashHeaders);
+
+  seedShortPaidCharge('chg_slug_race_topup', 10, 9.5);
+  forceSlugUniqueErrorCount = 3; // exhaust all 3 insert attempts
+  const topUpRace = await call('POST', '/v1/dashboard/charges/chg_slug_race_topup/top-up-link', {}, dashHeaders);
+
+  out.concurrentSlugCollision = {
+    ordRaceStatus: ordRace.status,
+    ordRaceCode: ordRace.data?.error?.code,
+    topUpRaceStatus: topUpRace.status,
+    topUpRaceCode: topUpRace.data?.error?.code,
+  };
+}
+
+console.error = origConsoleError;
 console.log(JSON.stringify(out));
