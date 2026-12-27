@@ -77,6 +77,71 @@ export async function createQuote(input: CreateQuoteInput): Promise<Quote> {
   return quote;
 }
 
+export interface CreateFixedPiQuoteInput {
+  merchantId: string;
+  piAmount: number;
+  usdAmount: number;
+  piUsdRate: number;
+  productId?: string;
+  source?: string;
+}
+
+/**
+ * Create a quote with a fixed exact Pi amount (0% buffer, no USD-to-Pi conversion).
+ * Used for server-derived exact shortfall top-up links.
+ */
+export function createFixedPiQuote(input: CreateFixedPiQuoteInput): Quote {
+  const cfg = getConfig();
+  const now = nowMs();
+  const expiresAt = now + cfg.QUOTE_TTL_SECONDS * 1000;
+  const source = input.source ?? 'fixed_pi_topup';
+
+  const quote: Quote = {
+    id: uuidv4(),
+    merchantId: input.merchantId,
+    productId: input.productId ?? null,
+    usdAmount: input.usdAmount,
+    piAmount: input.piAmount,
+    piUsdRate: input.piUsdRate > 0 ? input.piUsdRate : 0.05,
+    buffer: 0,
+    source,
+    status: 'pending',
+    expiresAt,
+    createdAt: now,
+    consumedAt: null,
+  };
+
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO quotes
+       (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate,
+        buffer, source, status, expires_at, created_at, consumed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
+  ).run(
+    quote.id,
+    quote.merchantId,
+    quote.productId,
+    quote.usdAmount,
+    quote.piAmount,
+    quote.piUsdRate,
+    quote.buffer,
+    quote.source,
+    quote.expiresAt,
+    quote.createdAt,
+  );
+
+  audit(db, {
+    merchantId: quote.merchantId,
+    entityType: 'quote',
+    entityId: quote.id,
+    action: 'created',
+    details: { usdAmount: quote.usdAmount, piAmount: quote.piAmount, piUsdRate: quote.piUsdRate, fixedPi: true },
+  });
+
+  logger.info({ quoteId: quote.id, piAmount: quote.piAmount, fixedPi: true }, 'fixed-Pi quote created');
+  return quote;
+}
+
 export function getQuote(quoteId: string, merchantId: string): Quote {
   const db = getDb();
   const row = db

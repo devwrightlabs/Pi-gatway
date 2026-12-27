@@ -142,6 +142,357 @@ function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
   const micro = (rc * paidStroops * 2n + cc * 10n) / (cc * 20n);
   return scaledToNumber(micro, 6);
 }
+const WORKER_STROOPS_PER_PI = 10_000_000n;
+function workerExpandDecimal(v) {
+  const s = String(v ?? "").trim();
+  if (!/[eE]/.test(s)) return s;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return "";
+  return n.toFixed(10).replace(/0+$/, "").replace(/\.$/, "");
+}
+function workerPiToStroops(v) {
+  if (v === null || v === undefined) return 0n;
+  const s = workerExpandDecimal(v);
+  if (!s) return 0n;
+  const m = s.match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!m) return 0n;
+  const neg = m[1] === "-";
+  const whole = BigInt(m[2]);
+  const fracRaw = m[3] || "";
+  let stroops = whole * WORKER_STROOPS_PER_PI + BigInt((fracRaw + "0000000").slice(0, 7));
+  if (fracRaw.length > 7 && Number(fracRaw[7]) >= 5) stroops += 1n;
+  return neg ? -stroops : stroops;
+}
+function workerStroopsToPiString(stroops) {
+  const neg = stroops < 0n;
+  const abs = neg ? -stroops : stroops;
+  const whole = abs / WORKER_STROOPS_PER_PI;
+  const frac = (abs % WORKER_STROOPS_PER_PI).toString().padStart(7, "0").replace(/0+$/, "");
+  return (neg ? "-" : "") + (frac ? whole.toString() + "." + frac : whole.toString());
+}
+function workerStroopsToPiNumber(stroops) { return Number(workerStroopsToPiString(stroops)); }
+const WORKER_TOPUP_LINK_ID_PREFIX = "topup_link_";
+function workerTopUpLinkIdForCharge(chargeId) {
+  return WORKER_TOPUP_LINK_ID_PREFIX + String(chargeId || "");
+}
+function workerParseTopUpChargeIdFromLinkId(linkId) {
+  if (typeof linkId !== "string" || !linkId.startsWith(WORKER_TOPUP_LINK_ID_PREFIX)) return null;
+  const chargeId = linkId.slice(WORKER_TOPUP_LINK_ID_PREFIX.length);
+  return chargeId || null;
+}
+function workerTopUpSlugForCharge(chargeId) {
+  const clean = String(chargeId || "").toLowerCase().replace(/[^a-z0-9-]+/g, "").replace(/^-+|-+$/g, "").slice(0, 48);
+  return "topup-" + (clean || "charge");
+}
+function workerParseChargeMetadata(raw) {
+  if (!raw) return {};
+  try {
+    const p = JSON.parse(raw);
+    return p && typeof p === "object" && !Array.isArray(p) ? p : {};
+  } catch { return {}; }
+}
+function workerExtractTopUpMeta(raw) {
+  const meta = workerParseChargeMetadata(raw);
+  const t = meta.topUp;
+  if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+  if (typeof t.slug !== "string" || typeof t.shortfallStroops !== "string") return null;
+  return {
+    checkoutLinkId: typeof t.checkoutLinkId === "string" ? t.checkoutLinkId : "",
+    slug: t.slug,
+    shortfallStroops: t.shortfallStroops,
+    shortfallPi: typeof t.shortfallPi === "string" ? t.shortfallPi : workerStroopsToPiString(BigInt(t.shortfallStroops)),
+    status: t.status === "settled" ? "settled" : "open",
+    createdAt: typeof t.createdAt === "number" ? t.createdAt : 0,
+    ...(typeof t.topUpChargeId === "string" ? { topUpChargeId: t.topUpChargeId } : {}),
+    ...(typeof t.topUpPiPaymentId === "string" ? { topUpPiPaymentId: t.topUpPiPaymentId } : {}),
+    ...(typeof t.topUpPaidStroops === "string" ? { topUpPaidStroops: t.topUpPaidStroops } : {}),
+    ...(typeof t.completedAt === "number" ? { completedAt: t.completedAt } : {}),
+  };
+}
+function workerComputeShortfallStroops(charge) {
+  if (!charge) return 0n;
+  if (["refunded", "failed", "expired", "rejected"].includes(charge.status)) return 0n;
+  const existing = workerExtractTopUpMeta(charge.metadata);
+  if (existing && existing.status === "settled") return 0n;
+  if (charge.pi_amount_paid === null || charge.pi_amount_paid === undefined) return 0n;
+  const quoted = workerPiToStroops(charge.pi_amount_quoted);
+  const paid = workerPiToStroops(charge.pi_amount_paid);
+  if (quoted <= 0n || paid <= 0n || paid >= quoted) return 0n;
+  return quoted - paid;
+}
+const WORKER_SAFE_META_SQL = "CASE WHEN json_valid(metadata) AND json_type(metadata) = 'object' THEN metadata ELSE '{}' END";
+function workerIsUnreconciledTopUp(charge) {
+  if (!charge || charge.status !== "completed") return false;
+  const meta = workerParseChargeMetadata(charge.metadata);
+  return typeof meta.topUpForChargeId === "string" && typeof meta.topUpReconciledAt !== "number";
+}
+async function workerResolveFixedPiTopUpForLink(env, link) {
+  if (!link) return null;
+  const markedChargeId = workerParseTopUpChargeIdFromLinkId(link.id);
+  const isMarkedTopUp = Boolean(markedChargeId);
+  let candidateChargeId = markedChargeId;
+  if (!candidateChargeId) {
+    if (typeof link.slug !== "string" || !link.slug.startsWith("topup-")) return null;
+    candidateChargeId = link.slug.slice("topup-".length);
+    if (!candidateChargeId) return null;
+  }
+  const original = await env.DB.prepare(
+    "SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id = ? AND merchant_id = ?"
+  ).bind(candidateChargeId, link.merchant_id).first();
+  if (!original) {
+    if (!isMarkedTopUp) return null;
+    return {
+      isFixedPiTopUp: true,
+      unmatched: true,
+      settled: false,
+      errorCode: "TOPUP_LINK_UNMATCHED",
+      errorMessage: "This shortfall top-up link could not be matched to its original payment.",
+    };
+  }
+  const topUp = workerExtractTopUpMeta(original.metadata);
+  const matchesRecordedLink = Boolean(
+    topUp && (
+      (topUp.checkoutLinkId && topUp.checkoutLinkId === link.id) ||
+      (!topUp.checkoutLinkId && topUp.slug === link.slug)
+    )
+  );
+  if (!matchesRecordedLink) {
+    if (!isMarkedTopUp) return null;
+    return {
+      isFixedPiTopUp: true,
+      unmatched: true,
+      settled: false,
+      errorCode: "TOPUP_LINK_UNMATCHED",
+      errorMessage: "This shortfall top-up link could not be matched to its original payment.",
+    };
+  }
+  let shortfallStroops = 0n;
+  try { shortfallStroops = BigInt(topUp.shortfallStroops); } catch { shortfallStroops = 0n; }
+  const liveShortfall = workerComputeShortfallStroops(original);
+  const settled = topUp.status === "settled" || liveShortfall <= 0n || shortfallStroops <= 0n;
+  const effectiveStroops = settled ? 0n : shortfallStroops;
+  return {
+    isFixedPiTopUp: true,
+    unmatched: false,
+    settled,
+    originalChargeId: original.id,
+    shortfallStroops: effectiveStroops,
+    piAmount: workerStroopsToPiNumber(effectiveStroops),
+    piAmountStr: workerStroopsToPiString(effectiveStroops),
+    piUsdRate: Number(original.pi_usd_rate) || 0,
+  };
+}
+async function workerCheckTopUpApprovalAllowed(env, charge) {
+  const meta = workerParseChargeMetadata(charge?.metadata);
+  const originalChargeId = typeof meta.topUpForChargeId === "string" ? meta.topUpForChargeId : null;
+  if (!originalChargeId) return null;
+  const original = await env.DB.prepare(
+    "SELECT id, merchant_id, pi_amount_quoted, pi_amount_paid, status, metadata FROM charges WHERE id = ? AND merchant_id = ?"
+  ).bind(originalChargeId, charge.merchant_id).first();
+  if (!original) {
+    return errJson("TOPUP_LINK_UNMATCHED", "This shortfall top-up could not be matched to its original payment.", 404);
+  }
+  const existingTopUp = workerExtractTopUpMeta(original.metadata);
+  const liveShortfall = workerComputeShortfallStroops(original);
+  if ((existingTopUp && existingTopUp.status === "settled") || liveShortfall <= 0n) {
+    return errJson("ALREADY_SETTLED", "This shortfall top-up has already been settled; duplicate approval blocked.", 409);
+  }
+  return null;
+}
+async function workerFlagDuplicateTopUpPayment(env, original, completedCharge, topUpPaidStroops, now) {
+  const dupEntry = {
+    chargeId: completedCharge.id,
+    ...(completedCharge.pi_payment_id ? { piPaymentId: completedCharge.pi_payment_id } : {}),
+    paidStroops: topUpPaidStroops.toString(),
+    paidPi: workerStroopsToPiString(topUpPaidStroops),
+    detectedAt: now,
+    status: "merchant_review_required",
+  };
+  const completedMeta = workerParseChargeMetadata(completedCharge.metadata);
+  let currentOrig = original;
+  let alreadyFlagged = false;
+  let casUpdated = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0) {
+      const fresh = await env.DB.prepare(
+        "SELECT id, merchant_id, metadata FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(original.id, original.merchant_id).first();
+      if (!fresh) break;
+      currentOrig = fresh;
+    }
+    const origMeta = workerParseChargeMetadata(currentOrig.metadata);
+    const existingDups = Array.isArray(origMeta.duplicateTopUpPayments) ? origMeta.duplicateTopUpPayments : [];
+    alreadyFlagged = existingDups.some((d) => d && d.chargeId === completedCharge.id);
+    if (alreadyFlagged) {
+      casUpdated = true;
+      break;
+    }
+    const nextDups = [...existingDups, dupEntry];
+    const expectedRawMeta = currentOrig.metadata === undefined ? null : currentOrig.metadata;
+    const casRes = await env.DB.prepare(
+      "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.duplicateTopUpPayments', json(?), '$.hasDuplicateTopUp', json('true')) WHERE id = ? AND merchant_id = ? AND metadata IS ?"
+    ).bind(JSON.stringify(nextDups), original.id, original.merchant_id, expectedRawMeta).run();
+    if (Number(casRes?.meta?.changes ?? 0) > 0) {
+      casUpdated = true;
+      break;
+    }
+  }
+  const existingTopUp = workerExtractTopUpMeta(currentOrig.metadata);
+  const linkId = existingTopUp?.checkoutLinkId || (typeof completedMeta.checkoutLinkId === "string" ? completedMeta.checkoutLinkId : "");
+  const slug = existingTopUp?.slug || (typeof completedMeta.checkoutSlug === "string" ? completedMeta.checkoutSlug : workerTopUpSlugForCharge(original.id));
+  const finishStmts = [
+    env.DB.prepare(
+      "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.duplicateTopUpPayment', json('true'), '$.duplicateOfChargeId', ?, '$.duplicateDetectedAt', ?, '$.merchantActionRequired', 'refund_or_credit_duplicate_topup', '$.topUpReconciledAt', ?, '$.topUpReconcileStatus', 'duplicate') WHERE id = ? AND merchant_id = ?"
+    ).bind(original.id, now, now, completedCharge.id, completedCharge.merchant_id),
+  ];
+  if (linkId) {
+    finishStmts.push(
+      env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE id = ? AND merchant_id = ?")
+        .bind(now, linkId, original.merchant_id)
+    );
+  } else if (slug) {
+    finishStmts.push(
+      env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE slug = ? AND merchant_id = ?")
+        .bind(now, slug, original.merchant_id)
+    );
+  }
+  await env.DB.batch(finishStmts);
+
+  if (casUpdated && !alreadyFlagged) {
+    try {
+      await dispatchWorkerMerchantAlert(env, original.merchant_id, {
+        eventType: "charge.topup_duplicate",
+        title: "Duplicate top-up payment received",
+        message: "Duplicate top-up payment (" + workerStroopsToPiString(topUpPaidStroops) + " Pi, charge " + String(completedCharge.id).slice(0, 8) + ") completed after original charge " + String(original.id).slice(0, 8) + " was already settled. Review and refund or credit the buyer.",
+        usdAmount: Number(completedCharge.usd_amount),
+        piAmount: workerStroopsToPiNumber(topUpPaidStroops),
+        chargeId: completedCharge.id,
+        customerHandle: extractCustomerHandle(completedCharge.metadata) || extractCustomerHandle(original.metadata) || undefined,
+        mode: completedCharge.mode === "live" ? "live" : "test",
+      });
+    } catch {}
+    try {
+      await enqueueWorkerWebhook(env, original.merchant_id, completedCharge, "charge.topup_duplicate");
+    } catch {}
+  }
+  return { reconciled: true, settled: false, duplicate: true, isTopUp: true, originalChargeId: original.id };
+}
+async function workerReconcileTopUpCompletion(env, completedCharge, paidPi, now) {
+  const meta = workerParseChargeMetadata(completedCharge?.metadata);
+  const originalChargeId = typeof meta.topUpForChargeId === "string" ? meta.topUpForChargeId : null;
+  if (!originalChargeId) return { reconciled: false, settled: false, duplicate: false, isTopUp: false };
+  if (typeof meta.topUpReconciledAt === "number") {
+    return {
+      reconciled: true,
+      alreadyReconciled: true,
+      settled: meta.topUpReconcileStatus === "settled",
+      duplicate: meta.topUpReconcileStatus === "duplicate",
+      isTopUp: true,
+      originalChargeId,
+    };
+  }
+  const topUpPaidStroops = workerPiToStroops(paidPi || completedCharge.pi_amount_paid || completedCharge.pi_amount_quoted);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const original = await env.DB.prepare(
+      "SELECT id, merchant_id, pi_amount_quoted, pi_amount_paid, status, metadata, completed_at, mode, usd_amount FROM charges WHERE id = ? AND merchant_id = ?"
+    ).bind(originalChargeId, completedCharge.merchant_id).first();
+    if (!original) {
+      return { reconciled: false, unmatched: true, settled: false, duplicate: false, isTopUp: true, originalChargeId };
+    }
+    const existingTopUp = workerExtractTopUpMeta(original.metadata);
+    const liveShortfall = workerComputeShortfallStroops(original);
+    if (existingTopUp && existingTopUp.topUpChargeId === completedCharge.id) {
+      const wasSettled = existingTopUp.status === "settled" || liveShortfall <= 0n;
+      const fixupStmts = [
+        env.DB.prepare(
+          "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.topUpReconciledAt', ?, '$.topUpReconcileStatus', ?) WHERE id = ? AND merchant_id = ?"
+        ).bind(now, wasSettled ? "settled" : "partial", completedCharge.id, completedCharge.merchant_id),
+      ];
+      if (wasSettled) {
+        if (existingTopUp.checkoutLinkId) {
+          fixupStmts.push(env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE id = ? AND merchant_id = ?").bind(now, existingTopUp.checkoutLinkId, original.merchant_id));
+        } else if (existingTopUp.slug) {
+          fixupStmts.push(env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE slug = ? AND merchant_id = ?").bind(now, existingTopUp.slug, original.merchant_id));
+        }
+      }
+      await env.DB.batch(fixupStmts);
+      return { reconciled: true, alreadyReconciled: true, settled: wasSettled, duplicate: false, isTopUp: true, originalChargeId: original.id };
+    }
+    if ((existingTopUp && existingTopUp.status === "settled") || liveShortfall <= 0n) {
+      return workerFlagDuplicateTopUpPayment(env, original, completedCharge, topUpPaidStroops, now);
+    }
+    const origQuotedStroops = workerPiToStroops(original.pi_amount_quoted);
+    const origPaidStroops = workerPiToStroops(original.pi_amount_paid ?? 0);
+    const combinedPaidStroops = origPaidStroops + topUpPaidStroops;
+    const isSettled = combinedPaidStroops >= origQuotedStroops;
+    const updatedTopUp = {
+      checkoutLinkId: existingTopUp?.checkoutLinkId || (typeof meta.checkoutLinkId === "string" ? meta.checkoutLinkId : ""),
+      slug: existingTopUp?.slug || (typeof meta.checkoutSlug === "string" ? meta.checkoutSlug : workerTopUpSlugForCharge(original.id)),
+      shortfallStroops: isSettled ? "0" : (origQuotedStroops - combinedPaidStroops).toString(),
+      shortfallPi: isSettled ? "0" : workerStroopsToPiString(origQuotedStroops - combinedPaidStroops),
+      status: isSettled ? "settled" : "open",
+      createdAt: existingTopUp?.createdAt || now,
+      topUpChargeId: completedCharge.id,
+      ...(completedCharge.pi_payment_id ? { topUpPiPaymentId: completedCharge.pi_payment_id } : {}),
+      topUpPaidStroops: topUpPaidStroops.toString(),
+      completedAt: now,
+    };
+    const origSafeMetaSub = "CASE WHEN json_valid(o.metadata) AND json_type(o.metadata) = 'object' THEN o.metadata ELSE '{}' END";
+    const batchStmts = [
+      env.DB.prepare(
+        "UPDATE charges SET pi_amount_paid = ?, status = CASE WHEN ? = 1 THEN 'completed' ELSE status END, entitlement_granted = CASE WHEN ? = 1 THEN 1 ELSE entitlement_granted END, completed_at = COALESCE(completed_at, ?), metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.topUp', json(?)) WHERE id = ? AND merchant_id = ? AND COALESCE(json_extract(" + WORKER_SAFE_META_SQL + ", '$.topUp.status'), 'open') != 'settled' AND COALESCE(pi_amount_paid, 0) = ?"
+      ).bind(
+        workerStroopsToPiNumber(combinedPaidStroops),
+        isSettled ? 1 : 0,
+        isSettled ? 1 : 0,
+        now,
+        JSON.stringify(updatedTopUp),
+        original.id,
+        original.merchant_id,
+        original.pi_amount_paid ?? 0
+      ),
+    ];
+    if (isSettled) {
+      if (updatedTopUp.checkoutLinkId) {
+        batchStmts.push(
+          env.DB.prepare(
+            "UPDATE checkout_links SET active = 0, updated_at = ? WHERE id = ? AND merchant_id = ? AND EXISTS (SELECT 1 FROM charges o WHERE o.id = ? AND o.merchant_id = ? AND json_extract(" + origSafeMetaSub + ", '$.topUp.topUpChargeId') = ?)"
+          ).bind(now, updatedTopUp.checkoutLinkId, original.merchant_id, original.id, original.merchant_id, completedCharge.id)
+        );
+      } else if (updatedTopUp.slug) {
+        batchStmts.push(
+          env.DB.prepare(
+            "UPDATE checkout_links SET active = 0, updated_at = ? WHERE slug = ? AND merchant_id = ? AND EXISTS (SELECT 1 FROM charges o WHERE o.id = ? AND o.merchant_id = ? AND json_extract(" + origSafeMetaSub + ", '$.topUp.topUpChargeId') = ?)"
+          ).bind(now, updatedTopUp.slug, original.merchant_id, original.id, original.merchant_id, completedCharge.id)
+        );
+      }
+    }
+    batchStmts.push(
+      env.DB.prepare(
+        "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.topUpReconciledAt', ?, '$.topUpReconcileStatus', ?) WHERE id = ? AND merchant_id = ? AND EXISTS (SELECT 1 FROM charges o WHERE o.id = ? AND o.merchant_id = ? AND json_extract(" + origSafeMetaSub + ", '$.topUp.topUpChargeId') = ?)"
+      ).bind(now, isSettled ? "settled" : "partial", completedCharge.id, completedCharge.merchant_id, original.id, original.merchant_id, completedCharge.id)
+    );
+    const batchRes = await env.DB.batch(batchStmts);
+    const origChanges = Number(batchRes?.[0]?.meta?.changes ?? 0);
+    if (origChanges > 0) {
+      return { reconciled: true, settled: isSettled, duplicate: false, isTopUp: true, originalChargeId: original.id };
+    }
+  }
+  const latestOrig = await env.DB.prepare(
+    "SELECT id, merchant_id, pi_amount_quoted, pi_amount_paid, status, metadata, completed_at, mode, usd_amount FROM charges WHERE id = ? AND merchant_id = ?"
+  ).bind(originalChargeId, completedCharge.merchant_id).first();
+  if (latestOrig) {
+    return workerFlagDuplicateTopUpPayment(env, latestOrig, completedCharge, topUpPaidStroops, now);
+  }
+  return { reconciled: false, settled: false, duplicate: false, isTopUp: true, originalChargeId };
+}
+function workerCheckUnderpayment(charge, amountPi) {
+  const meta = workerParseChargeMetadata(charge?.metadata);
+  if (typeof meta.fixedPiStroops === "string") {
+    return workerPiToStroops(amountPi) < BigInt(meta.fixedPiStroops);
+  }
+  return amountPi < charge.pi_amount_quoted * 0.9999;
+}
 
 const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    var __pp = factory(); root.PegPay = __pp; root.PiPeg = __pp;\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(/\\/+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
 
@@ -2218,29 +2569,43 @@ async function verifyWorkerChargeClientToken(env, chargeId, clientToken, expecte
   return { ok: true, merchantId: row.merchant_id };
 }
 
-async function createWorkerPublicCharge(env, { merchantId, usdAmount, productId = null, metadata = {}, mode = null, productRef = null }) {
+async function createWorkerPublicCharge(env, { merchantId, usdAmount, productId = null, metadata = {}, mode = null, productRef = null, fixedPiAmount = null, fixedPiUsdRate = null }) {
   await ensureV2Tables(env);
   await ensureV3WorkerTables(env);
   {
     const limitErr = await workerCheckLiveCheckoutLimit(env, merchantId, (mode || "live") === "live" ? "live" : "test");
     if (limitErr) return { error: limitErr };
   }
-  const price = await getPiUsdPrice(env);
-  if (!price) return { error: errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503) };
   const now = Date.now();
   const quoteId = crypto.randomUUID();
   const chargeId = crypto.randomUUID();
   const clientToken = "ctok_" + randomHex(16);
-  const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
+  let piAmount;
+  let piUsdRate;
+  let buffer;
+  let source;
+  if (typeof fixedPiAmount === "number" && Number.isFinite(fixedPiAmount) && fixedPiAmount > 0) {
+    piAmount = fixedPiAmount;
+    piUsdRate = (typeof fixedPiUsdRate === "number" && fixedPiUsdRate > 0) ? fixedPiUsdRate : 0.05;
+    buffer = 0;
+    source = "fixed_pi_topup";
+  } else {
+    const price = await getPiUsdPrice(env);
+    if (!price) return { error: errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503) };
+    piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
+    piUsdRate = price.piUsdRate;
+    buffer = DEFAULT_BUFFER;
+    source = price.source;
+  }
   await env.DB.batch([
     env.DB.prepare("INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)")
-      .bind(quoteId, merchantId, productId, usdAmount, piAmount, price.piUsdRate, DEFAULT_BUFFER, price.source, now + QUOTE_TTL_MS, now),
+      .bind(quoteId, merchantId, productId, usdAmount, piAmount, piUsdRate, buffer, source, now + QUOTE_TTL_MS, now),
     env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_id, product_ref, usd_amount, pi_amount_quoted, pi_usd_rate, status, metadata, mode, created_at, client_token) VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)")
-      .bind(chargeId, merchantId, quoteId, crypto.randomUUID(), productId, productRef, usdAmount, piAmount, price.piUsdRate, JSON.stringify(metadata), mode || "live", now, clientToken),
+      .bind(chargeId, merchantId, quoteId, crypto.randomUUID(), productId, productRef, usdAmount, piAmount, piUsdRate, JSON.stringify(metadata), mode || "live", now, clientToken),
   ]);
   const quote = {
-    id: quoteId, merchantId, productId, usdAmount, piAmount, piUsdRate: price.piUsdRate, buffer: DEFAULT_BUFFER,
-    source: price.source, status: "pending", expiresAt: now + QUOTE_TTL_MS, createdAt: now,
+    id: quoteId, merchantId, productId, usdAmount, piAmount, piUsdRate, buffer,
+    source, status: "pending", expiresAt: now + QUOTE_TTL_MS, createdAt: now,
   };
   return { quote, chargeId, clientToken, piAmount, usdAmount };
 }
@@ -2251,6 +2616,8 @@ async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
   const charge = await env.DB.prepare("SELECT * FROM charges WHERE id = ? AND merchant_id = ?").bind(chargeId, merchantId).first();
   if (!charge) return { error: errJson("CHARGE_NOT_FOUND", "Charge not found", 404) };
   if (charge.status !== "pending") return { error: errJson("INVALID_STATE", "Cannot approve charge in status '" + charge.status + "'", 409) };
+  const topUpApprovalErr = await workerCheckTopUpApprovalAllowed(env, charge);
+  if (topUpApprovalErr) return { error: topUpApprovalErr };
   // Quote expiry is enforced at public settlement (checkout links, invoices, SDK, POS).
   {
     const quoteRow = await env.DB.prepare("SELECT expires_at FROM quotes WHERE id = ?").bind(charge.quote_id).first();
@@ -2261,7 +2628,7 @@ async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
   const suppliedPaidPi = body.paidPiAmount ?? body.paidPi ?? body.amount;
   if (suppliedPaidPi !== undefined) {
     const parsedPaid = Number(suppliedPaidPi);
-    if (!Number.isFinite(parsedPaid) || parsedPaid < charge.pi_amount_quoted * 0.9999) {
+    if (!Number.isFinite(parsedPaid) || workerCheckUnderpayment(charge, parsedPaid)) {
       return { error: json({ error: { code: "UNDERPAYMENT", message: "Paid amount (" + parsedPaid + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: parsedPaid } }, 422) };
     }
   }
@@ -2272,7 +2639,7 @@ async function approveWorkerChargeCore(env, merchantId, chargeId, body) {
   const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined, __chargeIsTest);
   if (getCheck.error) return { error: getCheck.error };
   const verifiedAmount = Number(getCheck.payment?.amount);
-  if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+  if (!Number.isFinite(verifiedAmount) || workerCheckUnderpayment(charge, verifiedAmount)) {
     return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + verifiedAmount + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422) };
   }
   const approveCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId) + "/approve", "POST", undefined, __resolvedKey.apiKey || undefined, __chargeIsTest);
@@ -2307,13 +2674,21 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
     if (!body?.piPaymentId || !body?.txid) return { error: errJson("INVALID_REQUEST", "piPaymentId and txid are required", 400) };
     if (!Number.isFinite(paidPi) || paidPi <= 0) paidPi = Number(charge.pi_amount_quoted);
   }
-  if (paidPi < charge.pi_amount_quoted * 0.9999) {
+  if (workerCheckUnderpayment(charge, paidPi)) {
     return { error: json({ error: { code: "UNDERPAYMENT", message: "Paid amount (" + paidPi + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi } }, 422) };
+  }
+  const piPaymentId = String(body.piPaymentId);
+  if (charge.status === "completed" && workerIsUnreconciledTopUp(charge)) {
+    if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
+      return { error: errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match completed payment", 422) };
+    }
+    await workerReconcileTopUpCompletion(env, charge, Number(charge.pi_amount_paid ?? paidPi), Date.now());
+    const retried = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+    return { charge: retried };
   }
   if (charge.status !== "approved") {
     return { error: errJson("INVALID_STATE", "Cannot complete charge in status '" + charge.status + "' (must be approved via Pi Network first)", 409) };
   }
-  const piPaymentId = String(body.piPaymentId);
   const txid = String(body.txid);
   if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
     return { error: errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422) };
@@ -2324,7 +2699,7 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
   const getCheck = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(piPaymentId), "GET", undefined, __resolvedKey.apiKey || undefined, __chargeIsTest);
   if (getCheck.error) return { error: getCheck.error };
   const verifiedAmount = Number(getCheck.payment?.amount);
-  if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+  if (!Number.isFinite(verifiedAmount) || workerCheckUnderpayment(charge, verifiedAmount)) {
     return { error: json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount (" + verifiedAmount + " Pi) is less than quoted amount (" + charge.pi_amount_quoted + " Pi)", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422) };
   }
   const remoteTxid = getCheck.payment?.transaction?.txid;
@@ -2337,7 +2712,11 @@ async function completeWorkerChargeCore(env, merchantId, chargeId, body, { requi
   const now = Date.now();
   await env.DB.prepare("UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, completed_at = ? WHERE id = ? AND status = 'approved'")
     .bind(piPaymentId, effectivePaidPi, now, charge.id).run();
-  const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+  let updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+  if (updated) {
+    await workerReconcileTopUpCompletion(env, updated, effectivePaidPi, now);
+    updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+  }
   return { charge: updated };
 }
 
@@ -2624,6 +3003,10 @@ async function handleWorkerIncompletePayment(request, env) {
 
   if (!txid) {
     // Buyer never submitted the blockchain transaction: approve only if it matches a known record.
+    if (charge && !st.developer_approved) {
+      const topUpApprovalErr = await workerCheckTopUpApprovalAllowed(env, charge);
+      if (topUpApprovalErr) return topUpApprovalErr;
+    }
     if ((charge || upgrade) && !st.developer_approved) {
       const ap = charge
         ? await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/approve", "POST", undefined, __recKey.apiKey, __recKey.isTest)
@@ -2638,13 +3021,16 @@ async function handleWorkerIncompletePayment(request, env) {
       // Recorded locally but Pi still lists it as incomplete: finish it on Pi.
       const c = await verifyPiNetworkApi(env, "/v2/payments/" + encodeURIComponent(identifier) + "/complete", "POST", { txid }, __recKey.apiKey, __recKey.isTest);
       if (c.error) return c.error;
+      if (workerIsUnreconciledTopUp(charge)) {
+        await workerReconcileTopUpCompletion(env, charge, Number(charge.pi_amount_paid ?? payment.amount), Date.now());
+      }
       return json({ ok: true, identifier, resolved: true, status: "completed", chargeId: charge.id });
     }
     if (charge.pi_payment_id && charge.pi_payment_id !== identifier) {
       return errJson("PAYMENT_VERIFICATION_FAILED", "Charge is bound to a different Pi payment", 409);
     }
     const verifiedAmount = Number(payment.amount);
-    if (!Number.isFinite(verifiedAmount) || verifiedAmount < Number(charge.pi_amount_quoted) * 0.9999) {
+    if (!Number.isFinite(verifiedAmount) || workerCheckUnderpayment(charge, verifiedAmount)) {
       return json({ error: { code: "UNDERPAYMENT", message: "Pi Network payment amount is less than quoted amount", quotedPi: charge.pi_amount_quoted, paidPi: verifiedAmount } }, 422);
     }
     if (!st.developer_approved) {
@@ -2656,7 +3042,11 @@ async function handleWorkerIncompletePayment(request, env) {
     const now = Date.now();
     await env.DB.prepare("UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, approved_at = COALESCE(approved_at, ?), completed_at = ? WHERE id = ? AND status IN ('pending','approved')")
       .bind(identifier, verifiedAmount, now, now, charge.id).run();
-    const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+    let updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+    if (updated) {
+      await workerReconcileTopUpCompletion(env, updated, verifiedAmount, now);
+      updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+    }
     try { await enqueueWorkerWebhook(env, charge.merchant_id, updated, "charge.completed"); } catch {}
     return json({ ok: true, identifier, resolved: true, status: "completed", chargeId: charge.id, receiptUrl: "/receipt/" + charge.id });
   }
@@ -3644,12 +4034,14 @@ export default {
       ).bind(approveMatch[1], auth.merchant.id).first();
       if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
       if (charge.status !== "pending") return errJson("INVALID_STATE", `Cannot approve charge in status '${charge.status}'`, 409);
+      const topUpApprovalErr = await workerCheckTopUpApprovalAllowed(env, charge);
+      if (topUpApprovalErr) return topUpApprovalErr;
 
       // Pre-check amount if supplied in request body
       const suppliedPaidPi = body.paidPiAmount ?? body.paidPi ?? body.amount;
       if (suppliedPaidPi !== undefined) {
         const parsedPaid = Number(suppliedPaidPi);
-        if (!Number.isFinite(parsedPaid) || parsedPaid < charge.pi_amount_quoted * 0.9999) {
+        if (!Number.isFinite(parsedPaid) || workerCheckUnderpayment(charge, parsedPaid)) {
           return json(
             {
               error: {
@@ -3674,7 +4066,7 @@ export default {
       if (getCheck.error) return getCheck.error;
 
       const verifiedAmount = Number(getCheck.payment?.amount);
-      if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+      if (!Number.isFinite(verifiedAmount) || workerCheckUnderpayment(charge, verifiedAmount)) {
         return json(
           {
             error: {
@@ -3714,8 +4106,8 @@ export default {
       ).bind(completeMatch[1], auth.merchant.id).first();
       if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
 
-      // Strict underpayment check FIRST (at most 0.01% floating-point tolerance)
-      if (paidPi < charge.pi_amount_quoted * 0.9999) {
+      // Strict underpayment check FIRST (exact stroops for fixed-Pi top-ups, 0.01% tolerance otherwise)
+      if (workerCheckUnderpayment(charge, paidPi)) {
         return json(
           {
             error: {
@@ -3729,11 +4121,19 @@ export default {
         );
       }
 
+      const piPaymentId = String(body.piPaymentId);
+      if (charge.status === "completed" && workerIsUnreconciledTopUp(charge)) {
+        if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
+          return errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match completed payment", 422);
+        }
+        await workerReconcileTopUpCompletion(env, charge, Number(charge.pi_amount_paid ?? paidPi), Date.now());
+        const retried = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+        return json(serializeCharge(retried, 0));
+      }
+
       if (charge.status !== "approved") {
         return errJson("INVALID_STATE", `Cannot complete charge in status '${charge.status}' (must be approved via Pi Network first)`, 409);
       }
-
-      const piPaymentId = String(body.piPaymentId);
       const txid = String(body.txid);
       if (charge.pi_payment_id && charge.pi_payment_id !== piPaymentId) {
         return errJson("PAYMENT_VERIFICATION_FAILED", "piPaymentId does not match approved payment", 422);
@@ -3748,7 +4148,7 @@ export default {
       if (getCheck.error) return getCheck.error;
 
       const verifiedAmount = Number(getCheck.payment?.amount);
-      if (!Number.isFinite(verifiedAmount) || verifiedAmount < charge.pi_amount_quoted * 0.9999) {
+      if (!Number.isFinite(verifiedAmount) || workerCheckUnderpayment(charge, verifiedAmount)) {
         return json(
           {
             error: {
@@ -3782,7 +4182,11 @@ export default {
       await env.DB.prepare(
         "UPDATE charges SET status = 'completed', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, completed_at = ? WHERE id = ?"
       ).bind(piPaymentId, effectivePaidPi, now, charge.id).run();
-      const updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+      let updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+      if (updated) {
+        await workerReconcileTopUpCompletion(env, updated, effectivePaidPi, now);
+        updated = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(charge.id).first();
+      }
       await enqueueWorkerWebhook(env, auth.merchant.id, updated, "charge.completed");
       await dispatchWorkerChargeCompletedAlert(env, auth.merchant.id, updated, "Payment completed", "Charge " + String(updated?.id ?? "").slice(0, 8) + " settled via Pi Network.");
       return json(serializeCharge(updated, 0));
@@ -3876,10 +4280,26 @@ export default {
         const prev = bySlug.get(slug) || { count: 0, paid: 0 };
         bySlug.set(slug, { status: workerComputeEffectiveStatus(c.status, c.created_at, c.quote_expires_at), count: prev.count + 1, paid: prev.paid + (c.status === "completed" ? 1 : 0) });
       }
-      const withStatus = (rows.results || []).map((l) => {
+      const withStatus = await Promise.all((rows.results || []).map(async (l) => {
         const st = bySlug.get(l.slug);
-        return { ...l, paymentStatus: st ? st.status : "none", paymentCount: st ? st.count : 0, paidCount: st ? st.paid : 0 };
-      });
+        const topUp = await workerResolveFixedPiTopUpForLink(env, l);
+        return {
+          ...l,
+          paymentStatus: st ? st.status : "none",
+          paymentCount: st ? st.count : 0,
+          paidCount: st ? st.paid : 0,
+          ...(topUp ? (topUp.unmatched ? {
+            fixedPiTopUp: true,
+            topUpUnmatched: true,
+          } : {
+            fixedPiTopUp: true,
+            shortfallStroops: topUp.shortfallStroops.toString(),
+            shortfallPi: topUp.piAmountStr,
+            originalChargeId: topUp.originalChargeId,
+            topUpSettled: topUp.settled,
+          }) : {}),
+        };
+      }));
       return json({ checkoutLinks: withStatus });
     }
 
@@ -3916,6 +4336,100 @@ export default {
       return json({ deleted: true, id: delCheckoutMatch[1] });
     }
 
+    const topUpLinkMatch = path.match(/^\/v1\/dashboard\/charges\/([^/]+)\/top-up-link$/);
+    if (topUpLinkMatch && method === "POST") {
+      const s = await requireSession(request, env);
+      if (s.error) return s.error;
+      await ensureV2Tables(env);
+      const chargeId = decodeURIComponent(topUpLinkMatch[1]);
+      const charge = await env.DB.prepare(
+        "SELECT c.*, cl.title AS link_title FROM charges c LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug WHERE c.id = ? AND c.merchant_id = ?"
+      ).bind(chargeId, s.session.merchant_id).first();
+      if (!charge) return errJson("CHARGE_NOT_FOUND", "Charge not found", 404);
+      const shortfallStroops = workerComputeShortfallStroops(charge);
+      if (shortfallStroops <= 0n) {
+        return errJson("ALREADY_SETTLED", "This payment has no remaining Pi shortfall.", 409);
+      }
+      const shortfallPiStr = workerStroopsToPiString(shortfallStroops);
+      const shortfallPiNum = workerStroopsToPiNumber(shortfallStroops);
+      const existingTopUp = workerExtractTopUpMeta(charge.metadata);
+      const canonicalLinkId = workerTopUpLinkIdForCharge(charge.id);
+      let existingLink = null;
+      if (existingTopUp?.checkoutLinkId) {
+        existingLink = await env.DB.prepare(
+          "SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?"
+        ).bind(existingTopUp.checkoutLinkId, s.session.merchant_id).first();
+      }
+      if (!existingLink) {
+        existingLink = await env.DB.prepare(
+          "SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?"
+        ).bind(canonicalLinkId, s.session.merchant_id).first();
+      }
+      if (
+        existingLink &&
+        Number(existingLink.active) === 1 &&
+        existingTopUp &&
+        existingTopUp.status === "open" &&
+        existingTopUp.shortfallStroops === shortfallStroops.toString()
+      ) {
+        return json({
+          checkoutLink: { ...existingLink, fixedPiTopUp: true, shortfallStroops: shortfallStroops.toString(), shortfallPi: shortfallPiStr, originalChargeId: charge.id },
+          sharePath: "/pay/" + existingLink.slug,
+          reused: true,
+          topUp: { ...existingTopUp, slug: existingLink.slug, sharePath: "/pay/" + existingLink.slug, originalChargeId: charge.id },
+        }, 200);
+      }
+      let slug = existingLink ? existingLink.slug : workerTopUpSlugForCharge(charge.id);
+      if (!existingLink) {
+        const baseSlug = slug;
+        let collision = await env.DB.prepare("SELECT id FROM checkout_links WHERE slug = ?").bind(slug).first();
+        for (let attempt = 0; collision && attempt < 5; attempt++) {
+          const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 6);
+          slug = baseSlug.slice(0, 53) + "-" + suffix;
+          collision = await env.DB.prepare("SELECT id FROM checkout_links WHERE slug = ?").bind(slug).first();
+        }
+        if (collision) {
+          return errJson("SLUG_TAKEN", "Could not allocate a unique top-up checkout slug; please retry.", 409);
+        }
+      }
+      const merchant = await env.DB.prepare("SELECT name FROM merchants WHERE id = ?").bind(s.session.merchant_id).first();
+      const now = Date.now();
+      const itemTitle = workerResolveItemTitle(charge.product_ref, charge.link_title, charge.metadata);
+      const title = ("Top-up for " + itemTitle).slice(0, 120);
+      const description = "Exact Pi shortfall top-up (" + shortfallPiStr + " Pi) for payment " + String(charge.id).slice(0, 8);
+      const refUsd = Math.max(0.01, Math.round(shortfallPiNum * (Number(charge.pi_usd_rate) || 0.05) * 100) / 100);
+      const mode = charge.mode === "live" ? "live" : "test";
+      const linkId = existingLink ? existingLink.id : canonicalLinkId;
+      const topUpRecord = {
+        checkoutLinkId: linkId,
+        slug,
+        shortfallStroops: shortfallStroops.toString(),
+        shortfallPi: shortfallPiStr,
+        status: "open",
+        createdAt: existingTopUp?.createdAt || now,
+      };
+      const linkStmt = existingLink
+        ? env.DB.prepare(
+            "UPDATE checkout_links SET title = ?, description = ?, usd_amount = ?, mode = ?, active = 1, updated_at = ? WHERE id = ? AND merchant_id = ?"
+          ).bind(title, description, refUsd, mode, now, linkId, s.session.merchant_id)
+        : env.DB.prepare(
+            "INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)"
+          ).bind(linkId, s.session.merchant_id, slug, title, description, merchant?.name || "Merchant", "#0F6B70", null, refUsd, mode, now, now);
+      await env.DB.batch([
+        linkStmt,
+        env.DB.prepare(
+          "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.topUp', json(?)) WHERE id = ? AND merchant_id = ?"
+        ).bind(JSON.stringify(topUpRecord), charge.id, s.session.merchant_id),
+      ]);
+      const created = await env.DB.prepare("SELECT * FROM checkout_links WHERE id = ?").bind(linkId).first();
+      return json({
+        checkoutLink: { ...created, fixedPiTopUp: true, shortfallStroops: shortfallStroops.toString(), shortfallPi: shortfallPiStr, originalChargeId: charge.id },
+        sharePath: "/pay/" + slug,
+        reused: false,
+        topUp: { ...topUpRecord, sharePath: "/pay/" + slug, originalChargeId: charge.id },
+      }, 201);
+    }
+
     const pubCheckoutMatch = path.match(/^\/v1\/public\/checkout\/([^/]+)$/);
     if (pubCheckoutMatch && method === "GET") {
       await ensureV2Tables(env);
@@ -3923,13 +4437,24 @@ export default {
         "SELECT cl.*, m.pi_payee_username, m.buffer_override FROM checkout_links cl JOIN merchants m ON m.id = cl.merchant_id WHERE cl.slug = ? AND cl.active = 1"
       ).bind(decodeURIComponent(pubCheckoutMatch[1])).first();
       if (!link) return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
+      const branding = (await workerGetMerchantBrandingIfEntitled(env, link.merchant_id)).branding;
+      const fixedTopUp = await workerResolveFixedPiTopUpForLink(env, link);
+      if (fixedTopUp) {
+        if (fixedTopUp.unmatched) return errJson("TOPUP_LINK_UNMATCHED", fixedTopUp.errorMessage, 404);
+        if (fixedTopUp.settled) return errJson("ALREADY_SETTLED", "This shortfall top-up has already been paid.", 409);
+        return json({
+          branding,
+          checkout: { id: link.id, slug: link.slug, title: link.title, description: link.description, displayName: link.display_name, payeeUsername: link.pi_payee_username, brandColor: link.brand_color, usdAmount: link.usd_amount, mode: link.mode, fixedPiTopUp: true, originalChargeId: fixedTopUp.originalChargeId },
+          quotePreview: { basePi: fixedTopUp.piAmount, bufferPercent: 0, bufferPi: 0, networkFeePi: 0.01, totalPi: fixedTopUp.piAmount, exactPi: fixedTopUp.piAmountStr, fixedPiTopUp: true, shortfallStroops: fixedTopUp.shortfallStroops.toString(), originalChargeId: fixedTopUp.originalChargeId, piUsdRate: fixedTopUp.piUsdRate, source: "fixed_pi_topup", fetchedAt: Date.now() },
+        });
+      }
       const price = await getPiUsdPrice(env);
       if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
       const buf = typeof link.buffer_override === "number" ? link.buffer_override : DEFAULT_BUFFER;
       const basePi = computePiAmountStroops(link.usd_amount, price.piUsdRate, 0);
       const totalPi = computePiAmountStroops(link.usd_amount, price.piUsdRate, buf);
       return json({
-        branding: (await workerGetMerchantBrandingIfEntitled(env, link.merchant_id)).branding,
+        branding,
         checkout: { id: link.id, slug: link.slug, title: link.title, description: link.description, displayName: link.display_name, payeeUsername: link.pi_payee_username, brandColor: link.brand_color, usdAmount: link.usd_amount, mode: link.mode },
         quotePreview: { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi, piUsdRate: price.piUsdRate, source: price.source, fetchedAt: price.fetchedAt },
       });
@@ -3941,13 +4466,20 @@ export default {
       const slug = decodeURIComponent(pubCheckoutQuoteMatch[1]);
       const link = await env.DB.prepare("SELECT * FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
       if (!link) return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
+      const fixedTopUp = await workerResolveFixedPiTopUpForLink(env, link);
+      if (fixedTopUp?.unmatched) return errJson("TOPUP_LINK_UNMATCHED", fixedTopUp.errorMessage, 404);
+      if (fixedTopUp?.settled) return errJson("ALREADY_SETTLED", "This shortfall top-up has already been paid.", 409);
       const created = await createWorkerPublicCharge(env, {
         merchantId: link.merchant_id,
         usdAmount: Number(link.usd_amount),
         productId: link.product_id || null,
         productRef: "checkout:" + slug,
-        metadata: { checkoutLinkId: link.id, checkoutSlug: slug },
+        metadata: fixedTopUp
+          ? { checkoutLinkId: link.id, checkoutSlug: slug, topUpForChargeId: fixedTopUp.originalChargeId, fixedPiStroops: fixedTopUp.shortfallStroops.toString() }
+          : { checkoutLinkId: link.id, checkoutSlug: slug },
         mode: link.mode === "live" ? "live" : "test",
+        fixedPiAmount: fixedTopUp ? fixedTopUp.piAmount : null,
+        fixedPiUsdRate: fixedTopUp ? fixedTopUp.piUsdRate : null,
       });
       if (created.error) return created.error;
       return json({
@@ -3962,10 +4494,28 @@ export default {
     if (pubCheckoutSettleMatch && method === "POST") {
       await ensureV2Tables(env);
       const slug = decodeURIComponent(pubCheckoutSettleMatch[1]);
-      const link = await env.DB.prepare("SELECT id, merchant_id, title, mode FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
-      if (!link) return errJson("NOT_FOUND", "Checkout link not found", 404);
+      const chargeId = decodeURIComponent(pubCheckoutSettleMatch[2]);
       const action = pubCheckoutSettleMatch[3];
-      const res = await settleWorkerPublicCharge(env, request, link.merchant_id, decodeURIComponent(pubCheckoutSettleMatch[2]), action);
+      const link = await env.DB.prepare("SELECT id, merchant_id, slug, title, mode, active FROM checkout_links WHERE slug = ?").bind(slug).first();
+      if (!link) return errJson("NOT_FOUND", "Checkout link not found", 404);
+      if (Number(link.active) !== 1) {
+        if (action !== "complete") return errJson("NOT_FOUND", "Checkout link not found", 404);
+        const existingCharge = await env.DB.prepare(
+          "SELECT id, status, product_ref, metadata FROM charges WHERE id = ? AND merchant_id = ?"
+        ).bind(chargeId, link.merchant_id).first();
+        if (!existingCharge) return errJson("NOT_FOUND", "Checkout link not found", 404);
+        const chargeMeta = workerParseChargeMetadata(existingCharge.metadata);
+        const belongsToLink =
+          chargeMeta.checkoutLinkId === link.id ||
+          chargeMeta.checkoutSlug === link.slug ||
+          existingCharge.product_ref === "checkout:" + link.slug;
+        const needsFinishOrReconcile =
+          existingCharge.status === "approved" || workerIsUnreconciledTopUp(existingCharge);
+        if (!belongsToLink || !needsFinishOrReconcile) {
+          return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
+        }
+      }
+      const res = await settleWorkerPublicCharge(env, request, link.merchant_id, chargeId, action);
       if (res.error) return res.error;
       if (action === "approve") return json({ charge: serializeCharge(res.charge, 0) });
       await enqueueWorkerWebhook(env, link.merchant_id, res.charge, "charge.completed");
@@ -4208,10 +4758,15 @@ export default {
       const paymentId = String(body.paymentId || "").trim();
       if (!paymentId) return errJson("INVALID_REQUEST", "paymentId is required", 400);
       const row = body.chargeId
-        ? await env.DB.prepare("SELECT id, merchant_id, status, pi_amount_quoted FROM charges WHERE id = ?").bind(String(body.chargeId)).first()
-        : await env.DB.prepare("SELECT id, merchant_id, status, pi_amount_quoted FROM charges WHERE pi_payment_id = ?").bind(paymentId).first();
+        ? await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(String(body.chargeId)).first()
+        : await env.DB.prepare("SELECT * FROM charges WHERE pi_payment_id = ?").bind(paymentId).first();
       if (!row) return json({ recovered: false, reason: "No matching PegPay charge found" });
-      if (row.status === "completed") return json({ recovered: true, status: "completed", chargeId: row.id, receiptUrl: "/receipt/" + row.id });
+      if (row.status === "completed") {
+        if (workerIsUnreconciledTopUp(row)) {
+          await workerReconcileTopUpCompletion(env, row, Number(row.pi_amount_paid ?? row.pi_amount_quoted), Date.now());
+        }
+        return json({ recovered: true, status: "completed", chargeId: row.id, receiptUrl: "/receipt/" + row.id });
+      }
       if (body.txid && String(body.txid).trim()) {
         if (row.status === "pending") {
           const ap = await approveWorkerChargeCore(env, row.merchant_id, row.id, { piPaymentId: paymentId });
@@ -4237,19 +4792,30 @@ export default {
       const link = await env.DB.prepare("SELECT * FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
       if (!link) return errJson("NOT_FOUND", "Checkout link not found", 404);
       if (link.mode !== "test") return errJson("LIVE_MODE_ONLY", "Simulated completion is only allowed for Test Mode checkout links.", 403);
+      const fixedTopUp = await workerResolveFixedPiTopUpForLink(env, link);
+      if (fixedTopUp?.unmatched) return errJson("TOPUP_LINK_UNMATCHED", fixedTopUp.errorMessage, 404);
+      if (fixedTopUp?.settled) return errJson("ALREADY_SETTLED", "This shortfall top-up has already been paid.", 409);
       const created = await createWorkerPublicCharge(env, {
         merchantId: link.merchant_id,
         usdAmount: Number(link.usd_amount),
         productId: link.product_id || null,
         productRef: "checkout:" + link.slug,
-        metadata: { title: link.title, simulatedTest: true, checkoutSlug: link.slug },
+        metadata: fixedTopUp
+          ? { title: link.title, simulatedTest: true, checkoutLinkId: link.id, checkoutSlug: link.slug, topUpForChargeId: fixedTopUp.originalChargeId, fixedPiStroops: fixedTopUp.shortfallStroops.toString() }
+          : { title: link.title, simulatedTest: true, checkoutSlug: link.slug },
         mode: "test",
+        fixedPiAmount: fixedTopUp ? fixedTopUp.piAmount : null,
+        fixedPiUsdRate: fixedTopUp ? fixedTopUp.piUsdRate : null,
       });
       if (created.error) return created.error;
       const now = Date.now();
       const simPaymentId = "sim_pi_" + crypto.randomUUID().slice(0, 12);
       await env.DB.prepare("UPDATE charges SET status = 'completed', mode = 'test', pi_payment_id = ?, pi_amount_paid = ?, entitlement_granted = 1, approved_at = ?, completed_at = ? WHERE id = ?")
         .bind(simPaymentId, created.piAmount, now, now, created.chargeId).run();
+      const completedRow = await env.DB.prepare("SELECT * FROM charges WHERE id = ?").bind(created.chargeId).first();
+      if (completedRow) {
+        await workerReconcileTopUpCompletion(env, completedRow, created.piAmount, now);
+      }
       return json({
         simulated: true,
         mode: "test",
@@ -4266,9 +4832,15 @@ export default {
       const body = (await parseBody(request)) || {};
       let usdAmount = Number(body.usdAmount);
       let productId = null;
+      let sdkFixedTopUp = null;
+      let sdkLinkId = null;
       if (body.productSlug) {
-        const link = await env.DB.prepare("SELECT usd_amount, product_id FROM checkout_links WHERE merchant_id = ? AND slug = ? AND active = 1").bind(auth.merchant.id, String(body.productSlug)).first();
+        const link = await env.DB.prepare("SELECT id, merchant_id, slug, usd_amount, product_id FROM checkout_links WHERE merchant_id = ? AND slug = ? AND active = 1").bind(auth.merchant.id, String(body.productSlug)).first();
         if (link) {
+          sdkFixedTopUp = await workerResolveFixedPiTopUpForLink(env, link);
+          if (sdkFixedTopUp?.unmatched) return errJson("TOPUP_LINK_UNMATCHED", sdkFixedTopUp.errorMessage, 404);
+          if (sdkFixedTopUp?.settled) return errJson("ALREADY_SETTLED", "This shortfall top-up has already been paid.", 409);
+          sdkLinkId = link.id;
           usdAmount = Number(link.usd_amount);
           productId = link.product_id || null;
         } else {
@@ -4291,8 +4863,12 @@ export default {
         usdAmount,
         productId,
         productRef: body.productSlug ? "sdk:" + String(body.productSlug) : "sdk",
-        metadata: { sdk: true, productSlug: body.productSlug ?? null, customerHandle: body.customerHandle ?? null, memo: body.memo ?? null },
+        metadata: sdkFixedTopUp
+          ? { sdk: true, productSlug: body.productSlug ?? null, checkoutLinkId: sdkLinkId, checkoutSlug: String(body.productSlug), topUpForChargeId: sdkFixedTopUp.originalChargeId, fixedPiStroops: sdkFixedTopUp.shortfallStroops.toString(), customerHandle: body.customerHandle ?? null, memo: body.memo ?? null }
+          : { sdk: true, productSlug: body.productSlug ?? null, customerHandle: body.customerHandle ?? null, memo: body.memo ?? null },
         mode: keyEnv,
+        fixedPiAmount: sdkFixedTopUp ? sdkFixedTopUp.piAmount : null,
+        fixedPiUsdRate: sdkFixedTopUp ? sdkFixedTopUp.piUsdRate : null,
       });
       if (created.error) return created.error;
       return json({
@@ -4480,7 +5056,18 @@ export default {
         }
         return new Response(lines.join("\r\n") + "\r\n", { status: 200, headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="pegpay-ledger.csv"', "X-Content-Type-Options": "nosniff" } });
       }
-      const entries = filtered.map((r) => ({ ...r, customerHandle: extractCustomerHandle(r.metadata), receiptPath: `/receipt/${r.id}` }));
+      const entries = filtered.map((r) => {
+        const parsedMeta = workerParseChargeMetadata(r.metadata);
+        const topUp = workerExtractTopUpMeta(r.metadata);
+        return {
+          ...r,
+          customerHandle: extractCustomerHandle(r.metadata),
+          receiptPath: `/receipt/${r.id}`,
+          topUp: topUp ? { ...topUp, sharePath: `/pay/${topUp.slug}` } : null,
+          duplicateTopUpPayment: Boolean(parsedMeta.duplicateTopUpPayment),
+          duplicateTopUpPayments: Array.isArray(parsedMeta.duplicateTopUpPayments) ? parsedMeta.duplicateTopUpPayments : [],
+        };
+      });
       return json({ entries, total: entries.length });
     }
 

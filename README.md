@@ -20,3 +20,6 @@ npm run build
 npm test
 npm start
 ```
+
+## Production Runtime
+Production PegPay runs on the Cloudflare Worker (`cloudflare/worker.js`) backed by Cloudflare D1. The Express/SQLite server under `src/` is maintained for local development and automated test suites.

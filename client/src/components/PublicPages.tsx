@@ -362,7 +362,12 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   };
 
   if (buyerCancelled) return <BuyerCancelled what="Checkout" />;
-  const reconciled = reconcileStroopsSummary(data?.quotePreview.basePi ?? 0, lockedQuotePi ?? data?.quotePreview.totalPi ?? 0);
+  const isFixedPiTopUp = Boolean(data?.quotePreview.fixedPiTopUp);
+  const rawReconciled = reconcileStroopsSummary(data?.quotePreview.basePi ?? 0, lockedQuotePi ?? data?.quotePreview.totalPi ?? 0);
+  const exactTopUpPi = isFixedPiTopUp && data?.quotePreview.exactPi ? data.quotePreview.exactPi : rawReconciled.total;
+  const reconciled = isFixedPiTopUp
+    ? { base: exactTopUpPi, protection: '0', total: exactTopUpPi }
+    : rawReconciled;
   const lockPhase = getRateLockPhase(lockSeconds, quoteExpired);
   const lockBadgeText = getRateLockBadgeText(lockSeconds, quoteExpired);
 
@@ -654,9 +659,11 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                       <p className="text-[32px] leading-[38px] font-bold tracking-tight text-[#14181F] tabular-nums">
                         {reconciled.total} Pi
                       </p>
-                      <p className="text-[15px] font-medium text-[#475569] tabular-nums">
-                        ≈ ${data.checkout.usdAmount.toFixed(2)} USD
-                      </p>
+                      {!isFixedPiTopUp && (
+                        <p className="text-[15px] font-medium text-[#475569] tabular-nums">
+                          ≈ ${data.checkout.usdAmount.toFixed(2)} USD
+                        </p>
+                      )}
                       <p className="text-[15px] font-semibold text-[#14181F] pt-1">
                         {data.checkout.title}
                       </p>
@@ -698,16 +705,25 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                   ) : (
                     <>
                       <dl className="space-y-2 text-[14px]">
-                        <div className="flex justify-between gap-2 tabular-nums">
-                          <dt className="text-[#475569]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
-                          <dd className="font-medium text-[#14181F]">{reconciled.base} Pi</dd>
-                        </div>
-                        <div className="flex justify-between gap-2 tabular-nums">
-                          <dt className="text-[#475569]">
-                            Price protection ({data.quotePreview.bufferPercent}%)
-                          </dt>
-                          <dd className="font-medium text-[#14181F]">+{reconciled.protection} Pi</dd>
-                        </div>
+                        {isFixedPiTopUp ? (
+                          <div className="flex justify-between gap-2 tabular-nums">
+                            <dt className="text-[#475569]">Exact Pi shortfall top-up</dt>
+                            <dd className="font-medium text-[#14181F]">{reconciled.total} Pi</dd>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex justify-between gap-2 tabular-nums">
+                              <dt className="text-[#475569]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
+                              <dd className="font-medium text-[#14181F]">{reconciled.base} Pi</dd>
+                            </div>
+                            <div className="flex justify-between gap-2 tabular-nums">
+                              <dt className="text-[#475569]">
+                                Price protection ({data.quotePreview.bufferPercent}%)
+                              </dt>
+                              <dd className="font-medium text-[#14181F]">+{reconciled.protection} Pi</dd>
+                            </div>
+                          </>
+                        )}
                       </dl>
 
                       <div className="h-px bg-[#D6CFC4]" />
@@ -725,7 +741,9 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                       </div>
 
                       <p className="text-[12px] text-[#475569] tabular-nums">
-                        1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay
+                        {isFixedPiTopUp
+                          ? 'Fixed Pi top-up derived from your original payment. No USD conversion or extra buffer.'
+                          : `1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay`}
                       </p>
                     </>
                   )}

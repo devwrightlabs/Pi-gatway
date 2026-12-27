@@ -21,7 +21,17 @@ import { getConfig } from '../../config';
 import { getPriceService } from '../../price/service';
 import { computePiAmount, sumPiExact, sumUsdExact, usdToCents, centsToUsd } from '../../pegging/compute';
 import crypto from 'crypto';
-import { createQuote, consumeQuote } from '../../pegging/quotes';
+import { createQuote, createFixedPiQuote, consumeQuote } from '../../pegging/quotes';
+import {
+  computeShortfallStroops,
+  extractTopUpMeta,
+  parseChargeMetadata,
+  resolveFixedPiTopUpForLink,
+  stroopsToPiNumber,
+  stroopsToPiString,
+  topUpLinkIdForCharge,
+  topUpSlugForCharge,
+} from '../../payment/topup';
 import { createCharge } from '../../payment/service';
 import { getEffectiveTier, isPaidTier } from '../../billing/pro-plan';
 import { buildSignatureHeader, verifySignatureWithReplayProtection } from '../../webhooks/verify';
@@ -230,13 +240,28 @@ router.get(
         paid: prev.paid + (c.status === 'completed' ? 1 : 0),
       });
     }
-    const withStatus = (rows as Array<{ slug: string }>).map((l) => {
+    const withStatus = (rows as Array<{ id: string; merchant_id: string; slug: string }>).map((l) => {
       const st = bySlug.get(l.slug);
+      const topUp = resolveFixedPiTopUpForLink(db, l);
       return {
         ...l,
         paymentStatus: st ? st.status : 'none',
         paymentCount: st?.count ?? 0,
         paidCount: st?.paid ?? 0,
+        ...(topUp
+          ? topUp.unmatched
+            ? {
+                fixedPiTopUp: true,
+                topUpUnmatched: true,
+              }
+            : {
+                fixedPiTopUp: true,
+                shortfallStroops: topUp.shortfallStroops.toString(),
+                shortfallPi: topUp.piAmountStr,
+                originalChargeId: topUp.originalChargeId,
+                topUpSettled: topUp.settled,
+              }
+          : {}),
       };
     });
     res.json({ checkoutLinks: withStatus });
@@ -347,6 +372,181 @@ router.delete(
   }),
 );
 
+/**
+ * Server-derived fixed-Pi shortfall top-up link tied 1:1 to an original short-paid charge.
+ * Idempotent: repeat taps or reloads reuse the existing open link instead of creating duplicates.
+ */
+router.post(
+  '/v1/dashboard/charges/:id/top-up-link',
+  requireSession,
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const merchantId = req.pipegSession!.merchantId ?? '';
+    if (!merchantId) { res.status(403).json({ error: { code: 'NO_MERCHANT', message: 'No merchant linked to session' } }); return; }
+
+    const charge = db
+      .prepare(
+        `SELECT c.*, cl.title AS link_title
+           FROM charges c
+           LEFT JOIN checkout_links cl ON cl.merchant_id = c.merchant_id AND c.product_ref = 'checkout:' || cl.slug
+          WHERE c.id = ? AND c.merchant_id = ?`,
+      )
+      .get(req.params['id'], merchantId) as
+      | {
+          id: string;
+          merchant_id: string;
+          product_ref: string | null;
+          link_title: string | null;
+          pi_amount_quoted: number;
+          pi_amount_paid: number | null;
+          pi_usd_rate: number;
+          status: string;
+          mode: string | null;
+          metadata: string | null;
+        }
+      | undefined;
+
+    if (!charge) {
+      res.status(404).json({ error: { code: 'CHARGE_NOT_FOUND', message: 'Charge not found' } });
+      return;
+    }
+
+    const shortfallStroops = computeShortfallStroops(charge);
+    if (shortfallStroops <= 0n) {
+      res.status(409).json({
+        error: { code: 'ALREADY_SETTLED', message: 'This payment has no remaining Pi shortfall.' },
+      });
+      return;
+    }
+
+    const shortfallPiStr = stroopsToPiString(shortfallStroops);
+    const shortfallPiNum = stroopsToPiNumber(shortfallStroops);
+    const existingMeta = parseChargeMetadata(charge.metadata);
+    const existingTopUp = extractTopUpMeta(charge.metadata);
+    const canonicalLinkId = topUpLinkIdForCharge(charge.id);
+
+    let existingLink: Record<string, unknown> | undefined;
+    if (existingTopUp?.checkoutLinkId) {
+      existingLink = db
+        .prepare(`SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?`)
+        .get(existingTopUp.checkoutLinkId, merchantId) as Record<string, unknown> | undefined;
+    }
+    if (!existingLink) {
+      existingLink = db
+        .prepare(`SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?`)
+        .get(canonicalLinkId, merchantId) as Record<string, unknown> | undefined;
+    }
+
+    if (
+      existingLink &&
+      existingLink['active'] === 1 &&
+      existingTopUp &&
+      existingTopUp.status === 'open' &&
+      existingTopUp.shortfallStroops === shortfallStroops.toString()
+    ) {
+      const reusedSlug = String(existingLink['slug']);
+      res.status(200).json({
+        checkoutLink: {
+          ...existingLink,
+          fixedPiTopUp: true,
+          shortfallStroops: shortfallStroops.toString(),
+          shortfallPi: shortfallPiStr,
+          originalChargeId: charge.id,
+        },
+        sharePath: `/pay/${reusedSlug}`,
+        reused: true,
+        topUp: {
+          ...existingTopUp,
+          slug: reusedSlug,
+          sharePath: `/pay/${reusedSlug}`,
+          originalChargeId: charge.id,
+        },
+      });
+      return;
+    }
+
+    let slug = existingLink ? String(existingLink['slug']) : topUpSlugForCharge(charge.id);
+    if (!existingLink) {
+      const baseSlug = slug;
+      let collision = db.prepare(`SELECT id FROM checkout_links WHERE slug = ?`).get(slug);
+      for (let attempt = 0; collision && attempt < 5; attempt++) {
+        const suffix = uuidv4().replace(/-/g, '').slice(0, 6);
+        slug = `${baseSlug.slice(0, 53)}-${suffix}`;
+        collision = db.prepare(`SELECT id FROM checkout_links WHERE slug = ?`).get(slug);
+      }
+      if (collision) {
+        res.status(409).json({
+          error: { code: 'SLUG_TAKEN', message: 'Could not allocate a unique top-up checkout slug; please retry.' },
+        });
+        return;
+      }
+    }
+
+    const merchant = getMerchantRow(merchantId);
+    if (!merchant) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Merchant not found' } });
+      return;
+    }
+
+    const now = nowMs();
+    const itemTitle = resolveItemTitle(charge.product_ref, charge.link_title, charge.metadata);
+    const title = (`Top-up for ${itemTitle}`).slice(0, 120);
+    const description = `Exact Pi shortfall top-up (${shortfallPiStr} Pi) for payment ${charge.id.slice(0, 8)}`;
+    const refUsd = Math.max(0.01, Math.round(shortfallPiNum * (Number(charge.pi_usd_rate) || 0.05) * 100) / 100);
+    const mode = charge.mode === 'live' ? 'live' : 'test';
+
+    let linkId: string;
+    if (existingLink) {
+      linkId = String(existingLink['id']);
+      db.prepare(
+        `UPDATE checkout_links
+            SET title = ?, description = ?, usd_amount = ?, mode = ?, active = 1, updated_at = ?
+          WHERE id = ? AND merchant_id = ?`,
+      ).run(title, description, refUsd, mode, now, linkId, merchantId);
+    } else {
+      linkId = canonicalLinkId;
+      db.prepare(
+        `INSERT INTO checkout_links
+           (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+      ).run(linkId, merchantId, slug, title, description, merchant.name, '#0F6B70', null, refUsd, mode, now, now);
+    }
+
+    const topUpRecord = {
+      checkoutLinkId: linkId,
+      slug,
+      shortfallStroops: shortfallStroops.toString(),
+      shortfallPi: shortfallPiStr,
+      status: 'open' as const,
+      createdAt: existingTopUp?.createdAt || now,
+    };
+    existingMeta['topUp'] = topUpRecord;
+    db.prepare(`UPDATE charges SET metadata = ? WHERE id = ? AND merchant_id = ?`).run(
+      JSON.stringify(existingMeta),
+      charge.id,
+      merchantId,
+    );
+
+    const created = db.prepare(`SELECT * FROM checkout_links WHERE id = ?`).get(linkId) as Record<string, unknown>;
+    res.status(201).json({
+      checkoutLink: {
+        ...created,
+        fixedPiTopUp: true,
+        shortfallStroops: shortfallStroops.toString(),
+        shortfallPi: shortfallPiStr,
+        originalChargeId: charge.id,
+      },
+      sharePath: `/pay/${slug}`,
+      reused: false,
+      topUp: {
+        ...topUpRecord,
+        sharePath: `/pay/${slug}`,
+        originalChargeId: charge.id,
+      },
+    });
+  }),
+);
+
 /** Public: fetch hosted checkout link details + live Pi quote preview (fail-closed if price unavailable). */
 router.get(
   '/v1/public/checkout/:slug',
@@ -384,13 +584,62 @@ router.get(
       return;
     }
 
+    const linkBranding = getMerchantBrandingIfEntitled(link.merchant_id).branding;
+    const fixedTopUp = resolveFixedPiTopUpForLink(db, link);
+    if (fixedTopUp) {
+      if (fixedTopUp.unmatched) {
+        res.status(404).json({
+          error: { code: 'TOPUP_LINK_UNMATCHED', message: fixedTopUp.errorMessage ?? 'This shortfall top-up link could not be matched to its original payment.' },
+        });
+        return;
+      }
+      if (fixedTopUp.settled) {
+        res.status(409).json({
+          error: { code: 'ALREADY_SETTLED', message: 'This shortfall top-up has already been paid.' },
+        });
+        return;
+      }
+      res.json({
+        branding: linkBranding,
+        checkout: {
+          id: link.id,
+          slug: link.slug,
+          title: link.title,
+          description: link.description,
+          displayName: link.display_name,
+          payeeUsername: link.pi_payee_username,
+          brandColor: link.brand_color,
+          usdAmount: link.usd_amount,
+          mode: link.mode,
+          merchantPiKeyConnected: Boolean(link.mode === 'test' ? link.pi_api_key_test_enc : link.pi_api_key_live_enc),
+          fixedPiTopUp: true,
+          originalChargeId: fixedTopUp.originalChargeId,
+        },
+        quotePreview: {
+          basePi: fixedTopUp.piAmount,
+          bufferPercent: 0,
+          bufferPi: 0,
+          networkFeePi: 0.01,
+          totalPi: fixedTopUp.piAmount,
+          exactPi: fixedTopUp.piAmountStr,
+          fixedPiTopUp: true,
+          shortfallStroops: fixedTopUp.shortfallStroops.toString(),
+          originalChargeId: fixedTopUp.originalChargeId,
+          piUsdRate: fixedTopUp.piUsdRate,
+          source: 'fixed_pi_topup',
+          fetchedAt: nowMs(),
+          lockSeconds: getConfig().QUOTE_TTL_SECONDS,
+        },
+      });
+      return;
+    }
+
     const buffer = resolveBuffer(link.buffer_override);
     const price = await getPriceService().getPrice();
     const calc = computePiAmount(link.usd_amount, price.piUsdRate, buffer, price.source);
     const basePi = Math.ceil((link.usd_amount / price.piUsdRate) * 1_000_000) / 1_000_000;
     const bufferPi = Math.max(0, Math.round((calc.piAmount - basePi) * 1_000_000) / 1_000_000);
 
-    const linkBranding = getMerchantBrandingIfEntitled(link.merchant_id).branding;
     res.json({
       branding: linkBranding,
       checkout: {
@@ -427,24 +676,55 @@ router.post(
     const db = getDb();
     const link = db
       .prepare(`SELECT * FROM checkout_links WHERE slug=? AND active=1`)
-      .get(req.params['slug']) as { id: string; merchant_id: string; usd_amount: number; product_id: string | null } | undefined;
+      .get(req.params['slug']) as { id: string; merchant_id: string; slug: string; usd_amount: number; product_id: string | null; mode?: string } | undefined;
 
     if (!link) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Checkout link not found or inactive' } });
       return;
     }
 
-    const quote = await createQuote({
-      merchantId: link.merchant_id,
-      usdAmount: link.usd_amount,
-      productId: link.product_id ?? undefined,
-    });
+    const fixedTopUp = resolveFixedPiTopUpForLink(db, link);
+    if (fixedTopUp?.unmatched) {
+      res.status(404).json({
+        error: { code: 'TOPUP_LINK_UNMATCHED', message: fixedTopUp.errorMessage ?? 'This shortfall top-up link could not be matched to its original payment.' },
+      });
+      return;
+    }
+    if (fixedTopUp?.settled) {
+      res.status(409).json({
+        error: { code: 'ALREADY_SETTLED', message: 'This shortfall top-up has already been paid.' },
+      });
+      return;
+    }
+
+    const quote = fixedTopUp
+      ? createFixedPiQuote({
+          merchantId: link.merchant_id,
+          piAmount: fixedTopUp.piAmount,
+          usdAmount: link.usd_amount,
+          piUsdRate: fixedTopUp.piUsdRate,
+          productId: link.product_id ?? undefined,
+        })
+      : await createQuote({
+          merchantId: link.merchant_id,
+          usdAmount: link.usd_amount,
+          productId: link.product_id ?? undefined,
+        });
 
     const charge = await createCharge({
       merchantId: link.merchant_id,
       quoteId: quote.id,
       idempotencyKey: uuidv4(),
-      metadata: { checkoutLinkId: link.id, checkoutSlug: req.params['slug'] },
+      productRef: `checkout:${req.params['slug']}`,
+      mode: link.mode === 'live' ? 'live' : 'test',
+      metadata: fixedTopUp
+        ? {
+            checkoutLinkId: link.id,
+            checkoutSlug: req.params['slug'],
+            topUpForChargeId: fixedTopUp.originalChargeId,
+            fixedPiStroops: fixedTopUp.shortfallStroops.toString(),
+          }
+        : { checkoutLinkId: link.id, checkoutSlug: req.params['slug'] },
     });
     const clientToken = `ctok_${crypto.randomBytes(16).toString('hex')}`;
     db.prepare(`UPDATE charges SET client_token=? WHERE id=?`).run(clientToken, charge.id);
@@ -982,12 +1262,16 @@ router.get(
       offset: req.query['offset'] ? Number(req.query['offset']) : 0,
     });
 
-    const entries = rows.map((r) => ({
-      ...r,
-      itemTitle: r.item_title ?? resolveItemTitle(r.product_ref, r.link_title, r.metadata),
-      customerHandle: extractCustomerHandle(r.metadata),
-      receiptPath: `/receipt/${r.id}`,
-    }));
+    const entries = rows.map((r) => {
+      const topUp = extractTopUpMeta(r.metadata);
+      return {
+        ...r,
+        itemTitle: r.item_title ?? resolveItemTitle(r.product_ref, r.link_title, r.metadata),
+        customerHandle: extractCustomerHandle(r.metadata),
+        receiptPath: `/receipt/${r.id}`,
+        topUp: topUp ? { ...topUp, sharePath: `/pay/${topUp.slug}` } : null,
+      };
+    });
 
     res.json({ entries, total: entries.length });
   }),
