@@ -18,6 +18,18 @@ import { RequestMessageButton } from './RequestMessageButton';
 import { ceilMicroPi } from '../utils/playgroundLinks';
 import type { TopUpLinkPrefill } from './LedgerTab';
 
+function fmtPi(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
+}
+
+const LINK_TEMPLATES: Array<{ label: string; title: string; pi: string }> = [
+  { label: 'Product Checkout', title: 'Product checkout', pi: '10' },
+  { label: 'Tip Jar', title: 'Tip jar', pi: '1' },
+  { label: 'Service Deposit', title: 'Service deposit', pi: '5' },
+  { label: 'Event Pass', title: 'Event pass', pi: '3' },
+];
+
 function linkPaymentStatus(link: CheckoutLink): { label: string; cls: string } | null {
   const st = link.paymentStatus;
   if (!st || st === 'none') return (link.paidCount ?? 0) > 0 ? { label: 'Paid', cls: 'bg-[var(--pp-status-paid-bg)] text-[#047857]' } : null;
@@ -54,6 +66,7 @@ export const CheckoutTab: React.FC<{
   // Create Link form (NO prefilled 12.50 price; accent color tucked under More options)
   const [title, setTitle] = useState('');
   const [usdAmount, setUsdAmount] = useState('');
+  const [duplicating, setDuplicating] = useState(false);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [displayName, setDisplayName] = useState(merchantName);
   const [brandColor, setBrandColor] = useState('#0F6B70');
@@ -129,8 +142,10 @@ export const CheckoutTab: React.FC<{
 
   // Fetch server-computed integer stroops quote preview whenever USD amount changes
   useEffect(() => {
-    const parsed = Number(usdAmount.trim());
-    if (!usdAmount.trim() || !isFinite(parsed) || parsed <= 0) {
+    const enteredPi = Number(usdAmount.trim());
+    const rate = price?.piUsdRate ?? price?.priceUsd ?? null;
+    const parsed = rate && rate > 0 ? (enteredPi * rate) / 1.02 : NaN;
+    if (!usdAmount.trim() || !isFinite(enteredPi) || enteredPi <= 0 || !isFinite(parsed) || parsed <= 0) {
       setPreview(null);
       setPreviewError(null);
       return;
@@ -157,14 +172,17 @@ export const CheckoutTab: React.FC<{
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [usdAmount]);
+  }, [usdAmount, price]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const usd = Number(usdAmount.trim());
+    const enteredPi = Number(usdAmount.trim());
+    const rate = price?.piUsdRate ?? price?.priceUsd ?? null;
+    const usd = rate && rate > 0 ? (enteredPi * rate) / 1.02 : NaN;
     const errs: { title?: string; usd?: string } = {};
     if (!title.trim()) errs.title = 'Enter what you are selling.';
-    if (!usdAmount.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD price greater than $0.';
+    if (!usdAmount.trim() || !isFinite(enteredPi) || enteredPi <= 0) errs.usd = 'Enter a Pi amount greater than 0.';
+    else if (!isFinite(usd) || usd <= 0) errs.usd = 'Live Pi rate is unavailable. Try again in a moment.';
     setFormErrors(errs);
     if (errs.title || errs.usd) return;
     setSaving(true);
@@ -223,7 +241,7 @@ export const CheckoutTab: React.FC<{
     const url = linkUrl(link.slug);
     try {
       if (navigator.share) {
-        await navigator.share({ title: link.title, text: `Pay $${link.usd_amount.toFixed(2)} in Pi`, url });
+        await navigator.share({ title: link.title, text: `Pay ${fmtPi(estimateLinkPi(link.usd_amount))} Pi for ${link.title}`, url });
         onToast('Link shared');
         return;
       }
@@ -238,9 +256,31 @@ export const CheckoutTab: React.FC<{
       <div className="px-0.5">
         <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)]">Payment links</h1>
         <p className="text-[13px] text-[var(--pp-ink-muted)] mt-0.5">
-          Share a link or QR code to get paid in Pi at dollar prices.
+          Share a link or QR code to get paid in Pi.
         </p>
       </div>
+
+      <section aria-label="Quick link templates" data-link-templates className="space-y-2">
+        <h2 className="text-[14px] font-semibold text-[var(--pp-ink-secondary)] px-0.5">Quick link templates</h2>
+        <div className="grid grid-cols-2 gap-2">
+          {LINK_TEMPLATES.map((tpl) => (
+            <button
+              key={tpl.label}
+              type="button"
+              onClick={() => {
+                setTitle(tpl.title);
+                setUsdAmount(tpl.pi);
+                setFormErrors({});
+                setCreateOpen(true);
+              }}
+              className="min-h-[56px] rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] px-3 py-2 text-left hover:border-[var(--pp-accent-teal)] transition"
+            >
+              <span className="block text-[14px] font-semibold text-[var(--pp-ink-primary)]">{tpl.label}</span>
+              <span className="block text-[12px] text-[var(--pp-ink-secondary)] tabular-nums">{tpl.pi} Pi starter</span>
+            </button>
+          ))}
+        </div>
+      </section>
 
       {loading ? (
         <LoadingSkeleton variant="list" />
@@ -266,7 +306,7 @@ export const CheckoutTab: React.FC<{
               <div className="min-w-0">
                 <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">{link.title}</p>
                 <p className="text-[13px] text-[var(--pp-ink-muted)] tabular-nums mt-0.5">
-                  ${link.usd_amount.toFixed(2)} USD · {link.mode === 'test' ? 'Test' : 'Live'}
+                  {fmtPi(estimateLinkPi(link.usd_amount))} Pi · {link.mode === 'test' ? 'Test' : 'Live'}
                 </p>
                 {(() => {
                   const ps = linkPaymentStatus(link);
@@ -307,7 +347,7 @@ export const CheckoutTab: React.FC<{
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Create payment link"
-        subtitle="We lock your exact USD value in Pi so rate swings never eat your margin."
+        subtitle="Set the Pi amount. PegPay locks the live rate for 90 seconds while the customer pays."
       >
         <form onSubmit={handleCreate} className="space-y-4">
           {/* Proactive 1-Tap Quick-Start Chips (keeps inputs empty-first until tapped) */}
@@ -317,26 +357,26 @@ export const CheckoutTab: React.FC<{
                 type="button"
                 onClick={() => {
                   setTitle(links[0].title);
-                  setUsdAmount(links[0].usd_amount.toFixed(2));
+                  setUsdAmount(fmtPi(estimateLinkPi(links[0].usd_amount)));
                   setFormErrors({});
                 }}
                 className="min-h-[44px] px-3 rounded-xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] text-[13px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
               >
-                Repeat: {links[0].title.slice(0, 18)} · ${links[0].usd_amount.toFixed(2)}
+                Repeat: {links[0].title.slice(0, 18)}
               </button>
             )}
-            {[5, 15, 25, 50].map((preset) => (
+            {[1, 5, 10, 25].map((preset) => (
               <button
                 key={preset}
                 type="button"
                 onClick={() => {
-                  if (!title.trim()) setTitle(`Quick ${preset} payment`);
-                  setUsdAmount(preset.toFixed(2));
+                  if (!title.trim()) setTitle(`Quick ${preset} Pi payment`);
+                  setUsdAmount(String(preset));
                   setFormErrors({});
                 }}
                 className="min-h-[44px] min-w-[48px] px-3.5 rounded-xl bg-white border border-[#CBD5E1] text-[13px] font-semibold text-[var(--pp-accent-teal)] hover:border-[var(--pp-accent-teal)] tabular-nums transition"
               >
-                ${preset}
+                {preset} Pi
               </button>
             ))}
           </div>
@@ -356,10 +396,10 @@ export const CheckoutTab: React.FC<{
           </label>
 
           <label className="block">
-            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Price (USD)</span>
+            <span className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Amount (Pi)</span>
             <div className="mt-1.5 relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[18px] font-semibold text-[var(--pp-ink-muted)]">
-                $
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[15px] font-semibold text-[var(--pp-ink-muted)]">
+                Pi
               </span>
               <input
                 type="number"
@@ -372,7 +412,7 @@ export const CheckoutTab: React.FC<{
                   setFormErrors((prev) => ({ ...prev, usd: undefined }));
                 }}
                 placeholder="0.00"
-                className="w-full min-h-[52px] pl-8 pr-3.5 rounded-xl border border-[#CBD5E1] text-[20px] font-bold text-[var(--pp-ink-primary)] bg-white tabular-nums"
+                className="w-full min-h-[52px] pl-10 pr-3.5 rounded-xl border border-[#CBD5E1] text-[20px] font-bold text-[var(--pp-ink-primary)] bg-white tabular-nums"
               />
             </div>
             <FieldError message={formErrors.usd} />
@@ -396,7 +436,7 @@ export const CheckoutTab: React.FC<{
               </div>
               <div className="text-[13px] text-[var(--pp-ink-secondary)] space-y-1 pt-1 border-t border-[var(--pp-bg-warm-border)]">
                 <div className="flex justify-between tabular-nums">
-                  <span>Item price (${preview.usdAmount.toFixed(2)})</span>
+                  <span>Item price</span>
                   <span>{reconcilePiDisplay(preview.basePi, preview.totalPi).base} Pi</span>
                 </div>
                 <div className="flex justify-between tabular-nums">
@@ -410,7 +450,7 @@ export const CheckoutTab: React.FC<{
               </div>
               <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">{NETWORK_FEE_NOTE}</p>
               <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums pt-1">
-                1 Pi = ${preview.piUsdRate.toFixed(4)} · rate locked for 1:30 (90s) while paying
+                Live rate locked for 1:30 (90s) while paying
               </p>
             </div>
           )}
@@ -475,7 +515,7 @@ export const CheckoutTab: React.FC<{
         open={!!shareLink}
         onClose={() => setShareLink(null)}
         title="Share payment link"
-        subtitle={shareLink ? `${shareLink.title} · $${shareLink.usd_amount.toFixed(2)}` : undefined}
+        subtitle={shareLink ? `${shareLink.title} · ${fmtPi(estimateLinkPi(shareLink.usd_amount))} Pi` : undefined}
       >
         {shareLink && (
           <div className="space-y-4">
@@ -537,7 +577,7 @@ export const CheckoutTab: React.FC<{
         open={!!detailLink}
         onClose={() => setDetailLink(null)}
         title={detailLink?.title || 'Payment link'}
-        subtitle={detailLink ? `$${detailLink.usd_amount.toFixed(2)} USD · ${detailLink.mode === 'test' ? 'Test' : 'Live'}` : undefined}
+        subtitle={detailLink ? `${fmtPi(estimateLinkPi(detailLink.usd_amount))} Pi · ${detailLink.mode === 'test' ? 'Test' : 'Live'}` : undefined}
       >
         {detailLink && (
           <div className="space-y-2">
@@ -552,6 +592,33 @@ export const CheckoutTab: React.FC<{
             >
               <QrIcon className="w-5 h-5" />
               <span>Share &amp; QR code</span>
+            </button>
+            <button
+              type="button"
+              disabled={duplicating}
+              onClick={async () => {
+                setDuplicating(true);
+                try {
+                  const created = await createCheckoutLink({
+                    title: `${detailLink.title} copy`.slice(0, 80),
+                    displayName: detailLink.display_name || merchantName,
+                    brandColor: detailLink.brand_color || '#0F6B70',
+                    usdAmount: detailLink.usd_amount,
+                    mode,
+                  });
+                  setDetailLink(null);
+                  setShareLink(created.checkoutLink);
+                  onToast('Link duplicated');
+                  await load();
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : 'Could not duplicate link');
+                } finally {
+                  setDuplicating(false);
+                }
+              }}
+              className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-primary)] text-[15px] font-semibold disabled:opacity-60"
+            >
+              {duplicating ? 'Duplicating…' : 'Duplicate link'}
             </button>
             <button
               type="button"

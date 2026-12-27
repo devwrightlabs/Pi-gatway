@@ -4,6 +4,7 @@ import {
   getPrice,
   listLedger,
   listCheckoutLinks,
+  getPiAppConfig,
   simulateSandboxPayment,
   type AnalyticsResult,
   type PriceResult,
@@ -16,10 +17,7 @@ import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet } from './BottomSheet';
 import {
   ChevronRightIcon,
-  CreditCardIcon,
   HomeIcon,
-  PosIcon,
-  ShareIcon,
 } from './Icons';
 import { ProUpgradeCard } from './ProUpgradeCard';
 
@@ -117,6 +115,9 @@ export const HomeTab: React.FC<{
   const [simRunning, setSimRunning] = useState(false);
   const [simError, setSimError] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<string | null>(null);
+  const [vault, setVault] = useState<MerchantPiAppStatus | null>(piApp);
+  const [priceCheckedAt, setPriceCheckedAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(Date.now());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -132,6 +133,9 @@ export const HomeTab: React.FC<{
       setPrice(p);
       setRecent(led.entries.slice(0, 5));
       setLastLink(lks.checkoutLinks[0] ?? null);
+      if (p) setPriceCheckedAt(Date.now());
+      const cfg = await getPiAppConfig().catch(() => null);
+      if (cfg?.piApp) setVault(cfg.piApp);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load merchant activity.');
     } finally {
@@ -142,6 +146,11 @@ export const HomeTab: React.FC<{
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Lightweight visibility-aware polling (15s) + focus/visibilitychange refresh
   useEffect(() => {
@@ -174,31 +183,11 @@ export const HomeTab: React.FC<{
     };
   }, [mode]);
 
-  const handleShareLastLink = async () => {
-    if (!lastLink) {
-      onOpenCreateLink();
-      return;
-    }
-    const url = `${window.location.origin}/pay/${lastLink.slug}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: lastLink.title, url });
-        onToast('Link shared');
-        return;
-      }
-      await navigator.clipboard.writeText(url);
-      onToast('Link copied');
-    } catch {
-      onToast('Open Links to copy your payment link');
-      onNavigate('links');
-    }
-  };
-
   const runSimulation = async () => {
     if (mode !== 'test') return;
     const usd = parseFloat(simAmount);
     if (!isFinite(usd) || usd <= 0) {
-      setSimError('Enter a USD amount greater than $0 to simulate.');
+      setSimError('Enter a test amount greater than 0 to simulate.');
       return;
     }
     setSimError(null);
@@ -230,7 +219,37 @@ export const HomeTab: React.FC<{
   const pendingCount = m?.pendingCharges ?? 0;
   const failedCount = m?.failedCharges ?? 0;
   const hasCharges = (m?.totalCharges ?? 0) > 0 || recent.length > 0;
-  const directSettlementEnabled = Boolean(mode === 'live' ? piApp?.liveKeyConfigured : piApp?.testKeyConfigured);
+  const directSettlementEnabled = Boolean(mode === 'live' ? vault?.liveKeyConfigured : vault?.testKeyConfigured);
+  const corsSet = Boolean(vault?.allowedOrigins && vault.allowedOrigins.length > 0);
+  const freshness = (() => {
+    const ts = price?.fetchedAt ?? priceCheckedAt;
+    if (!ts) return 'Not checked yet';
+    const sec = Math.max(0, Math.round((nowTick - ts) / 1000));
+    if (sec < 5) return 'Updated just now';
+    if (sec < 60) return `Updated ${sec}s ago`;
+    return `Updated ${Math.round(sec / 60)}m ago`;
+  })();
+  const launchpad = [
+    { label: 'Connect Pi API key', done: directSettlementEnabled, go: () => onNavigate('developers') },
+    { label: 'Set CORS allowlist', done: corsSet, go: () => onNavigate('developers') },
+    { label: 'Create first checkout link', done: Boolean(lastLink), go: onOpenCreateLink },
+    {
+      label: 'Copy SDK embed',
+      done: false,
+      go: async () => {
+        const origin = window.location.origin;
+        const slug = lastLink?.slug ?? 'your-link-slug';
+        const snippet = `<script src="${origin}/sdk/pegpay.js"><\/script>\n<div id="pegpay-pay"></div>\n<script>PegPay.init({ publishableKey: 'pk_test_...' }); PegPay.mountButton('#pegpay-pay', { productSlug: '${slug}' });<\/script>`;
+        try {
+          await navigator.clipboard.writeText(snippet);
+          onToast('SDK embed copied');
+        } catch {
+          onNavigate('developers');
+        }
+      },
+    },
+  ];
+  const launchDone = launchpad.filter((x) => x.done).length;
   const firstPending = recent.find((r) => r.status === 'pending' || r.status === 'approved') ?? null;
 
   return (
@@ -312,8 +331,8 @@ export const HomeTab: React.FC<{
             <p className="text-[28px] leading-[34px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-1">
               {fmtPi(m?.grossPiVolume ?? 0)} Pi
             </p>
-            <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums mt-0.5">
-              ≈ ${(m?.grossUsdVolume ?? 0).toFixed(2)} USD
+            <p className="text-[14px] text-[var(--pp-ink-secondary)] mt-0.5">
+              Pi received today · non-custodial
             </p>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-white/90 border border-[var(--pp-bg-warm-border)] text-[12px] font-semibold text-[var(--pp-accent-teal)] shrink-0">
@@ -354,10 +373,10 @@ export const HomeTab: React.FC<{
       <section className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-4 py-3 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[13px] font-semibold text-[var(--pp-ink-primary)] tabular-nums truncate">
-            {price?.piUsdRate ? `1 Pi = $${price.piUsdRate.toFixed(4)}` : 'Pi price feed paused'}
+            {price?.piUsdRate ? 'Live Pi rate ready' : 'Pi price feed paused'}
           </p>
           <p className="text-[12px] text-[var(--pp-ink-muted)] truncate mt-0.5">
-            {price?.isLive ? 'Median of Gate.io, OKX, Bitget · 2% protection' : 'Quoting resumes when live feeds respond'}
+            {price?.isLive ? `${freshness} · median of Gate.io, OKX, Bitget` : 'Quoting resumes when live feeds respond'}
           </p>
         </div>
         <span
@@ -371,33 +390,75 @@ export const HomeTab: React.FC<{
         </span>
       </section>
 
-      {/* Quick Actions Row (POS, Share last link, Billing & plans) */}
-      <section aria-label="Quick actions" className="grid grid-cols-3 gap-2">
-        <button
-          type="button"
-          onClick={() => onNavigate('pos')}
-          className="min-h-[64px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-2.5 py-3 flex flex-col items-center justify-center gap-1.5 text-[12px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
-        >
-          <PosIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />
-          <span>POS charge</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleShareLastLink}
-          className="min-h-[64px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-2.5 py-3 flex flex-col items-center justify-center gap-1.5 text-[12px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
-        >
-          <ShareIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />
-          <span>Share link</span>
-        </button>
-        <button
-          type="button"
-          onClick={onOpenBilling}
-          className="min-h-[64px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-2.5 py-3 flex flex-col items-center justify-center gap-1.5 text-[12px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
-        >
-          <CreditCardIcon className="w-5 h-5 text-[var(--pp-accent-teal)]" />
-          <span>Plans</span>
-        </button>
+      {/* Merchant Launchpad checklist */}
+      <section aria-label="Merchant Launchpad" data-launchpad className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] p-4 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[16px] font-semibold text-[var(--pp-ink-primary)]">Merchant Launchpad</h2>
+          <span className="text-[12px] font-semibold text-[var(--pp-accent-teal)] tabular-nums">{launchDone} of {launchpad.length} done</span>
+        </div>
+        <ul className="divide-y divide-[var(--pp-border-inset)]">
+          {launchpad.map((item) => (
+            <li key={item.label}>
+              <button
+                type="button"
+                onClick={() => { void item.go(); }}
+                className="w-full min-h-[48px] py-2 flex items-center gap-3 text-left"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center text-[12px] font-bold shrink-0 ${
+                    item.done ? 'bg-[var(--pp-status-paid-bg)] text-[#047857]' : 'bg-[#F1F5F9] text-[var(--pp-ink-secondary)]'
+                  }`}
+                >
+                  {item.done ? '✓' : '·'}
+                </span>
+                <span className="flex-1 text-[14px] font-semibold text-[var(--pp-ink-primary)]">{item.label}</span>
+                <span className="text-[12px] font-semibold text-[var(--pp-ink-muted)]">{item.done ? 'Done' : 'Start'}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
       </section>
+
+      {/* Quick Actions: New Link, POS QR, Copy Plugin Snippet, Test API */}
+      <section aria-label="Quick actions" className="grid grid-cols-2 gap-2">
+        {[
+          { label: 'New Link', go: onOpenCreateLink },
+          { label: 'POS QR', go: () => onNavigate('pos') },
+          {
+            label: 'Copy Plugin Snippet',
+            go: async () => {
+              const origin = window.location.origin;
+              const slug = lastLink?.slug ?? 'your-link-slug';
+              const snippet = `<script src="${origin}/sdk/pegpay.js"><\/script>\n<div id="pegpay-pay"></div>\n<script>PegPay.init({ publishableKey: 'pk_test_...' }); PegPay.mountButton('#pegpay-pay', { productSlug: '${slug}' });<\/script>`;
+              try {
+                await navigator.clipboard.writeText(snippet);
+                onToast('Plugin snippet copied');
+              } catch {
+                onNavigate('developers');
+              }
+            },
+          },
+          { label: 'Test API', go: () => onNavigate('developers') },
+        ].map((a) => (
+          <button
+            key={a.label}
+            type="button"
+            onClick={() => { void a.go(); }}
+            className="min-h-[56px] rounded-2xl bg-white border border-[var(--pp-border-hairline)] px-3 py-3 text-[14px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
+          >
+            {a.label}
+          </button>
+        ))}
+      </section>
+
+      <button
+        type="button"
+        onClick={onOpenBilling}
+        className="w-full min-h-[44px] px-3 rounded-xl text-[13px] font-semibold text-[var(--pp-accent-teal)]"
+      >
+        Plans &amp; billing
+      </button>
 
       {/* Recent Activity (1px Inset List) */}
       <section className="space-y-2">
@@ -446,9 +507,6 @@ export const HomeTab: React.FC<{
                     <div className="text-right">
                       <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] tabular-nums">
                         {fmtPi(entry.pi_amount_paid ?? entry.pi_amount_quoted)} Pi
-                      </p>
-                      <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
-                        ≈ ${entry.usd_amount.toFixed(2)}
                       </p>
                     </div>
                     <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)]" />
@@ -511,9 +569,6 @@ export const HomeTab: React.FC<{
                 <p className="text-[26px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-2">
                   {fmtPi(selectedEntry.pi_amount_paid ?? selectedEntry.pi_amount_quoted)} Pi
                 </p>
-                <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
-                  ≈ ${selectedEntry.usd_amount.toFixed(2)} USD
-                </p>
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] mt-2">{sm.explain}</p>
               </div>
               <div className="space-y-2">
@@ -549,7 +604,7 @@ export const HomeTab: React.FC<{
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">USD amount</span>
+              <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Test amount</span>
               <input
                 type="number"
                 step="0.01"
@@ -600,7 +655,7 @@ export const HomeTab: React.FC<{
             onClick={runSimulation}
             className="w-full min-h-[52px] px-4 rounded-2xl bg-[var(--pp-accent-teal)] hover:bg-[var(--pp-accent-teal-hover)] disabled:opacity-60 text-white text-[15px] font-semibold transition"
           >
-            {simRunning ? 'Running test payment...' : `Simulate $${(parseFloat(simAmount || '0') || 0).toFixed(2)} test payment`}
+            {simRunning ? 'Running test payment...' : 'Simulate test payment'}
           </button>
           {lastReceipt && (
             <a

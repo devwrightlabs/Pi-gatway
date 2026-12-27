@@ -216,3 +216,9 @@ textarea::placeholder {
   color: #596475;
   opacity: 1;
 }
+
+/* Keep the last control on every dashboard tab clear of the fixed bottom tab bar,
+   including the device safe area (Pi Browser / notched phones). */
+.pp-tab-clearance {
+  padding-bottom: calc(var(--pp-tabbar-height, 82px) + env(safe-area-inset-bottom, 0px) + 56px);
+}

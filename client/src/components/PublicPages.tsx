@@ -624,6 +624,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                     <div
                       data-expired-lock-card
                       role="status"
+                      aria-live="polite"
                       className="rounded-2xl bg-[#FEF3C7] border border-[#D97706] p-4 space-y-2"
                     >
                       <p className="text-[14px] font-semibold text-[#92400E]">
@@ -667,6 +668,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                           <span
                             data-lock-countdown
                             data-lock-phase={lockPhase}
+                            aria-live="polite"
                             className={
                               'inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold tabular-nums ' +
                               (lockPhase === 'warning'

@@ -440,7 +440,7 @@ const MerchantShell: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main id="main" tabIndex={-1} className="focus:outline-none w-full max-w-[430px] mx-auto px-4 pt-4 pb-28 flex-1">
+      <main id="main" tabIndex={-1} className="focus:outline-none w-full max-w-[430px] mx-auto px-4 pt-4 pp-tab-clearance flex-1">
         {loadingMe ? (
           <LoadingSkeleton variant="home" />
         ) : (

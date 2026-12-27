@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { listLedger, refundCharge, type LedgerEntry } from '../api';
+import { listLedger, listWebhooks, refundCharge, type LedgerEntry, type WebhookDeliveryRow } from '../api';
 import { EmptyState, ErrorState, FieldError } from './States';
 import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
@@ -9,6 +9,17 @@ import { comparePaymentStroops, topUpUsdFromStroops } from '../utils/stroops';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
+}
+
+function piToUsd(pi: number, entry: LedgerEntry): number {
+  const quotedPi = entry.pi_amount_quoted;
+  if (!quotedPi || !entry.usd_amount) return pi * (entry.pi_usd_rate || 0);
+  return (pi / quotedPi) * entry.usd_amount;
+}
+
+function csvCell(v: unknown): string {
+  const t = v == null ? '' : String(v);
+  return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
 }
 
 function fmtDate(ts: number): string {
@@ -60,7 +71,7 @@ function statusInfo(status: string): { label: string; cls: string; explain: stri
 
 const FILTERS: Array<{ key: string; label: string }> = [
   { key: 'all', label: 'All' },
-  { key: 'completed', label: 'Paid' },
+  { key: 'completed', label: 'Completed' },
   { key: 'pending', label: 'Pending' },
   { key: 'expired', label: 'Expired' },
   { key: 'failed', label: 'Failed' },
@@ -87,6 +98,8 @@ export const LedgerTab: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
+  const [deliveries, setDeliveries] = useState<WebhookDeliveryRow[]>([]);
+  const [exporting, setExporting] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
   const [refundUsd, setRefundUsd] = useState('');
   const [refundReason, setRefundReason] = useState('Customer requested refund');
@@ -107,6 +120,8 @@ export const LedgerTab: React.FC<{
         status: statusFilter === 'all' ? undefined : statusFilter,
         q: search.trim() || undefined,
       });
+      const wh = await listWebhooks().catch(() => ({ deliveries: [] as WebhookDeliveryRow[] }));
+      setDeliveries(wh.deliveries ?? []);
       setEntries(res.entries);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load activity.');
@@ -150,8 +165,8 @@ export const LedgerTab: React.FC<{
   }, [mode, statusFilter, search]);
 
   const openRefundFlow = (entry: LedgerEntry) => {
-    const remaining = Math.max(0, entry.usd_amount - entry.refunded_usd);
-    setRefundUsd(remaining.toFixed(2));
+    const remainingPi = Math.max(0, (entry.pi_amount_paid ?? entry.pi_amount_quoted) - entry.refunded_pi);
+    setRefundUsd(fmtPi(remainingPi));
     setRefundReason('Customer requested refund');
     setRefundError(null);
     setRefundOpen(true);
@@ -159,10 +174,10 @@ export const LedgerTab: React.FC<{
 
   const validateAndAskRefund = () => {
     if (!selected) return;
-    const amt = Number(refundUsd.trim());
-    const remaining = Math.max(0, selected.usd_amount - selected.refunded_usd);
-    if (!isFinite(amt) || amt <= 0 || amt > remaining + 0.001) {
-      setRefundError(`Enter an amount between $0.01 and $${remaining.toFixed(2)}.`);
+    const amtPi = Number(refundUsd.trim());
+    const remainingPi = Math.max(0, (selected.pi_amount_paid ?? selected.pi_amount_quoted) - selected.refunded_pi);
+    if (!isFinite(amtPi) || amtPi <= 0 || amtPi > remainingPi + 0.000001) {
+      setRefundError('Enter a Pi amount within the remaining refundable amount.');
       return;
     }
     setRefundError(null);
@@ -174,7 +189,7 @@ export const LedgerTab: React.FC<{
     setSubmittingRefund(true);
     try {
       await refundCharge(selected.id, {
-        usdAmount: Number(refundUsd.trim()),
+        usdAmount: piToUsd(Number(refundUsd.trim()), selected),
         reason: refundReason.trim() || 'Merchant refund',
       });
       setConfirmRefund(false);
@@ -211,6 +226,47 @@ export const LedgerTab: React.FC<{
         />
       </div>
 
+      <button
+        type="button"
+        data-csv-export
+        disabled={exporting || entries.length === 0}
+        onClick={() => {
+          setExporting(true);
+          try {
+            const header = ['payment_id', 'created_at', 'status', 'mode', 'item', 'customer', 'pi_quoted', 'pi_paid', 'pi_refunded'];
+            const rows = entries.map((e) => [
+              e.id,
+              new Date(e.created_at).toISOString(),
+              e.status,
+              e.mode,
+              humanItemTitle(e),
+              e.customerHandle || '',
+              e.pi_amount_quoted,
+              e.pi_amount_paid ?? '',
+              e.refunded_pi ?? 0,
+            ]);
+            const csv = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'pegpay-activity.csv';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            onToast('Activity CSV exported');
+          } catch {
+            onToast('Could not export CSV');
+          } finally {
+            setExporting(false);
+          }
+        }}
+        className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[var(--pp-border-hairline)] text-[14px] font-semibold text-[var(--pp-accent-teal)] disabled:opacity-50"
+      >
+        {exporting ? 'Exporting…' : 'Export CSV'}
+      </button>
+
       {/* Status Filter Chips (all >=44px, single scrollable row, zero overflow) */}
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1" role="tablist" aria-label="Filter by status">
         {FILTERS.map((f) => {
@@ -222,7 +278,7 @@ export const LedgerTab: React.FC<{
               role="tab"
               aria-selected={active}
               onClick={() => setStatusFilter(f.key)}
-              className={`min-h-[44px] px-3.5 rounded-full text-[13px] font-semibold shrink-0 transition ${
+              className={`min-h-[44px] min-w-[44px] px-3.5 rounded-full text-[13px] font-semibold shrink-0 transition ${
                 active
                   ? 'bg-[var(--pp-accent-teal)] text-white'
                   : 'bg-white border border-[var(--pp-border-hairline)] text-[var(--pp-ink-secondary)]'
@@ -318,9 +374,6 @@ export const LedgerTab: React.FC<{
                     <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] tabular-nums">
                       {fmtPi(entry.pi_amount_paid ?? entry.pi_amount_quoted)} Pi
                     </p>
-                    <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
-                      ≈ ${entry.usd_amount.toFixed(2)}
-                    </p>
                   </div>
                   <ChevronRightIcon className="w-4 h-4 text-[var(--pp-ink-muted)]" />
                 </div>
@@ -366,7 +419,7 @@ export const LedgerTab: React.FC<{
                   {fmtPi(selected.pi_amount_paid ?? selected.pi_amount_quoted)} Pi
                 </p>
                 <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
-                  ≈ ${selected.usd_amount.toFixed(2)} USD · 1 Pi = ${selected.pi_usd_rate.toFixed(4)}
+                  Quoted {fmtPi(selected.pi_amount_quoted)} Pi
                 </p>
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] pt-1">{st.explain}</p>
               </div>
@@ -415,9 +468,25 @@ export const LedgerTab: React.FC<{
                 {selected.refunded_usd > 0 && (
                   <div className="px-4 py-3 flex justify-between gap-2 tabular-nums">
                     <span className="text-[var(--pp-ink-muted)]">Recorded refunds</span>
-                    <span className="font-semibold text-[var(--pp-ink-primary)]">${selected.refunded_usd.toFixed(2)} USD</span>
+                    <span className="font-semibold text-[var(--pp-ink-primary)]">{fmtPi(selected.refunded_pi)} Pi</span>
                   </div>
                 )}
+              </div>
+
+              <div className="bg-white border border-[var(--pp-border-hairline)] rounded-2xl p-4 space-y-2" data-webhook-details>
+                <p className="text-[13px] font-semibold text-[var(--pp-ink-primary)]">Webhook delivery</p>
+                {(() => {
+                  const hits = deliveries.filter((d) => d.charge_id === selected.id);
+                  if (hits.length === 0) {
+                    return <p className="text-[13px] text-[var(--pp-ink-secondary)]">No webhook delivery recorded for this payment yet.</p>;
+                  }
+                  return hits.slice(0, 3).map((d) => (
+                    <div key={d.id} className="text-[13px] text-[var(--pp-ink-secondary)]">
+                      <p className="font-semibold text-[var(--pp-ink-primary)]">{d.event_type} · {d.status}</p>
+                      <p>Attempts: {d.attempt_count}{d.last_error ? ` · ${d.last_error}` : ''}</p>
+                    </div>
+                  ));
+                })()}
               </div>
 
               <div className="space-y-2">
@@ -447,14 +516,14 @@ export const LedgerTab: React.FC<{
         open={refundOpen && !!selected}
         onClose={() => setRefundOpen(false)}
         title="Record refund"
-        subtitle={selected ? `Max $${Math.max(0, selected.usd_amount - selected.refunded_usd).toFixed(2)} USD` : undefined}
+        subtitle={selected ? `Max ${fmtPi(Math.max(0, (selected.pi_amount_paid ?? selected.pi_amount_quoted) - selected.refunded_pi))} Pi` : undefined}
       >
         <div className="space-y-3">
           <p className="text-[13px] text-[var(--pp-ink-secondary)]">
             PegPay is non-custodial. Recording a refund updates your ledger and customer receipt after you send Pi back from your Pi Wallet.
           </p>
           <label className="block">
-            <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Refund amount (USD)</span>
+            <span className="text-[13px] font-medium text-[var(--pp-ink-secondary)]">Refund amount (Pi)</span>
             <input
               type="number"
               inputMode="decimal"
@@ -489,7 +558,7 @@ export const LedgerTab: React.FC<{
         open={confirmRefund}
         onClose={() => setConfirmRefund(false)}
         title="Confirm refund record?"
-        description={`Record a $${(Number(refundUsd) || 0).toFixed(2)} USD refund on "${selected ? humanItemTitle(selected) : 'this payment'}". Full refunds revoke entitlement automatically.`}
+        description={`Record a ${refundUsd || '0'} Pi refund on "${selected ? humanItemTitle(selected) : 'this payment'}". Full refunds revoke entitlement automatically.`}
         confirmLabel="Record refund"
         destructive
         busy={submittingRefund}
