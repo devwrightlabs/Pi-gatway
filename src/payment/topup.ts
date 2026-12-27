@@ -155,21 +155,23 @@ export function computeShortfallStroops(charge: {
  * Resolve fixed-Pi top-up parameters for a checkout link by reading the original
  * charge's metadata. Returns null for regular USD-pegged checkout links.
  */
+export function isUnreconciledTopUp(
+  charge: { status: string; metadata?: string | null } | null | undefined,
+): boolean {
+  if (!charge || charge.status !== 'completed') return false;
+  const meta = parseChargeMetadata(charge.metadata);
+  return typeof meta['topUpForChargeId'] === 'string' && typeof meta['topUpReconciledAt'] !== 'number';
+}
+
 export function resolveFixedPiTopUpForLink(
   db: Database.Database,
   link: { id: string; merchant_id: string; slug: string },
 ): FixedPiTopUpResolution | null {
-  const markedChargeId = parseTopUpChargeIdFromLinkId(link.id);
-  const isMarkedTopUp = Boolean(markedChargeId);
-  let candidateChargeId = markedChargeId;
-  if (!candidateChargeId) {
-    if (!link.slug.startsWith('topup-')) return null;
-    candidateChargeId = link.slug.slice('topup-'.length);
-    if (!candidateChargeId) return null;
-  }
+  const originalChargeId = parseTopUpChargeIdFromLinkId(link.id);
+  if (!originalChargeId) return null;
   const original = db
     .prepare(`SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id=? AND merchant_id=?`)
-    .get(candidateChargeId, link.merchant_id) as
+    .get(originalChargeId, link.merchant_id) as
     | {
         id: string;
         pi_amount_quoted: number;
@@ -181,14 +183,13 @@ export function resolveFixedPiTopUpForLink(
     | undefined;
 
   if (!original) {
-    if (!isMarkedTopUp) return null;
     return {
       isFixedPiTopUp: true,
       unmatched: true,
       errorCode: 'TOPUP_LINK_UNMATCHED',
       errorMessage: 'This shortfall top-up link could not be matched to its original payment.',
       settled: false,
-      originalChargeId: candidateChargeId,
+      originalChargeId,
       shortfallStroops: 0n,
       piAmount: 0,
       piAmountStr: '0',
@@ -200,7 +201,6 @@ export function resolveFixedPiTopUpForLink(
     !topUp ||
     (topUp.checkoutLinkId ? topUp.checkoutLinkId !== link.id : topUp.slug !== link.slug)
   ) {
-    if (!isMarkedTopUp) return null;
     return {
       isFixedPiTopUp: true,
       unmatched: true,
@@ -315,6 +315,14 @@ export function reconcileTopUpCompletion(
     JSON.stringify(origMeta),
     original.id,
     original.merchant_id,
+  );
+
+  meta['topUpReconciledAt'] = now;
+  meta['topUpReconcileStatus'] = isSettled ? 'settled' : 'partial';
+  db.prepare(`UPDATE charges SET metadata = ? WHERE id = ? AND merchant_id = ?`).run(
+    JSON.stringify(meta),
+    completedCharge.id,
+    completedCharge.merchant_id,
   );
 
   if (isSettled) {

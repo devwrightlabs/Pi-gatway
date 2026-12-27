@@ -228,19 +228,12 @@ function workerIsUnreconciledTopUp(charge) {
 }
 async function workerResolveFixedPiTopUpForLink(env, link) {
   if (!link) return null;
-  const markedChargeId = workerParseTopUpChargeIdFromLinkId(link.id);
-  const isMarkedTopUp = Boolean(markedChargeId);
-  let candidateChargeId = markedChargeId;
-  if (!candidateChargeId) {
-    if (typeof link.slug !== "string" || !link.slug.startsWith("topup-")) return null;
-    candidateChargeId = link.slug.slice("topup-".length);
-    if (!candidateChargeId) return null;
-  }
+  const originalChargeId = workerParseTopUpChargeIdFromLinkId(link.id);
+  if (!originalChargeId) return null;
   const original = await env.DB.prepare(
     "SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id = ? AND merchant_id = ?"
-  ).bind(candidateChargeId, link.merchant_id).first();
+  ).bind(originalChargeId, link.merchant_id).first();
   if (!original) {
-    if (!isMarkedTopUp) return null;
     return {
       isFixedPiTopUp: true,
       unmatched: true,
@@ -257,7 +250,6 @@ async function workerResolveFixedPiTopUpForLink(env, link) {
     )
   );
   if (!matchesRecordedLink) {
-    if (!isMarkedTopUp) return null;
     return {
       isFixedPiTopUp: true,
       unmatched: true,
@@ -340,6 +332,42 @@ async function workerFlagDuplicateTopUpPayment(env, original, completedCharge, t
   const existingTopUp = workerExtractTopUpMeta(currentOrig.metadata);
   const linkId = existingTopUp?.checkoutLinkId || (typeof completedMeta.checkoutLinkId === "string" ? completedMeta.checkoutLinkId : "");
   const slug = existingTopUp?.slug || (typeof completedMeta.checkoutSlug === "string" ? completedMeta.checkoutSlug : workerTopUpSlugForCharge(original.id));
+
+  if (!casUpdated) {
+    console.error("[pegpay] duplicate top-up CAS exhausted after 5 attempts; leaving charge unreconciled for retry", {
+      originalChargeId: original.id,
+      completedChargeId: completedCharge.id,
+      merchantId: original.merchant_id,
+      paidPi: workerStroopsToPiString(topUpPaidStroops),
+    });
+    try {
+      const deactivateStmts = [];
+      if (linkId) {
+        deactivateStmts.push(
+          env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE id = ? AND merchant_id = ?")
+            .bind(now, linkId, original.merchant_id)
+        );
+      } else if (slug) {
+        deactivateStmts.push(
+          env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE slug = ? AND merchant_id = ?")
+            .bind(now, slug, original.merchant_id)
+        );
+      }
+      deactivateStmts.push(
+        env.DB.prepare("INSERT INTO audit_log (id, merchant_id, entity_type, entity_id, action, details, created_at) VALUES (?, ?, 'charge', ?, 'topup_duplicate_cas_exhausted', ?, ?)")
+          .bind(
+            crypto.randomUUID(),
+            original.merchant_id,
+            completedCharge.id,
+            JSON.stringify({ originalChargeId: original.id, paidPi: workerStroopsToPiString(topUpPaidStroops), attempts: 5 }),
+            now
+          )
+      );
+      await env.DB.batch(deactivateStmts);
+    } catch {}
+    return { reconciled: false, casExhausted: true, settled: false, duplicate: true, isTopUp: true, originalChargeId: original.id };
+  }
+
   const finishStmts = [
     env.DB.prepare(
       "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.duplicateTopUpPayment', json('true'), '$.duplicateOfChargeId', ?, '$.duplicateDetectedAt', ?, '$.merchantActionRequired', 'refund_or_credit_duplicate_topup', '$.topUpReconciledAt', ?, '$.topUpReconcileStatus', 'duplicate') WHERE id = ? AND merchant_id = ?"
@@ -4319,9 +4347,16 @@ export default {
       const dup = await env.DB.prepare("SELECT id FROM checkout_links WHERE slug = ?").bind(slug).first();
       if (dup) return errJson("SLUG_TAKEN", `Checkout slug "${slug}" is already in use`, 409);
       const merchant = await env.DB.prepare("SELECT name FROM merchants WHERE id = ?").bind(s.session.merchant_id).first();
-      await env.DB.prepare(
-        "INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)"
-      ).bind(id, s.session.merchant_id, slug, String(body.title).slice(0, 120), body.description || null, body.displayName || merchant?.name || "Merchant", /^#[0-9a-fA-F]{6}$/.test(body.brandColor || "") ? body.brandColor : "#0F6B70", body.productId || null, body.usdAmount, body.mode === "live" ? "live" : "test", now, now).run();
+      try {
+        await env.DB.prepare(
+          "INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)"
+        ).bind(id, s.session.merchant_id, slug, String(body.title).slice(0, 120), body.description || null, body.displayName || merchant?.name || "Merchant", /^#[0-9a-fA-F]{6}$/.test(body.brandColor || "") ? body.brandColor : "#0F6B70", body.productId || null, body.usdAmount, body.mode === "live" ? "live" : "test", now, now).run();
+      } catch (err) {
+        if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(String(err?.message || err))) {
+          return errJson("SLUG_TAKEN", `Checkout slug "${slug}" is already in use; please retry.`, 409);
+        }
+        throw err;
+      }
       const created = await env.DB.prepare("SELECT * FROM checkout_links WHERE id = ?").bind(id).first();
       return json({ checkoutLink: created, sharePath: `/pay/${slug}` }, 201);
     }
@@ -4400,7 +4435,7 @@ export default {
       const refUsd = Math.max(0.01, Math.round(shortfallPiNum * (Number(charge.pi_usd_rate) || 0.05) * 100) / 100);
       const mode = charge.mode === "live" ? "live" : "test";
       const linkId = existingLink ? existingLink.id : canonicalLinkId;
-      const topUpRecord = {
+      let topUpRecord = {
         checkoutLinkId: linkId,
         slug,
         shortfallStroops: shortfallStroops.toString(),
@@ -4408,19 +4443,47 @@ export default {
         status: "open",
         createdAt: existingTopUp?.createdAt || now,
       };
-      const linkStmt = existingLink
-        ? env.DB.prepare(
-            "UPDATE checkout_links SET title = ?, description = ?, usd_amount = ?, mode = ?, active = 1, updated_at = ? WHERE id = ? AND merchant_id = ?"
-          ).bind(title, description, refUsd, mode, now, linkId, s.session.merchant_id)
-        : env.DB.prepare(
-            "INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)"
-          ).bind(linkId, s.session.merchant_id, slug, title, description, merchant?.name || "Merchant", "#0F6B70", null, refUsd, mode, now, now);
-      await env.DB.batch([
-        linkStmt,
-        env.DB.prepare(
-          "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.topUp', json(?)) WHERE id = ? AND merchant_id = ?"
-        ).bind(JSON.stringify(topUpRecord), charge.id, s.session.merchant_id),
-      ]);
+      const baseTopUpSlug = workerTopUpSlugForCharge(charge.id);
+      let persisted = false;
+      for (let insertAttempt = 0; insertAttempt < (existingLink ? 1 : 3); insertAttempt++) {
+        topUpRecord = {
+          checkoutLinkId: linkId,
+          slug,
+          shortfallStroops: shortfallStroops.toString(),
+          shortfallPi: shortfallPiStr,
+          status: "open",
+          createdAt: existingTopUp?.createdAt || now,
+        };
+        const linkStmt = existingLink
+          ? env.DB.prepare(
+              "UPDATE checkout_links SET title = ?, description = ?, usd_amount = ?, mode = ?, active = 1, updated_at = ? WHERE id = ? AND merchant_id = ?"
+            ).bind(title, description, refUsd, mode, now, linkId, s.session.merchant_id)
+          : env.DB.prepare(
+              "INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)"
+            ).bind(linkId, s.session.merchant_id, slug, title, description, merchant?.name || "Merchant", "#0F6B70", null, refUsd, mode, now, now);
+        try {
+          await env.DB.batch([
+            linkStmt,
+            env.DB.prepare(
+              "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.topUp', json(?)) WHERE id = ? AND merchant_id = ?"
+            ).bind(JSON.stringify(topUpRecord), charge.id, s.session.merchant_id),
+          ]);
+          persisted = true;
+          break;
+        } catch (err) {
+          const msg = String(err?.message || err);
+          if (!/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(msg)) throw err;
+          if (!existingLink && /checkout_links\.slug/i.test(msg) && insertAttempt < 2) {
+            const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 6);
+            slug = baseTopUpSlug.slice(0, 53) + "-" + suffix;
+            continue;
+          }
+          return errJson("SLUG_TAKEN", "Could not allocate a unique top-up checkout slug; please retry.", 409);
+        }
+      }
+      if (!persisted) {
+        return errJson("SLUG_TAKEN", "Could not allocate a unique top-up checkout slug; please retry.", 409);
+      }
       const created = await env.DB.prepare("SELECT * FROM checkout_links WHERE id = ?").bind(linkId).first();
       return json({
         checkoutLink: { ...created, fixedPiTopUp: true, shortfallStroops: shortfallStroops.toString(), shortfallPi: shortfallPiStr, originalChargeId: charge.id },

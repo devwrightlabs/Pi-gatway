@@ -160,4 +160,23 @@ describe('Cloudflare Worker top-up approval, reconciliation, retry & duplicate g
     expect(out.inactiveLinkGuard.apprCompleteStatus).toBe(200);
     expect(out.inactiveLinkGuard.alreadyDoneCompleteStatus).toBe(404);
   });
+
+  it('logs, audits, and leaves duplicate top-up retryable when CAS exhausts 5 attempts', () => {
+    expect(out.duplicateCasExhausted.firstStatus).toBe(200);
+    expect(out.duplicateCasExhausted.loggedError).toBe(true);
+    expect(out.duplicateCasExhausted.auditRowCount).toBe(1);
+    expect(out.duplicateCasExhausted.reconciledAtAfterExhaust).toBeNull();
+    expect(out.duplicateCasExhausted.retryStatus).toBe(200);
+    expect(out.duplicateCasExhausted.reconciledAtAfterRetry).toBe(true);
+    expect(out.duplicateCasExhausted.dupStatusAfterRetry).toBe('duplicate');
+    expect(out.duplicateCasExhausted.origDupCountAfterRetry).toBe(1);
+    expect(out.duplicateCasExhausted.dupAlertsAfterRetry).toBe(1);
+  });
+
+  it('returns 409 SLUG_TAKEN on concurrent slug collisions for regular and top-up checkout links', () => {
+    expect(out.concurrentSlugCollision.ordRaceStatus).toBe(409);
+    expect(out.concurrentSlugCollision.ordRaceCode).toBe('SLUG_TAKEN');
+    expect(out.concurrentSlugCollision.topUpRaceStatus).toBe(409);
+    expect(out.concurrentSlugCollision.topUpRaceCode).toBe('SLUG_TAKEN');
+  });
 });
