@@ -29,6 +29,7 @@ import {
   type CheckoutLink,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
+import { DeveloperPluginHub } from './DeveloperPluginHub';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import {
   BellIcon,
@@ -344,9 +345,21 @@ export const DevTab: React.FC<{
         <div className="px-0.5">
           <h1 className="text-[20px] font-semibold text-[var(--pp-ink-primary)]">Developers</h1>
           <p className="text-[13px] text-[var(--pp-ink-muted)] mt-0.5">
-            Drop-in Pi payments, encrypted key vault, and webhooks.
+            Connect your app with the PegPay plugin and API, then manage keys and webhooks.
           </p>
         </div>
+
+        <DeveloperPluginHub
+          mode={mode}
+          piApp={piApp}
+          keys={keys}
+          links={links}
+          onToast={onToast}
+          onOpenVault={() => setSection('piapp')}
+          onOpenKeys={() => setSection('keys')}
+          onOpenWebhooks={() => setSection('webhooks')}
+          onGoToLinks={onGoToLinks}
+        />
 
         {/* Proactive Setup Status Nudge */}
         <section
@@ -474,7 +487,7 @@ export const DevTab: React.FC<{
                 type="text"
                 value={piOriginsInput}
                 onChange={(e) => setPiOriginsInput(e.target.value)}
-                placeholder="https://yourapp.com, https://sandbox.minepi.com"
+                placeholder="https://yourapp.com"
                 className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px]"
               />
               <span className="text-[12px] text-[var(--pp-ink-muted)] mt-1 block">
@@ -507,7 +520,7 @@ export const DevTab: React.FC<{
                 type="password"
                 value={piKeyInput}
                 onChange={(e) => setPiKeyInput(e.target.value)}
-                placeholder="Paste key to encrypt & store (leave blank to keep existing)"
+                placeholder="Paste key (blank keeps saved)"
                 className="mt-1 w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] font-mono"
               />
             </label>
@@ -540,7 +553,7 @@ export const DevTab: React.FC<{
                     setPiAppSaving(false);
                   }
                 }}
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-60"
+                className="flex-1 min-w-[148px] min-h-[48px] px-4 rounded-xl bg-[var(--pp-accent-teal)] text-white text-[14px] font-semibold disabled:opacity-60 whitespace-nowrap"
               >
                 {piAppSaving ? 'Saving...' : 'Save encrypted config'}
               </button>
@@ -670,7 +683,7 @@ export const DevTab: React.FC<{
                   >
                     {links.map((l) => (
                       <option key={l.id} value={l.slug}>
-                        {l.title} (${l.usd_amount.toFixed(2)})
+                        {l.title}
                       </option>
                     ))}
                   </select>
