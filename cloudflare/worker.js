@@ -226,10 +226,37 @@ function workerIsUnreconciledTopUp(charge) {
   const meta = workerParseChargeMetadata(charge.metadata);
   return typeof meta.topUpForChargeId === "string" && typeof meta.topUpReconciledAt !== "number";
 }
+// Returns the id of a charge of this merchant whose stored top-up record points at this link
+// (by recorded checkout link id, or by recorded slug when no link id was stored), else null.
+async function workerFindChargeRecordingTopUpLink(env, link) {
+  const rows = await env.DB.prepare(
+    "SELECT id, metadata FROM charges WHERE merchant_id = ? AND metadata LIKE '%\"topUp\"%'"
+  ).bind(link.merchant_id).all();
+  for (const row of rows?.results || []) {
+    const topUp = workerExtractTopUpMeta(row.metadata);
+    if (!topUp) continue;
+    const recorded =
+      (topUp.checkoutLinkId && topUp.checkoutLinkId === link.id) ||
+      (!topUp.checkoutLinkId && topUp.slug === link.slug);
+    if (recorded) return row.id;
+  }
+  return null;
+}
 async function workerResolveFixedPiTopUpForLink(env, link) {
   if (!link) return null;
   const originalChargeId = workerParseTopUpChargeIdFromLinkId(link.id);
-  if (!originalChargeId) return null;
+  if (!originalChargeId) {
+    // Unmarked (legacy) link: never price it as an ordinary USD link when a charge records it as its top-up.
+    const recordedBy = await workerFindChargeRecordingTopUpLink(env, link);
+    if (!recordedBy) return null;
+    return {
+      isFixedPiTopUp: true,
+      unmatched: true,
+      settled: false,
+      errorCode: "TOPUP_LINK_UNMATCHED",
+      errorMessage: "This shortfall top-up link could not be matched to its original payment.",
+    };
+  }
   const original = await env.DB.prepare(
     "SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id = ? AND merchant_id = ?"
   ).bind(originalChargeId, link.merchant_id).first();
@@ -364,7 +391,14 @@ async function workerFlagDuplicateTopUpPayment(env, original, completedCharge, t
           )
       );
       await env.DB.batch(deactivateStmts);
-    } catch {}
+    } catch (err) {
+      console.error("[pegpay] failed to write duplicate-payment audit row (topup_duplicate_cas_exhausted) or deactivate top-up link", {
+        originalChargeId: original.id,
+        completedChargeId: completedCharge.id,
+        merchantId: original.merchant_id,
+        error: String(err?.message || err),
+      });
+    }
     return { reconciled: false, casExhausted: true, settled: false, duplicate: true, isTopUp: true, originalChargeId: original.id };
   }
 

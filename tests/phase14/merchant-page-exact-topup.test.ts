@@ -411,6 +411,53 @@ describe('PegPay exact-amount shortfall and server-derived fixed-Pi top-up (end-
     expect(replayAfterReconciled.status).toBe(404);
   });
 
+  it('rejects an unmarked link that a charge records as its top-up instead of pricing it as an ordinary link', async () => {
+    const db = getDb();
+    const origChargeId = seedShortPaidCharge(10, 9.5);
+    const linkRes = await request(app)
+      .post(`/v1/dashboard/charges/${origChargeId}/top-up-link`)
+      .set('Authorization', `Bearer ${sessionToken}`);
+    expect(linkRes.status).toBe(201);
+    const markedId = linkRes.body.checkoutLink.id as string;
+    const slug = linkRes.body.checkoutLink.slug as string;
+    expect(markedId.startsWith('topup_link_')).toBe(true);
+
+    // Simulate a legacy top-up link stored without the topup_link_ ID marker, still recorded by id.
+    const legacyId = uuidv4();
+    db.prepare(`UPDATE checkout_links SET id = ? WHERE id = ?`).run(legacyId, markedId);
+    const meta = JSON.parse((db.prepare(`SELECT metadata FROM charges WHERE id = ?`).get(origChargeId) as { metadata: string }).metadata);
+    meta.topUp.checkoutLinkId = legacyId;
+    db.prepare(`UPDATE charges SET metadata = ? WHERE id = ?`).run(JSON.stringify(meta), origChargeId);
+
+    const preview = await request(app).get(`/v1/public/checkout/${slug}`);
+    expect(preview.status).toBe(404);
+    expect(preview.body.error.code).toBe('TOPUP_LINK_UNMATCHED');
+    const quote = await request(app).post(`/v1/public/checkout/${slug}/quote`).send({});
+    expect(quote.status).toBe(404);
+    expect(quote.body.error.code).toBe('TOPUP_LINK_UNMATCHED');
+    const chargesForSlug = db.prepare(`SELECT COUNT(*) AS n FROM charges WHERE product_ref = ?`).get(`checkout:${slug}`) as { n: number };
+    expect(chargesForSlug.n).toBe(0);
+
+    // Legacy record that stored only the slug (no checkout link id) is rejected too.
+    delete meta.topUp.checkoutLinkId;
+    db.prepare(`UPDATE charges SET metadata = ? WHERE id = ?`).run(JSON.stringify(meta), origChargeId);
+    const slugOnly = await request(app).get(`/v1/public/checkout/${slug}`);
+    expect(slugOnly.status).toBe(404);
+    expect(slugOnly.body.error.code).toBe('TOPUP_LINK_UNMATCHED');
+
+    // An ordinary unmarked link that no charge records as a top-up still prices normally.
+    const ordinary = await request(app)
+      .post('/v1/dashboard/checkout-links')
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ title: 'Topup mug', slug: 'topup-mug-ordinary', usdAmount: 4, mode: 'test' });
+    expect(ordinary.status).toBe(201);
+    const ordinaryGet = await request(app).get('/v1/public/checkout/topup-mug-ordinary');
+    expect(ordinaryGet.status).toBe(200);
+    expect(ordinaryGet.body.checkout.fixedPiTopUp).toBeUndefined();
+    const ordinaryQuote = await request(app).post('/v1/public/checkout/topup-mug-ordinary/quote').send({});
+    expect(ordinaryQuote.status).toBe(201);
+  });
+
   it('returns 409 SLUG_TAKEN on concurrent checkout link slug collisions instead of 500', async () => {
     const db = getDb();
     // Simulate a concurrent writer winning the UNIQUE constraint race after the SELECT pre-check
