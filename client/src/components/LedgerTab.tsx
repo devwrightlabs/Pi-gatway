@@ -6,6 +6,7 @@ import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { ChevronRightIcon, ReceiptIcon } from './Icons';
 import { PaymentTimeline } from './PaymentTimeline';
 import { comparePaymentStroops, topUpUsdFromStroops } from '../utils/stroops';
+import { csvCell } from '../utils/csvCell';
 
 function fmtPi(n: number): string {
   return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
@@ -15,11 +16,6 @@ function piToUsd(pi: number, entry: LedgerEntry): number {
   const quotedPi = entry.pi_amount_quoted;
   if (!quotedPi || !entry.usd_amount) return pi * (entry.pi_usd_rate || 0);
   return (pi / quotedPi) * entry.usd_amount;
-}
-
-function csvCell(v: unknown): string {
-  const t = v == null ? '' : String(v);
-  return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
 }
 
 function fmtDate(ts: number): string {
@@ -101,7 +97,7 @@ export const LedgerTab: React.FC<{
   const [deliveries, setDeliveries] = useState<WebhookDeliveryRow[]>([]);
   const [exporting, setExporting] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
-  const [refundUsd, setRefundUsd] = useState('');
+  const [refundPi, setRefundPi] = useState('');
   const [refundReason, setRefundReason] = useState('Customer requested refund');
   const [refundError, setRefundError] = useState<string | null>(null);
   const [confirmRefund, setConfirmRefund] = useState(false);
@@ -166,7 +162,7 @@ export const LedgerTab: React.FC<{
 
   const openRefundFlow = (entry: LedgerEntry) => {
     const remainingPi = Math.max(0, (entry.pi_amount_paid ?? entry.pi_amount_quoted) - entry.refunded_pi);
-    setRefundUsd(fmtPi(remainingPi));
+    setRefundPi(fmtPi(remainingPi));
     setRefundReason('Customer requested refund');
     setRefundError(null);
     setRefundOpen(true);
@@ -174,7 +170,7 @@ export const LedgerTab: React.FC<{
 
   const validateAndAskRefund = () => {
     if (!selected) return;
-    const amtPi = Number(refundUsd.trim());
+    const amtPi = Number(refundPi.trim());
     const remainingPi = Math.max(0, (selected.pi_amount_paid ?? selected.pi_amount_quoted) - selected.refunded_pi);
     if (!isFinite(amtPi) || amtPi <= 0 || amtPi > remainingPi + 0.000001) {
       setRefundError('Enter a Pi amount within the remaining refundable amount.');
@@ -189,7 +185,7 @@ export const LedgerTab: React.FC<{
     setSubmittingRefund(true);
     try {
       await refundCharge(selected.id, {
-        usdAmount: piToUsd(Number(refundUsd.trim()), selected),
+        usdAmount: piToUsd(Number(refundPi.trim()), selected),
         reason: refundReason.trim() || 'Merchant refund',
       });
       setConfirmRefund(false);
@@ -528,8 +524,8 @@ export const LedgerTab: React.FC<{
               type="number"
               inputMode="decimal"
               step="0.01"
-              value={refundUsd}
-              onChange={(e) => setRefundUsd(e.target.value)}
+              value={refundPi}
+              onChange={(e) => setRefundPi(e.target.value)}
               className="mt-1 w-full min-h-[48px] px-3.5 rounded-xl border border-[#CBD5E1] text-[16px] font-semibold tabular-nums bg-white"
             />
           </label>
@@ -558,7 +554,7 @@ export const LedgerTab: React.FC<{
         open={confirmRefund}
         onClose={() => setConfirmRefund(false)}
         title="Confirm refund record?"
-        description={`Record a ${refundUsd || '0'} Pi refund on "${selected ? humanItemTitle(selected) : 'this payment'}". Full refunds revoke entitlement automatically.`}
+        description={`Record a ${refundPi || '0'} Pi refund on "${selected ? humanItemTitle(selected) : 'this payment'}". Full refunds revoke entitlement automatically.`}
         confirmLabel="Record refund"
         destructive
         busy={submittingRefund}
