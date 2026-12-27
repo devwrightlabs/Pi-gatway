@@ -348,7 +348,6 @@ export const SupportPage: React.FC<{
           id="support-panel-new"
           aria-labelledby="support-tab-new"
           hidden={tab !== 'new'}
-          tabIndex={0}
         >
           <form onSubmit={handleSubmitTicket} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-4">
             <div>
@@ -521,7 +520,6 @@ export const SupportPage: React.FC<{
           id="support-panel-tickets"
           aria-labelledby="support-tab-tickets"
           hidden={tab !== 'tickets'}
-          tabIndex={0}
           className="space-y-3"
         >
             {tickets.length === 0 ? (
@@ -606,7 +604,6 @@ export const SupportPage: React.FC<{
           id="support-panel-feedback"
           aria-labelledby="support-tab-feedback"
           hidden={tab !== 'feedback'}
-          tabIndex={0}
           className="space-y-4"
         >
             <form onSubmit={handleCreateFeedback} className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">

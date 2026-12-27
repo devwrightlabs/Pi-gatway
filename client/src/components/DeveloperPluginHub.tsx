@@ -82,6 +82,7 @@ export const DeveloperPluginHub: React.FC<{
 
   const [ping, setPing] = useState<{ state: 'idle' | 'loading' | 'pass' | 'fail'; ms?: number; detail?: string }>({ state: 'idle' });
   const [whSecret, setWhSecret] = useState('');
+  const [showWhSecret, setShowWhSecret] = useState(false);
   const [whHeader, setWhHeader] = useState('');
   const [whBody, setWhBody] = useState('{"event":"charge.completed","chargeId":"chg_demo_1"}');
   const [whBusy, setWhBusy] = useState(false);
@@ -467,15 +468,27 @@ export const DeveloperPluginHub: React.FC<{
 
           <div className="pt-2 border-t border-[var(--pp-border-inset)] space-y-2">
             <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)]">Webhook signature check</p>
-            <input
-              type="password"
-              value={whSecret}
-              onChange={(e) => setWhSecret(e.target.value)}
-              placeholder="whsec_ signing secret"
-              aria-label="Webhook signing secret"
-              autoComplete="off"
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] font-mono bg-white"
-            />
+            <div className="flex gap-2 items-stretch">
+              <input
+                type={showWhSecret ? 'text' : 'password'}
+                value={whSecret}
+                onChange={(e) => setWhSecret(e.target.value)}
+                placeholder="whsec_ signing secret"
+                aria-label="Webhook signing secret"
+                autoComplete="off"
+                spellCheck={false}
+                className="min-w-0 flex-1 min-h-[44px] px-3 rounded-xl border border-[#CBD5E1] text-[14px] font-mono bg-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowWhSecret((v) => !v)}
+                aria-pressed={showWhSecret}
+                aria-label={showWhSecret ? 'Hide webhook signing secret' : 'Show webhook signing secret'}
+                className="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl border border-[var(--pp-border-hairline)] text-[13px] font-semibold text-[var(--pp-ink-primary)] bg-white"
+              >
+                {showWhSecret ? 'Hide' : 'Show'}
+              </button>
+            </div>
             <input
               type="text"
               value={whHeader}
