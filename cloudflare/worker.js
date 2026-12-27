@@ -171,6 +171,15 @@ function workerStroopsToPiString(stroops) {
   return (neg ? "-" : "") + (frac ? whole.toString() + "." + frac : whole.toString());
 }
 function workerStroopsToPiNumber(stroops) { return Number(workerStroopsToPiString(stroops)); }
+const WORKER_TOPUP_LINK_ID_PREFIX = "topup_link_";
+function workerTopUpLinkIdForCharge(chargeId) {
+  return WORKER_TOPUP_LINK_ID_PREFIX + String(chargeId || "");
+}
+function workerParseTopUpChargeIdFromLinkId(linkId) {
+  if (typeof linkId !== "string" || !linkId.startsWith(WORKER_TOPUP_LINK_ID_PREFIX)) return null;
+  const chargeId = linkId.slice(WORKER_TOPUP_LINK_ID_PREFIX.length);
+  return chargeId || null;
+}
 function workerTopUpSlugForCharge(chargeId) {
   const clean = String(chargeId || "").toLowerCase().replace(/[^a-z0-9-]+/g, "").replace(/^-+|-+$/g, "").slice(0, 48);
   return "topup-" + (clean || "charge");
@@ -218,12 +227,20 @@ function workerIsUnreconciledTopUp(charge) {
   return typeof meta.topUpForChargeId === "string" && typeof meta.topUpReconciledAt !== "number";
 }
 async function workerResolveFixedPiTopUpForLink(env, link) {
-  if (!link || typeof link.slug !== "string" || !link.slug.startsWith("topup-")) return null;
-  const candidateChargeId = link.slug.slice("topup-".length);
+  if (!link) return null;
+  const markedChargeId = workerParseTopUpChargeIdFromLinkId(link.id);
+  const isMarkedTopUp = Boolean(markedChargeId);
+  let candidateChargeId = markedChargeId;
+  if (!candidateChargeId) {
+    if (typeof link.slug !== "string" || !link.slug.startsWith("topup-")) return null;
+    candidateChargeId = link.slug.slice("topup-".length);
+    if (!candidateChargeId) return null;
+  }
   const original = await env.DB.prepare(
     "SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id = ? AND merchant_id = ?"
   ).bind(candidateChargeId, link.merchant_id).first();
   if (!original) {
+    if (!isMarkedTopUp) return null;
     return {
       isFixedPiTopUp: true,
       unmatched: true,
@@ -233,7 +250,14 @@ async function workerResolveFixedPiTopUpForLink(env, link) {
     };
   }
   const topUp = workerExtractTopUpMeta(original.metadata);
-  if (!topUp || (topUp.slug !== link.slug && topUp.checkoutLinkId !== link.id)) {
+  const matchesRecordedLink = Boolean(
+    topUp && (
+      (topUp.checkoutLinkId && topUp.checkoutLinkId === link.id) ||
+      (!topUp.checkoutLinkId && topUp.slug === link.slug)
+    )
+  );
+  if (!matchesRecordedLink) {
+    if (!isMarkedTopUp) return null;
     return {
       isFixedPiTopUp: true,
       unmatched: true,
@@ -276,9 +300,6 @@ async function workerCheckTopUpApprovalAllowed(env, charge) {
   return null;
 }
 async function workerFlagDuplicateTopUpPayment(env, original, completedCharge, topUpPaidStroops, now) {
-  const origMeta = workerParseChargeMetadata(original.metadata);
-  const existingDups = Array.isArray(origMeta.duplicateTopUpPayments) ? origMeta.duplicateTopUpPayments : [];
-  const alreadyFlagged = existingDups.some((d) => d && d.chargeId === completedCharge.id);
   const dupEntry = {
     chargeId: completedCharge.id,
     ...(completedCharge.pi_payment_id ? { piPaymentId: completedCharge.pi_payment_id } : {}),
@@ -287,34 +308,57 @@ async function workerFlagDuplicateTopUpPayment(env, original, completedCharge, t
     detectedAt: now,
     status: "merchant_review_required",
   };
-  const nextDups = alreadyFlagged ? existingDups : [...existingDups, dupEntry];
-  const existingTopUp = workerExtractTopUpMeta(original.metadata);
   const completedMeta = workerParseChargeMetadata(completedCharge.metadata);
+  let currentOrig = original;
+  let alreadyFlagged = false;
+  let casUpdated = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0) {
+      const fresh = await env.DB.prepare(
+        "SELECT id, merchant_id, metadata FROM charges WHERE id = ? AND merchant_id = ?"
+      ).bind(original.id, original.merchant_id).first();
+      if (!fresh) break;
+      currentOrig = fresh;
+    }
+    const origMeta = workerParseChargeMetadata(currentOrig.metadata);
+    const existingDups = Array.isArray(origMeta.duplicateTopUpPayments) ? origMeta.duplicateTopUpPayments : [];
+    alreadyFlagged = existingDups.some((d) => d && d.chargeId === completedCharge.id);
+    if (alreadyFlagged) {
+      casUpdated = true;
+      break;
+    }
+    const nextDups = [...existingDups, dupEntry];
+    const expectedRawMeta = currentOrig.metadata === undefined ? null : currentOrig.metadata;
+    const casRes = await env.DB.prepare(
+      "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.duplicateTopUpPayments', json(?), '$.hasDuplicateTopUp', json('true')) WHERE id = ? AND merchant_id = ? AND metadata IS ?"
+    ).bind(JSON.stringify(nextDups), original.id, original.merchant_id, expectedRawMeta).run();
+    if (Number(casRes?.meta?.changes ?? 0) > 0) {
+      casUpdated = true;
+      break;
+    }
+  }
+  const existingTopUp = workerExtractTopUpMeta(currentOrig.metadata);
   const linkId = existingTopUp?.checkoutLinkId || (typeof completedMeta.checkoutLinkId === "string" ? completedMeta.checkoutLinkId : "");
   const slug = existingTopUp?.slug || (typeof completedMeta.checkoutSlug === "string" ? completedMeta.checkoutSlug : workerTopUpSlugForCharge(original.id));
-
-  const batchStmts = [
-    env.DB.prepare(
-      "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.duplicateTopUpPayments', json(?), '$.hasDuplicateTopUp', json('true')) WHERE id = ? AND merchant_id = ?"
-    ).bind(JSON.stringify(nextDups), original.id, original.merchant_id),
+  const finishStmts = [
     env.DB.prepare(
       "UPDATE charges SET metadata = json_set(" + WORKER_SAFE_META_SQL + ", '$.duplicateTopUpPayment', json('true'), '$.duplicateOfChargeId', ?, '$.duplicateDetectedAt', ?, '$.merchantActionRequired', 'refund_or_credit_duplicate_topup', '$.topUpReconciledAt', ?, '$.topUpReconcileStatus', 'duplicate') WHERE id = ? AND merchant_id = ?"
     ).bind(original.id, now, now, completedCharge.id, completedCharge.merchant_id),
   ];
   if (linkId) {
-    batchStmts.push(
+    finishStmts.push(
       env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE id = ? AND merchant_id = ?")
         .bind(now, linkId, original.merchant_id)
     );
   } else if (slug) {
-    batchStmts.push(
+    finishStmts.push(
       env.DB.prepare("UPDATE checkout_links SET active = 0, updated_at = ? WHERE slug = ? AND merchant_id = ?")
         .bind(now, slug, original.merchant_id)
     );
   }
-  await env.DB.batch(batchStmts);
+  await env.DB.batch(finishStmts);
 
-  if (!alreadyFlagged) {
+  if (casUpdated && !alreadyFlagged) {
     try {
       await dispatchWorkerMerchantAlert(env, original.merchant_id, {
         eventType: "charge.topup_duplicate",
@@ -4306,14 +4350,21 @@ export default {
       if (shortfallStroops <= 0n) {
         return errJson("ALREADY_SETTLED", "This payment has no remaining Pi shortfall.", 409);
       }
-      const slug = workerTopUpSlugForCharge(charge.id);
       const shortfallPiStr = workerStroopsToPiString(shortfallStroops);
       const shortfallPiNum = workerStroopsToPiNumber(shortfallStroops);
-      const existingMeta = workerParseChargeMetadata(charge.metadata);
       const existingTopUp = workerExtractTopUpMeta(charge.metadata);
-      const existingLink = await env.DB.prepare(
-        "SELECT * FROM checkout_links WHERE merchant_id = ? AND slug = ?"
-      ).bind(s.session.merchant_id, slug).first();
+      const canonicalLinkId = workerTopUpLinkIdForCharge(charge.id);
+      let existingLink = null;
+      if (existingTopUp?.checkoutLinkId) {
+        existingLink = await env.DB.prepare(
+          "SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?"
+        ).bind(existingTopUp.checkoutLinkId, s.session.merchant_id).first();
+      }
+      if (!existingLink) {
+        existingLink = await env.DB.prepare(
+          "SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?"
+        ).bind(canonicalLinkId, s.session.merchant_id).first();
+      }
       if (
         existingLink &&
         Number(existingLink.active) === 1 &&
@@ -4323,10 +4374,23 @@ export default {
       ) {
         return json({
           checkoutLink: { ...existingLink, fixedPiTopUp: true, shortfallStroops: shortfallStroops.toString(), shortfallPi: shortfallPiStr, originalChargeId: charge.id },
-          sharePath: "/pay/" + slug,
+          sharePath: "/pay/" + existingLink.slug,
           reused: true,
-          topUp: { ...existingTopUp, sharePath: "/pay/" + slug, originalChargeId: charge.id },
+          topUp: { ...existingTopUp, slug: existingLink.slug, sharePath: "/pay/" + existingLink.slug, originalChargeId: charge.id },
         }, 200);
+      }
+      let slug = existingLink ? existingLink.slug : workerTopUpSlugForCharge(charge.id);
+      if (!existingLink) {
+        const baseSlug = slug;
+        let collision = await env.DB.prepare("SELECT id FROM checkout_links WHERE slug = ?").bind(slug).first();
+        for (let attempt = 0; collision && attempt < 5; attempt++) {
+          const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 6);
+          slug = baseSlug.slice(0, 53) + "-" + suffix;
+          collision = await env.DB.prepare("SELECT id FROM checkout_links WHERE slug = ?").bind(slug).first();
+        }
+        if (collision) {
+          return errJson("SLUG_TAKEN", "Could not allocate a unique top-up checkout slug; please retry.", 409);
+        }
       }
       const merchant = await env.DB.prepare("SELECT name FROM merchants WHERE id = ?").bind(s.session.merchant_id).first();
       const now = Date.now();
@@ -4335,7 +4399,7 @@ export default {
       const description = "Exact Pi shortfall top-up (" + shortfallPiStr + " Pi) for payment " + String(charge.id).slice(0, 8);
       const refUsd = Math.max(0.01, Math.round(shortfallPiNum * (Number(charge.pi_usd_rate) || 0.05) * 100) / 100);
       const mode = charge.mode === "live" ? "live" : "test";
-      const linkId = existingLink ? existingLink.id : crypto.randomUUID();
+      const linkId = existingLink ? existingLink.id : canonicalLinkId;
       const topUpRecord = {
         checkoutLinkId: linkId,
         slug,
@@ -4430,12 +4494,28 @@ export default {
     if (pubCheckoutSettleMatch && method === "POST") {
       await ensureV2Tables(env);
       const slug = decodeURIComponent(pubCheckoutSettleMatch[1]);
+      const chargeId = decodeURIComponent(pubCheckoutSettleMatch[2]);
       const action = pubCheckoutSettleMatch[3];
-      const link = action === "complete"
-        ? await env.DB.prepare("SELECT id, merchant_id, title, mode FROM checkout_links WHERE slug = ?").bind(slug).first()
-        : await env.DB.prepare("SELECT id, merchant_id, title, mode FROM checkout_links WHERE slug = ? AND active = 1").bind(slug).first();
+      const link = await env.DB.prepare("SELECT id, merchant_id, slug, title, mode, active FROM checkout_links WHERE slug = ?").bind(slug).first();
       if (!link) return errJson("NOT_FOUND", "Checkout link not found", 404);
-      const res = await settleWorkerPublicCharge(env, request, link.merchant_id, decodeURIComponent(pubCheckoutSettleMatch[2]), action);
+      if (Number(link.active) !== 1) {
+        if (action !== "complete") return errJson("NOT_FOUND", "Checkout link not found", 404);
+        const existingCharge = await env.DB.prepare(
+          "SELECT id, status, product_ref, metadata FROM charges WHERE id = ? AND merchant_id = ?"
+        ).bind(chargeId, link.merchant_id).first();
+        if (!existingCharge) return errJson("NOT_FOUND", "Checkout link not found", 404);
+        const chargeMeta = workerParseChargeMetadata(existingCharge.metadata);
+        const belongsToLink =
+          chargeMeta.checkoutLinkId === link.id ||
+          chargeMeta.checkoutSlug === link.slug ||
+          existingCharge.product_ref === "checkout:" + link.slug;
+        const needsFinishOrReconcile =
+          existingCharge.status === "approved" || workerIsUnreconciledTopUp(existingCharge);
+        if (!belongsToLink || !needsFinishOrReconcile) {
+          return errJson("NOT_FOUND", "Checkout link not found or inactive", 404);
+        }
+      }
+      const res = await settleWorkerPublicCharge(env, request, link.merchant_id, chargeId, action);
       if (res.error) return res.error;
       if (action === "approve") return json({ charge: serializeCharge(res.charge, 0) });
       await enqueueWorkerWebhook(env, link.merchant_id, res.charge, "charge.completed");

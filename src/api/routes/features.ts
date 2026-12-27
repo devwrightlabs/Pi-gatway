@@ -29,6 +29,7 @@ import {
   resolveFixedPiTopUpForLink,
   stroopsToPiNumber,
   stroopsToPiString,
+  topUpLinkIdForCharge,
   topUpSlugForCharge,
 } from '../../payment/topup';
 import { createCharge } from '../../payment/service';
@@ -248,13 +249,18 @@ router.get(
         paymentCount: st?.count ?? 0,
         paidCount: st?.paid ?? 0,
         ...(topUp
-          ? {
-              fixedPiTopUp: true,
-              shortfallStroops: topUp.shortfallStroops.toString(),
-              shortfallPi: topUp.piAmountStr,
-              originalChargeId: topUp.originalChargeId,
-              topUpSettled: topUp.settled,
-            }
+          ? topUp.unmatched
+            ? {
+                fixedPiTopUp: true,
+                topUpUnmatched: true,
+              }
+            : {
+                fixedPiTopUp: true,
+                shortfallStroops: topUp.shortfallStroops.toString(),
+                shortfallPi: topUp.piAmountStr,
+                originalChargeId: topUp.originalChargeId,
+                topUpSettled: topUp.settled,
+              }
           : {}),
       };
     });
@@ -413,15 +419,23 @@ router.post(
       return;
     }
 
-    const slug = topUpSlugForCharge(charge.id);
     const shortfallPiStr = stroopsToPiString(shortfallStroops);
     const shortfallPiNum = stroopsToPiNumber(shortfallStroops);
     const existingMeta = parseChargeMetadata(charge.metadata);
     const existingTopUp = extractTopUpMeta(charge.metadata);
+    const canonicalLinkId = topUpLinkIdForCharge(charge.id);
 
-    const existingLink = db
-      .prepare(`SELECT * FROM checkout_links WHERE merchant_id = ? AND slug = ?`)
-      .get(merchantId, slug) as Record<string, unknown> | undefined;
+    let existingLink: Record<string, unknown> | undefined;
+    if (existingTopUp?.checkoutLinkId) {
+      existingLink = db
+        .prepare(`SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?`)
+        .get(existingTopUp.checkoutLinkId, merchantId) as Record<string, unknown> | undefined;
+    }
+    if (!existingLink) {
+      existingLink = db
+        .prepare(`SELECT * FROM checkout_links WHERE id = ? AND merchant_id = ?`)
+        .get(canonicalLinkId, merchantId) as Record<string, unknown> | undefined;
+    }
 
     if (
       existingLink &&
@@ -430,6 +444,7 @@ router.post(
       existingTopUp.status === 'open' &&
       existingTopUp.shortfallStroops === shortfallStroops.toString()
     ) {
+      const reusedSlug = String(existingLink['slug']);
       res.status(200).json({
         checkoutLink: {
           ...existingLink,
@@ -438,15 +453,33 @@ router.post(
           shortfallPi: shortfallPiStr,
           originalChargeId: charge.id,
         },
-        sharePath: `/pay/${slug}`,
+        sharePath: `/pay/${reusedSlug}`,
         reused: true,
         topUp: {
           ...existingTopUp,
-          sharePath: `/pay/${slug}`,
+          slug: reusedSlug,
+          sharePath: `/pay/${reusedSlug}`,
           originalChargeId: charge.id,
         },
       });
       return;
+    }
+
+    let slug = existingLink ? String(existingLink['slug']) : topUpSlugForCharge(charge.id);
+    if (!existingLink) {
+      const baseSlug = slug;
+      let collision = db.prepare(`SELECT id FROM checkout_links WHERE slug = ?`).get(slug);
+      for (let attempt = 0; collision && attempt < 5; attempt++) {
+        const suffix = uuidv4().replace(/-/g, '').slice(0, 6);
+        slug = `${baseSlug.slice(0, 53)}-${suffix}`;
+        collision = db.prepare(`SELECT id FROM checkout_links WHERE slug = ?`).get(slug);
+      }
+      if (collision) {
+        res.status(409).json({
+          error: { code: 'SLUG_TAKEN', message: 'Could not allocate a unique top-up checkout slug; please retry.' },
+        });
+        return;
+      }
     }
 
     const merchant = getMerchantRow(merchantId);
@@ -471,7 +504,7 @@ router.post(
           WHERE id = ? AND merchant_id = ?`,
       ).run(title, description, refUsd, mode, now, linkId, merchantId);
     } else {
-      linkId = uuidv4();
+      linkId = canonicalLinkId;
       db.prepare(
         `INSERT INTO checkout_links
            (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at)
@@ -554,6 +587,12 @@ router.get(
     const linkBranding = getMerchantBrandingIfEntitled(link.merchant_id).branding;
     const fixedTopUp = resolveFixedPiTopUpForLink(db, link);
     if (fixedTopUp) {
+      if (fixedTopUp.unmatched) {
+        res.status(404).json({
+          error: { code: 'TOPUP_LINK_UNMATCHED', message: fixedTopUp.errorMessage ?? 'This shortfall top-up link could not be matched to its original payment.' },
+        });
+        return;
+      }
       if (fixedTopUp.settled) {
         res.status(409).json({
           error: { code: 'ALREADY_SETTLED', message: 'This shortfall top-up has already been paid.' },
@@ -645,6 +684,12 @@ router.post(
     }
 
     const fixedTopUp = resolveFixedPiTopUpForLink(db, link);
+    if (fixedTopUp?.unmatched) {
+      res.status(404).json({
+        error: { code: 'TOPUP_LINK_UNMATCHED', message: fixedTopUp.errorMessage ?? 'This shortfall top-up link could not be matched to its original payment.' },
+      });
+      return;
+    }
     if (fixedTopUp?.settled) {
       res.status(409).json({
         error: { code: 'ALREADY_SETTLED', message: 'This shortfall top-up has already been paid.' },

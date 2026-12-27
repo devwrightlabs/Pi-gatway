@@ -17,6 +17,9 @@ export interface ChargeTopUpMeta {
 
 export interface FixedPiTopUpResolution {
   isFixedPiTopUp: true;
+  unmatched?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
   settled: boolean;
   originalChargeId: string;
   shortfallStroops: bigint;
@@ -61,6 +64,19 @@ export function stroopsToPiString(stroops: bigint): string {
 
 export function stroopsToPiNumber(stroops: bigint): number {
   return Number(stroopsToPiString(stroops));
+}
+
+export const TOPUP_LINK_ID_PREFIX = 'topup_link_';
+
+/** Stored ID marker tying a top-up checkout link 1:1 to its original short-paid charge without schema changes. */
+export function topUpLinkIdForCharge(chargeId: string): string {
+  return TOPUP_LINK_ID_PREFIX + String(chargeId ?? '');
+}
+
+export function parseTopUpChargeIdFromLinkId(linkId: string | null | undefined): string | null {
+  if (typeof linkId !== 'string' || !linkId.startsWith(TOPUP_LINK_ID_PREFIX)) return null;
+  const chargeId = linkId.slice(TOPUP_LINK_ID_PREFIX.length);
+  return chargeId || null;
 }
 
 /** Deterministic slug tying a top-up checkout link 1:1 to its original short-paid charge. */
@@ -143,8 +159,14 @@ export function resolveFixedPiTopUpForLink(
   db: Database.Database,
   link: { id: string; merchant_id: string; slug: string },
 ): FixedPiTopUpResolution | null {
-  if (!link.slug.startsWith('topup-')) return null;
-  const candidateChargeId = link.slug.slice('topup-'.length);
+  const markedChargeId = parseTopUpChargeIdFromLinkId(link.id);
+  const isMarkedTopUp = Boolean(markedChargeId);
+  let candidateChargeId = markedChargeId;
+  if (!candidateChargeId) {
+    if (!link.slug.startsWith('topup-')) return null;
+    candidateChargeId = link.slug.slice('topup-'.length);
+    if (!candidateChargeId) return null;
+  }
   const original = db
     .prepare(`SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id=? AND merchant_id=?`)
     .get(candidateChargeId, link.merchant_id) as
@@ -158,9 +180,40 @@ export function resolveFixedPiTopUpForLink(
       }
     | undefined;
 
-  if (!original) return null;
+  if (!original) {
+    if (!isMarkedTopUp) return null;
+    return {
+      isFixedPiTopUp: true,
+      unmatched: true,
+      errorCode: 'TOPUP_LINK_UNMATCHED',
+      errorMessage: 'This shortfall top-up link could not be matched to its original payment.',
+      settled: false,
+      originalChargeId: candidateChargeId,
+      shortfallStroops: 0n,
+      piAmount: 0,
+      piAmountStr: '0',
+      piUsdRate: 0,
+    };
+  }
   const topUp = extractTopUpMeta(original.metadata);
-  if (!topUp || (topUp.slug !== link.slug && topUp.checkoutLinkId !== link.id)) return null;
+  if (
+    !topUp ||
+    (topUp.checkoutLinkId ? topUp.checkoutLinkId !== link.id : topUp.slug !== link.slug)
+  ) {
+    if (!isMarkedTopUp) return null;
+    return {
+      isFixedPiTopUp: true,
+      unmatched: true,
+      errorCode: 'TOPUP_LINK_UNMATCHED',
+      errorMessage: 'This shortfall top-up link could not be matched to its original payment.',
+      settled: false,
+      originalChargeId: original.id,
+      shortfallStroops: 0n,
+      piAmount: 0,
+      piAmountStr: '0',
+      piUsdRate: 0,
+    };
+  }
 
   let shortfallStroops = 0n;
   try {

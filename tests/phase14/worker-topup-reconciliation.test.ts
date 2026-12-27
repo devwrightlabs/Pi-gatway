@@ -108,5 +108,56 @@ describe('Cloudflare Worker top-up approval, reconciliation, retry & duplicate g
     expect(out.unmatchedTopUp.simCode).toBe('TOPUP_LINK_UNMATCHED');
     expect(out.unmatchedTopUp.sdkStatus).toBe(404);
     expect(out.unmatchedTopUp.sdkCode).toBe('TOPUP_LINK_UNMATCHED');
+    expect(out.unmatchedTopUp.wipedGetStatus).toBe(404);
+    expect(out.unmatchedTopUp.wipedGetCode).toBe('TOPUP_LINK_UNMATCHED');
+    expect(out.unmatchedTopUp.wipedQuoteStatus).toBe(404);
+    expect(out.unmatchedTopUp.wipedQuoteCode).toBe('TOPUP_LINK_UNMATCHED');
+  });
+
+  it('allows ordinary merchant links titled "Topup ..." and custom "topup-..." slugs to load and complete normally', () => {
+    expect(out.ordinaryTopUpLinks.titledCreateStatus).toBe(201);
+    expect(out.ordinaryTopUpLinks.titledSlug).toMatch(/^topup-card-10-/);
+    expect(out.ordinaryTopUpLinks.titledGetStatus).toBe(200);
+    expect(out.ordinaryTopUpLinks.titledIsFixedTopUp).toBe(false);
+    expect(out.ordinaryTopUpLinks.titledQuoteStatus).toBe(201);
+    expect(out.ordinaryTopUpLinks.titledApproveStatus).toBe(200);
+    expect(out.ordinaryTopUpLinks.titledCompleteStatus).toBe(200);
+    expect(out.ordinaryTopUpLinks.customCreateStatus).toBe(201);
+    expect(out.ordinaryTopUpLinks.customGetStatus).toBe(200);
+    expect(out.ordinaryTopUpLinks.customIsFixedTopUp).toBe(false);
+    expect(out.ordinaryTopUpLinks.customQuoteStatus).toBe(201);
+  });
+
+  it('prevents top-up link creation from overwriting an ordinary link with a colliding slug', () => {
+    expect(out.slugCollision.ordCreateStatus).toBe(201);
+    expect(out.slugCollision.topCreateStatus).toBe(201);
+    expect(out.slugCollision.topId).toBe('topup_link_chg-collide-1');
+    expect(out.slugCollision.disambiguated).toBe(true);
+    expect(out.slugCollision.reusedFlag).toBe(true);
+    expect(out.slugCollision.reusedSlug).toBe(out.slugCollision.topSlug);
+    expect(out.slugCollision.ordIdPreserved).toBe(true);
+    expect(out.slugCollision.ordTitlePreserved).toBe(true);
+    expect(out.slugCollision.ordUsdPreserved).toBe(true);
+    expect(out.slugCollision.ordGetStatus).toBe(200);
+    expect(out.slugCollision.ordIsFixedTopUp).toBe(false);
+    expect(out.slugCollision.ordQuoteStatus).toBe(201);
+    expect(out.slugCollision.topGetStatus).toBe(200);
+    expect(out.slugCollision.topExactPi).toBe('0.5');
+    expect(out.slugCollision.topQuotePi).toBeCloseTo(0.5, 7);
+  });
+
+  it('preserves concurrent duplicate top-up flags via compare-and-set without losing entries', () => {
+    expect(out.duplicateCas.c2Status).toBe(200);
+    expect(out.duplicateCas.c3Status).toBe(200);
+    expect(out.duplicateCas.origPaid).toBeCloseTo(10, 7);
+    expect(out.duplicateCas.dupCount).toBe(2);
+    expect(out.duplicateCas.dupIds).toEqual(out.duplicateCas.expectedIds);
+  });
+
+  it('limits completion on inactive links to approved or unreconciled charges belonging to that link', () => {
+    expect(out.inactiveLinkGuard.pendCompleteStatus).toBe(404);
+    expect(out.inactiveLinkGuard.otherCompleteStatus).toBe(404);
+    expect(out.inactiveLinkGuard.apprCompleteStatus).toBe(200);
+    expect(out.inactiveLinkGuard.alreadyDoneCompleteStatus).toBe(404);
   });
 });

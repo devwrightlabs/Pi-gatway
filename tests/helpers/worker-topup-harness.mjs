@@ -357,11 +357,19 @@ const out = {};
 
 // 7. Unmatched top-up link returns error (never falls back to rounded USD pricing)
 {
-  db.prepare("INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES ('cl_orphan','m1','topup-nonexistent-charge','Orphan TopUp','Orphan','Shop','#0F6B70',NULL,5.00,'test',1,?,?)").run(now, now);
+  db.prepare("INSERT INTO checkout_links (id, merchant_id, slug, title, description, display_name, brand_color, product_id, usd_amount, mode, active, created_at, updated_at) VALUES ('topup_link_nonexistent-charge','m1','topup-nonexistent-charge','Orphan TopUp','Orphan','Shop','#0F6B70',NULL,5.00,'test',1,?,?)").run(now, now);
   const g = await call('GET', '/v1/public/checkout/topup-nonexistent-charge');
   const q = await call('POST', '/v1/public/checkout/topup-nonexistent-charge/quote', {});
   const s = await call('POST', '/v1/public/checkout/topup-nonexistent-charge/simulate-test', {});
   const sdk = await call('POST', '/v1/public/sdk/checkout', { productSlug: 'topup-nonexistent-charge' }, apiKeyHeaders);
+
+  // Also verify a real top-up link whose original charge metadata was wiped fails closed
+  seedShortPaidCharge('chg_wiped', 10, 9.5);
+  const mk = await call('POST', '/v1/dashboard/charges/chg_wiped/top-up-link', {}, dashHeaders);
+  const wipedSlug = mk.data.checkoutLink.slug;
+  db.prepare("UPDATE charges SET metadata = '{}' WHERE id = 'chg_wiped'").run();
+  const gw = await call('GET', '/v1/public/checkout/' + wipedSlug);
+  const qw = await call('POST', '/v1/public/checkout/' + wipedSlug + '/quote', {});
 
   out.unmatchedTopUp = {
     getStatus: g.status,
@@ -372,6 +380,180 @@ const out = {};
     simCode: s.data?.error?.code,
     sdkStatus: sdk.status,
     sdkCode: sdk.data?.error?.code,
+    wipedGetStatus: gw.status,
+    wipedGetCode: gw.data?.error?.code,
+    wipedQuoteStatus: qw.status,
+    wipedQuoteCode: qw.data?.error?.code,
+  };
+}
+
+// 8. Ordinary merchant links titled "Topup ..." or with custom "topup-..." slugs work normally
+{
+  const titledRes = await call('POST', '/v1/dashboard/checkout-links', { title: 'Topup card 10', usdAmount: 10, mode: 'test' }, dashHeaders);
+  const titledSlug = titledRes.data?.checkoutLink?.slug;
+  const titledGet = await call('GET', '/v1/public/checkout/' + titledSlug);
+  const titledQuote = await call('POST', '/v1/public/checkout/' + titledSlug + '/quote', {});
+  registerPiPayment('pi_ord_titled_1', titledQuote.data.charge.piAmountQuoted, { txid: 'tx_ord_titled_1' });
+  const titledApprove = await call('POST', '/v1/public/checkout/' + titledSlug + '/charges/' + titledQuote.data.charge.id + '/approve', {
+    clientToken: titledQuote.data.clientToken,
+    piPaymentId: 'pi_ord_titled_1',
+    paidPiAmount: titledQuote.data.charge.piAmountQuoted,
+  });
+  const titledComplete = await call('POST', '/v1/public/checkout/' + titledSlug + '/charges/' + titledQuote.data.charge.id + '/complete', {
+    clientToken: titledQuote.data.clientToken,
+    piPaymentId: 'pi_ord_titled_1',
+    txid: 'tx_ord_titled_1',
+    paidPiAmount: titledQuote.data.charge.piAmountQuoted,
+  });
+
+  const customRes = await call('POST', '/v1/dashboard/checkout-links', { title: 'VIP Pack', slug: 'topup-vip-pack', usdAmount: 15, mode: 'test' }, dashHeaders);
+  const customGet = await call('GET', '/v1/public/checkout/topup-vip-pack');
+  const customQuote = await call('POST', '/v1/public/checkout/topup-vip-pack/quote', {});
+
+  out.ordinaryTopUpLinks = {
+    titledCreateStatus: titledRes.status,
+    titledSlug,
+    titledGetStatus: titledGet.status,
+    titledIsFixedTopUp: Boolean(titledGet.data?.checkout?.fixedPiTopUp),
+    titledQuoteStatus: titledQuote.status,
+    titledApproveStatus: titledApprove.status,
+    titledCompleteStatus: titledComplete.status,
+    customCreateStatus: customRes.status,
+    customGetStatus: customGet.status,
+    customIsFixedTopUp: Boolean(customGet.data?.checkout?.fixedPiTopUp),
+    customQuoteStatus: customQuote.status,
+  };
+}
+
+// 9. Top-up creation does not overwrite an ordinary link with a colliding slug
+{
+  seedShortPaidCharge('chg-collide-1', 10, 9.5);
+  const ordRes = await call('POST', '/v1/dashboard/checkout-links', {
+    title: 'My Custom Topup',
+    slug: 'topup-chg-collide-1',
+    usdAmount: 25,
+    mode: 'test',
+  }, dashHeaders);
+  const ordId = ordRes.data?.checkoutLink?.id;
+
+  const topRes = await call('POST', '/v1/dashboard/charges/chg-collide-1/top-up-link', {}, dashHeaders);
+  const topSlug = topRes.data?.checkoutLink?.slug;
+  const topId = topRes.data?.checkoutLink?.id;
+  const topReuse = await call('POST', '/v1/dashboard/charges/chg-collide-1/top-up-link', {}, dashHeaders);
+
+  const ordAfter = db.prepare("SELECT id, title, usd_amount, active FROM checkout_links WHERE slug = 'topup-chg-collide-1'").get();
+  const ordGet = await call('GET', '/v1/public/checkout/topup-chg-collide-1');
+  const ordQuote = await call('POST', '/v1/public/checkout/topup-chg-collide-1/quote', {});
+  const topGet = await call('GET', '/v1/public/checkout/' + topSlug);
+  const topQuote = await call('POST', '/v1/public/checkout/' + topSlug + '/quote', {});
+
+  out.slugCollision = {
+    ordCreateStatus: ordRes.status,
+    topCreateStatus: topRes.status,
+    topId,
+    topSlug,
+    disambiguated: topSlug !== 'topup-chg-collide-1',
+    reusedFlag: topReuse.data?.reused,
+    reusedSlug: topReuse.data?.checkoutLink?.slug,
+    ordIdPreserved: ordAfter?.id === ordId,
+    ordTitlePreserved: ordAfter?.title === 'My Custom Topup',
+    ordUsdPreserved: ordAfter?.usd_amount === 25,
+    ordGetStatus: ordGet.status,
+    ordIsFixedTopUp: Boolean(ordGet.data?.checkout?.fixedPiTopUp),
+    ordQuoteStatus: ordQuote.status,
+    topGetStatus: topGet.status,
+    topExactPi: topGet.data?.quotePreview?.exactPi,
+    topQuotePi: topQuote.data?.charge?.piAmountQuoted,
+  };
+}
+
+// 10. Compare-and-set preserves multiple duplicate top-up flags without losing entries
+{
+  seedShortPaidCharge('chg_cas_dup', 10, 9.5);
+  const mk = await call('POST', '/v1/dashboard/charges/chg_cas_dup/top-up-link', {}, dashHeaders);
+  const slug = mk.data.checkoutLink.slug;
+  const q1 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  const q2 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  const q3 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  registerPiPayment('pi_cas_1', 0.5, { txid: 'tx_cas_1' });
+  registerPiPayment('pi_cas_2', 0.5, { txid: 'tx_cas_2' });
+  registerPiPayment('pi_cas_3', 0.5, { txid: 'tx_cas_3' });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q1.data.charge.id + '/approve', { clientToken: q1.data.clientToken, piPaymentId: 'pi_cas_1', paidPiAmount: 0.5 });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/approve', { clientToken: q2.data.clientToken, piPaymentId: 'pi_cas_2', paidPiAmount: 0.5 });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q3.data.charge.id + '/approve', { clientToken: q3.data.clientToken, piPaymentId: 'pi_cas_3', paidPiAmount: 0.5 });
+
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q1.data.charge.id + '/complete', { clientToken: q1.data.clientToken, piPaymentId: 'pi_cas_1', txid: 'tx_cas_1', paidPiAmount: 0.5 });
+  const [c2, c3] = await Promise.all([
+    call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/complete', { clientToken: q2.data.clientToken, piPaymentId: 'pi_cas_2', txid: 'tx_cas_2', paidPiAmount: 0.5 }),
+    call('POST', '/v1/public/checkout/' + slug + '/charges/' + q3.data.charge.id + '/complete', { clientToken: q3.data.clientToken, piPaymentId: 'pi_cas_3', txid: 'tx_cas_3', paidPiAmount: 0.5 }),
+  ]);
+  const orig = db.prepare("SELECT pi_amount_paid, metadata FROM charges WHERE id = 'chg_cas_dup'").get();
+  const origMeta = JSON.parse(orig.metadata);
+  out.duplicateCas = {
+    c2Status: c2.status,
+    c3Status: c3.status,
+    origPaid: orig.pi_amount_paid,
+    dupCount: Array.isArray(origMeta.duplicateTopUpPayments) ? origMeta.duplicateTopUpPayments.length : 0,
+    dupIds: (origMeta.duplicateTopUpPayments || []).map((d) => d.chargeId).sort(),
+    expectedIds: [q2.data.charge.id, q3.data.charge.id].sort(),
+  };
+}
+
+// 11. Inactive checkout links only allow completion for charges belonging to that link that need to finish or reconcile
+{
+  const l1 = await call('POST', '/v1/dashboard/checkout-links', { title: 'Inactive Guard Link', slug: 'inactive-guard-1', usdAmount: 10, mode: 'test' }, dashHeaders);
+  const l2 = await call('POST', '/v1/dashboard/checkout-links', { title: 'Other Link', slug: 'inactive-guard-other', usdAmount: 10, mode: 'test' }, dashHeaders);
+  const qPend = await call('POST', '/v1/public/checkout/inactive-guard-1/quote', {});
+  const qAppr = await call('POST', '/v1/public/checkout/inactive-guard-1/quote', {});
+  const qOther = await call('POST', '/v1/public/checkout/inactive-guard-other/quote', {});
+
+  registerPiPayment('pi_ig_pend', qPend.data.charge.piAmountQuoted, { txid: 'tx_ig_pend' });
+  registerPiPayment('pi_ig_appr', qAppr.data.charge.piAmountQuoted, { txid: 'tx_ig_appr' });
+  registerPiPayment('pi_ig_other', qOther.data.charge.piAmountQuoted, { txid: 'tx_ig_other' });
+  await call('POST', '/v1/public/checkout/inactive-guard-1/charges/' + qAppr.data.charge.id + '/approve', {
+    clientToken: qAppr.data.clientToken,
+    piPaymentId: 'pi_ig_appr',
+    paidPiAmount: qAppr.data.charge.piAmountQuoted,
+  });
+  await call('POST', '/v1/public/checkout/inactive-guard-other/charges/' + qOther.data.charge.id + '/approve', {
+    clientToken: qOther.data.clientToken,
+    piPaymentId: 'pi_ig_other',
+    paidPiAmount: qOther.data.charge.piAmountQuoted,
+  });
+
+  // Deactivate inactive-guard-1
+  db.prepare("UPDATE checkout_links SET active = 0 WHERE slug = 'inactive-guard-1'").run();
+
+  const pendComplete = await call('POST', '/v1/public/checkout/inactive-guard-1/charges/' + qPend.data.charge.id + '/complete', {
+    clientToken: qPend.data.clientToken,
+    piPaymentId: 'pi_ig_pend',
+    txid: 'tx_ig_pend',
+    paidPiAmount: qPend.data.charge.piAmountQuoted,
+  });
+  const otherComplete = await call('POST', '/v1/public/checkout/inactive-guard-1/charges/' + qOther.data.charge.id + '/complete', {
+    clientToken: qOther.data.clientToken,
+    piPaymentId: 'pi_ig_other',
+    txid: 'tx_ig_other',
+    paidPiAmount: qOther.data.charge.piAmountQuoted,
+  });
+  const apprComplete = await call('POST', '/v1/public/checkout/inactive-guard-1/charges/' + qAppr.data.charge.id + '/complete', {
+    clientToken: qAppr.data.clientToken,
+    piPaymentId: 'pi_ig_appr',
+    txid: 'tx_ig_appr',
+    paidPiAmount: qAppr.data.charge.piAmountQuoted,
+  });
+  const alreadyDoneComplete = await call('POST', '/v1/public/checkout/inactive-guard-1/charges/' + qAppr.data.charge.id + '/complete', {
+    clientToken: qAppr.data.clientToken,
+    piPaymentId: 'pi_ig_appr',
+    txid: 'tx_ig_appr',
+    paidPiAmount: qAppr.data.charge.piAmountQuoted,
+  });
+
+  out.inactiveLinkGuard = {
+    pendCompleteStatus: pendComplete.status,
+    otherCompleteStatus: otherComplete.status,
+    apprCompleteStatus: apprComplete.status,
+    alreadyDoneCompleteStatus: alreadyDoneComplete.status,
   };
 }
 
