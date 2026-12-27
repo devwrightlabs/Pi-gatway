@@ -179,4 +179,27 @@ describe('Cloudflare Worker top-up approval, reconciliation, retry & duplicate g
     expect(out.concurrentSlugCollision.topUpRaceStatus).toBe(409);
     expect(out.concurrentSlugCollision.topUpRaceCode).toBe('SLUG_TAKEN');
   });
+
+  it('rejects an unmarked link that a charge records as its top-up instead of pricing it as an ordinary link', () => {
+    expect(out.unmarkedRecordedTopUp.markedId).toBe('topup_link_chg_legacy_unmarked');
+    expect(out.unmarkedRecordedTopUp.byIdGetStatus).toBe(404);
+    expect(out.unmarkedRecordedTopUp.byIdGetCode).toBe('TOPUP_LINK_UNMATCHED');
+    expect(out.unmarkedRecordedTopUp.byIdQuoteStatus).toBe(404);
+    expect(out.unmarkedRecordedTopUp.byIdQuoteCode).toBe('TOPUP_LINK_UNMATCHED');
+    expect(out.unmarkedRecordedTopUp.bySlugGetStatus).toBe(404);
+    expect(out.unmarkedRecordedTopUp.bySlugGetCode).toBe('TOPUP_LINK_UNMATCHED');
+    expect(out.unmarkedRecordedTopUp.bySlugQuoteStatus).toBe(404);
+    expect(out.unmarkedRecordedTopUp.bySlugQuoteCode).toBe('TOPUP_LINK_UNMATCHED');
+    expect(out.unmarkedRecordedTopUp.chargesMade).toBe(0);
+    expect(out.unmarkedRecordedTopUp.ordinaryStatus).toBe(200);
+    expect(out.unmarkedRecordedTopUp.ordinaryIsFixedTopUp).toBe(false);
+  });
+
+  it('logs a failure to write the duplicate-payment audit row instead of swallowing it', () => {
+    expect(out.duplicateAuditWriteFailure.status).toBe(200);
+    expect(out.duplicateAuditWriteFailure.auditRowCount).toBe(0);
+    expect(out.duplicateAuditWriteFailure.loggedAuditFailure).toBe(true);
+    expect(out.duplicateAuditWriteFailure.loggedSimulatedError).toBe(true);
+    expect(out.duplicateAuditWriteFailure.auditBatchStillArmed).toBe(false);
+  });
 });

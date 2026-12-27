@@ -163,12 +163,50 @@ export function isUnreconciledTopUp(
   return typeof meta['topUpForChargeId'] === 'string' && typeof meta['topUpReconciledAt'] !== 'number';
 }
 
+/**
+ * Returns the id of a charge of this merchant whose stored top-up record points at this link
+ * (by recorded checkout link id, or by recorded slug when no link id was stored), else null.
+ */
+export function findChargeRecordingTopUpLink(
+  db: Database.Database,
+  link: { id: string; merchant_id: string; slug: string },
+): string | null {
+  const rows = db
+    .prepare(`SELECT id, metadata FROM charges WHERE merchant_id=? AND metadata LIKE '%"topUp"%'`)
+    .all(link.merchant_id) as Array<{ id: string; metadata: string | null }>;
+  for (const row of rows) {
+    const topUp = extractTopUpMeta(row.metadata);
+    if (!topUp) continue;
+    const recorded =
+      (topUp.checkoutLinkId && topUp.checkoutLinkId === link.id) ||
+      (!topUp.checkoutLinkId && topUp.slug === link.slug);
+    if (recorded) return row.id;
+  }
+  return null;
+}
+
 export function resolveFixedPiTopUpForLink(
   db: Database.Database,
   link: { id: string; merchant_id: string; slug: string },
 ): FixedPiTopUpResolution | null {
   const originalChargeId = parseTopUpChargeIdFromLinkId(link.id);
-  if (!originalChargeId) return null;
+  if (!originalChargeId) {
+    // Unmarked (legacy) link: never price it as an ordinary USD link when a charge records it as its top-up.
+    const recordedBy = findChargeRecordingTopUpLink(db, link);
+    if (!recordedBy) return null;
+    return {
+      isFixedPiTopUp: true,
+      unmatched: true,
+      errorCode: 'TOPUP_LINK_UNMATCHED',
+      errorMessage: 'This shortfall top-up link could not be matched to its original payment.',
+      settled: false,
+      originalChargeId: recordedBy,
+      shortfallStroops: 0n,
+      piAmount: 0,
+      piAmountStr: '0',
+      piUsdRate: 0,
+    };
+  }
   const original = db
     .prepare(`SELECT id, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, metadata FROM charges WHERE id=? AND merchant_id=?`)
     .get(originalChargeId, link.merchant_id) as

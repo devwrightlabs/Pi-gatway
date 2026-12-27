@@ -23,6 +23,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS pi_sessions (
 )`);
 
 let failNextBatch = false;
+let failAuditBatch = false;
 let batchCalls = 0;
 let forceDuplicateCasMissCount = 0;
 let forceSlugUniqueErrorCount = 0;
@@ -39,6 +40,7 @@ function norm(v) {
 }
 function stmt(sql, args = []) {
   return {
+    _sql: sql,
     bind(...a) { return stmt(sql, a.map(norm)); },
     async first(col) {
       const r = db.prepare(sql).get(...args);
@@ -77,6 +79,10 @@ const DB = {
     if (failNextBatch) {
       failNextBatch = false;
       throw new Error('SIMULATED_D1_BATCH_FAILURE');
+    }
+    if (failAuditBatch && list.some((s) => String(s._sql || '').includes('topup_duplicate_cas_exhausted'))) {
+      failAuditBatch = false;
+      throw new Error('SIMULATED_AUDIT_BATCH_FAILURE');
     }
     const out = [];
     db.transaction(() => {
@@ -634,6 +640,70 @@ const out = {};
     ordRaceCode: ordRace.data?.error?.code,
     topUpRaceStatus: topUpRace.status,
     topUpRaceCode: topUpRace.data?.error?.code,
+  };
+}
+
+
+// 14. Unmarked legacy top-up links recorded by a charge are rejected, not priced as ordinary links
+{
+  seedShortPaidCharge('chg_legacy_unmarked', 10, 9.5);
+  const linkRes = await call('POST', '/v1/dashboard/charges/chg_legacy_unmarked/top-up-link', {}, dashHeaders);
+  const markedId = linkRes.data.checkoutLink.id;
+  const slug = linkRes.data.checkoutLink.slug;
+  const legacyId = 'legacy-' + crypto.randomUUID();
+  db.prepare('UPDATE checkout_links SET id = ? WHERE id = ?').run(legacyId, markedId);
+  const row = db.prepare("SELECT metadata FROM charges WHERE id = 'chg_legacy_unmarked'").get();
+  const meta = JSON.parse(row.metadata || '{}');
+  meta.topUp.checkoutLinkId = legacyId;
+  db.prepare("UPDATE charges SET metadata = ? WHERE id = 'chg_legacy_unmarked'").run(JSON.stringify(meta));
+  const byIdGet = await call('GET', '/v1/public/checkout/' + slug);
+  const byIdQuote = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  delete meta.topUp.checkoutLinkId;
+  db.prepare("UPDATE charges SET metadata = ? WHERE id = 'chg_legacy_unmarked'").run(JSON.stringify(meta));
+  const bySlugGet = await call('GET', '/v1/public/checkout/' + slug);
+  const bySlugQuote = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  const chargesMade = db.prepare("SELECT COUNT(*) AS n FROM charges WHERE product_ref = ?").get('checkout:' + slug).n;
+  const ordinary = await call('GET', '/v1/public/checkout/topup-vip-pack');
+  out.unmarkedRecordedTopUp = {
+    markedId,
+    byIdGetStatus: byIdGet.status,
+    byIdGetCode: byIdGet.data?.error?.code,
+    byIdQuoteStatus: byIdQuote.status,
+    byIdQuoteCode: byIdQuote.data?.error?.code,
+    bySlugGetStatus: bySlugGet.status,
+    bySlugGetCode: bySlugGet.data?.error?.code,
+    bySlugQuoteStatus: bySlugQuote.status,
+    bySlugQuoteCode: bySlugQuote.data?.error?.code,
+    chargesMade,
+    ordinaryStatus: ordinary.status,
+    ordinaryIsFixedTopUp: Boolean(ordinary.data?.checkout?.fixedPiTopUp),
+  };
+}
+
+// 15. Failure to write the duplicate-payment audit row is logged instead of swallowed
+{
+  seedShortPaidCharge('chg_audit_fail', 10, 9.5);
+  const linkRes = await call('POST', '/v1/dashboard/charges/chg_audit_fail/top-up-link', {}, dashHeaders);
+  const slug = linkRes.data.checkoutLink.slug;
+  const q1 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  const q2 = await call('POST', '/v1/public/checkout/' + slug + '/quote', {});
+  registerPiPayment('pi_aud_1', 0.5, { txid: 'tx_aud_1' });
+  registerPiPayment('pi_aud_2', 0.5, { txid: 'tx_aud_2' });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q1.data.charge.id + '/approve', { clientToken: q1.data.clientToken, piPaymentId: 'pi_aud_1', paidPiAmount: 0.5 });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/approve', { clientToken: q2.data.clientToken, piPaymentId: 'pi_aud_2', paidPiAmount: 0.5 });
+  await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q1.data.charge.id + '/complete', { clientToken: q1.data.clientToken, piPaymentId: 'pi_aud_1', txid: 'tx_aud_1', paidPiAmount: 0.5 });
+  const before = capturedConsoleErrors.length;
+  forceDuplicateCasMissCount = 5;
+  failAuditBatch = true;
+  const c2 = await call('POST', '/v1/public/checkout/' + slug + '/charges/' + q2.data.charge.id + '/complete', { clientToken: q2.data.clientToken, piPaymentId: 'pi_aud_2', txid: 'tx_aud_2', paidPiAmount: 0.5 });
+  const logged = capturedConsoleErrors.slice(before);
+  const auditRows = db.prepare("SELECT action FROM audit_log WHERE entity_id = ? AND action = 'topup_duplicate_cas_exhausted'").all(q2.data.charge.id);
+  out.duplicateAuditWriteFailure = {
+    status: c2.status,
+    auditRowCount: auditRows.length,
+    loggedAuditFailure: logged.some((m) => m.includes('failed to write duplicate-payment audit row')),
+    loggedSimulatedError: logged.some((m) => m.includes('SIMULATED_AUDIT_BATCH_FAILURE')),
+    auditBatchStillArmed: failAuditBatch,
   };
 }
 
