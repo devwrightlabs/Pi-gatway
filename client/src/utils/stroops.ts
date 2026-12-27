@@ -280,8 +280,3 @@ export function shortPaymentTopUp(expectedPi: number, receivedPi: number): Short
  * Stored link value (internal peg unit) for an exact Pi amount, using the
  * payment's own locked rate. Mirrors the Create Link form: stored = Pi * rate / 1.02.
  */
-export function storedAmountForExactPi(piAmount: string, lockedRate: number): number {
-  const pi = Number(piAmount);
-  if (!Number.isFinite(pi) || pi <= 0 || !Number.isFinite(lockedRate) || lockedRate <= 0) return 0;
-  return (pi * lockedRate) / 1.02;
-}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { CheckoutLink } from '../api';
 import { BottomSheet } from './BottomSheet';
 import {
@@ -14,6 +14,7 @@ export interface MerchantPageSheetProps {
   onClose: () => void;
   links: CheckoutLink[];
   merchantName: string;
+  defaultTipUsername?: string;
   origin: string;
   piForLink: (link: CheckoutLink) => string;
   onToast: (msg: string) => void;
@@ -27,13 +28,20 @@ export const MerchantPageSheet: React.FC<MerchantPageSheetProps> = ({
   onClose,
   links,
   merchantName,
+  defaultTipUsername = '',
   origin,
   piForLink,
   onToast,
 }) => {
   const [name, setName] = useState(merchantName);
   const [headline, setHeadline] = useState('');
-  const [tipUsername, setTipUsername] = useState('');
+  const [tipUsername, setTipUsername] = useState(defaultTipUsername);
+  const [tipTouched, setTipTouched] = useState(false);
+  useEffect(() => {
+    if (!tipTouched && defaultTipUsername) {
+      setTipUsername(defaultTipUsername);
+    }
+  }, [defaultTipUsername, tipTouched]);
   const [tipNote, setTipNote] = useState('');
   const [excluded, setExcluded] = useState<Record<string, boolean>>({});
   const [posId, setPosId] = useState<string>('');
@@ -143,7 +151,7 @@ export const MerchantPageSheet: React.FC<MerchantPageSheetProps> = ({
           <input
             className={inputCls}
             value={tipUsername}
-            onChange={(e) => setTipUsername(e.target.value)}
+            onChange={(e) => { setTipTouched(true); setTipUsername(e.target.value); }}
             placeholder="@yourpiusername"
             autoCapitalize="none"
             autoCorrect="off"

@@ -16,7 +16,6 @@ import { QrCodeSvg } from './QrCode';
 import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 import { RequestMessageButton } from './RequestMessageButton';
 import { ceilMicroPi } from '../utils/playgroundLinks';
-import type { TopUpLinkPrefill } from './LedgerTab';
 import { MerchantPageSheet } from './MerchantPageSheet';
 import { unpaidLinks, buildFollowUpMessage } from '../utils/unpaidNudge';
 
@@ -46,13 +45,12 @@ function linkPaymentStatus(link: CheckoutLink): { label: string; cls: string } |
 export const CheckoutTab: React.FC<{
   mode: 'test' | 'live';
   merchantName: string;
+  merchantPiUsername?: string;
   onToast: (msg: string) => void;
   autoOpenCreate?: boolean;
   onConsumedAutoOpen?: () => void;
   onOpenEmbed?: (slug: string) => void;
-  topUpPrefill?: TopUpLinkPrefill | null;
-  onConsumedTopUpPrefill?: () => void;
-}> = ({ mode, merchantName, onToast, autoOpenCreate = false, onConsumedAutoOpen, onOpenEmbed, topUpPrefill = null, onConsumedTopUpPrefill }) => {
+}> = ({ mode, merchantName, merchantPiUsername = '', onToast, autoOpenCreate = false, onConsumedAutoOpen, onOpenEmbed }) => {
   const [links, setLinks] = useState<CheckoutLink[]>([]);
   const [price, setPrice] = useState<PriceResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -130,20 +128,14 @@ export const CheckoutTab: React.FC<{
     }
   }, [autoOpenCreate, onConsumedAutoOpen]);
 
-  useEffect(() => {
-    if (topUpPrefill) {
-      setTitle(topUpPrefill.title);
-      setUsdAmount(topUpPrefill.piAmount);
-      setCreateOpen(true);
-      onConsumedTopUpPrefill?.();
-    }
-  }, [topUpPrefill, onConsumedTopUpPrefill]);
-
   const estimateLinkPi = (usd: number): number => {
     const rate = price?.piUsdRate ?? price?.priceUsd ?? null;
     if (!rate || !Number.isFinite(rate) || rate <= 0) return 0;
     return ceilMicroPi(usd, rate, 0.02);
   };
+
+  const displayLinkPi = (link: CheckoutLink): string =>
+    link.fixedPiTopUp && link.shortfallPi ? link.shortfallPi : displayLinkPi(link);
 
   // Fetch server-computed integer stroops quote preview whenever USD amount changes
   useEffect(() => {
@@ -246,7 +238,7 @@ export const CheckoutTab: React.FC<{
     const url = linkUrl(link.slug);
     try {
       if (navigator.share) {
-        await navigator.share({ title: link.title, text: `Pay ${fmtPi(estimateLinkPi(link.usd_amount))} Pi for ${link.title}`, url });
+        await navigator.share({ title: link.title, text: `Pay ${displayLinkPi(link)} Pi for ${link.title}`, url });
         onToast('Link shared');
         return;
       }
@@ -303,7 +295,7 @@ export const CheckoutTab: React.FC<{
                 <div className="min-w-0 flex-1">
                   <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)] truncate">{link.title}</p>
                   <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
-                    {fmtPi(estimateLinkPi(link.usd_amount))} Pi · {link.daysWaiting === 0 ? 'created today' : 'waiting ' + link.daysWaiting + ' day' + (link.daysWaiting === 1 ? '' : 's')}
+                    {displayLinkPi(link)} Pi · {link.daysWaiting === 0 ? 'created today' : 'waiting ' + link.daysWaiting + ' day' + (link.daysWaiting === 1 ? '' : 's')}
                   </p>
                 </div>
                 <button
@@ -312,7 +304,7 @@ export const CheckoutTab: React.FC<{
                   onClick={() => {
                     const msg = buildFollowUpMessage({
                       title: link.title,
-                      piAmount: fmtPi(estimateLinkPi(link.usd_amount)),
+                      piAmount: displayLinkPi(link),
                       url: linkUrl(link.slug),
                       merchantName,
                     });
@@ -361,7 +353,7 @@ export const CheckoutTab: React.FC<{
               <div className="min-w-0">
                 <p className="text-[15px] font-semibold text-[var(--pp-ink-primary)] truncate">{link.title}</p>
                 <p className="text-[13px] text-[var(--pp-ink-muted)] tabular-nums mt-0.5">
-                  {fmtPi(estimateLinkPi(link.usd_amount))} Pi · {link.mode === 'test' ? 'Test' : 'Live'}
+                  {displayLinkPi(link)} Pi · {link.mode === 'test' ? 'Test' : 'Live'}
                 </p>
                 {(() => {
                   const ps = linkPaymentStatus(link);
@@ -416,8 +408,9 @@ export const CheckoutTab: React.FC<{
         onClose={() => setMerchantPageOpen(false)}
         links={links}
         merchantName={merchantName}
+        defaultTipUsername={merchantPiUsername}
         origin={origin}
-        piForLink={(link) => fmtPi(estimateLinkPi(link.usd_amount))}
+        piForLink={displayLinkPi}
         onToast={onToast}
       />
 
@@ -436,7 +429,7 @@ export const CheckoutTab: React.FC<{
                 type="button"
                 onClick={() => {
                   setTitle(links[0].title);
-                  setUsdAmount(fmtPi(estimateLinkPi(links[0].usd_amount)));
+                  setUsdAmount(displayLinkPi(links[0]));
                   setFormErrors({});
                 }}
                 className="min-h-[44px] px-3 rounded-xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] text-[13px] font-semibold text-[var(--pp-ink-primary)] hover:border-[var(--pp-accent-teal)] transition"
@@ -594,7 +587,7 @@ export const CheckoutTab: React.FC<{
         open={!!shareLink}
         onClose={() => setShareLink(null)}
         title="Share payment link"
-        subtitle={shareLink ? `${shareLink.title} · ${fmtPi(estimateLinkPi(shareLink.usd_amount))} Pi` : undefined}
+        subtitle={shareLink ? `${shareLink.title} · ${displayLinkPi(shareLink)} Pi` : undefined}
       >
         {shareLink && (
           <div className="space-y-4">

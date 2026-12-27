@@ -256,6 +256,11 @@ export interface CheckoutLink {
   paymentStatus?: string;
   paymentCount?: number;
   paidCount?: number;
+  fixedPiTopUp?: boolean;
+  shortfallStroops?: string;
+  shortfallPi?: string;
+  originalChargeId?: string;
+  topUpSettled?: boolean;
 }
 
 export const listCheckoutLinks = (mode?: 'test' | 'live') =>
@@ -296,6 +301,10 @@ export interface PublicCheckoutData {
     bufferPi: number;
     networkFeePi: number;
     totalPi: number;
+    exactPi?: string;
+    fixedPiTopUp?: boolean;
+    shortfallStroops?: string;
+    originalChargeId?: string;
     piUsdRate: number;
     source: string;
     fetchedAt: number;
@@ -455,7 +464,30 @@ export interface LedgerEntry {
   refund_count: number;
   customerHandle: string;
   receiptPath: string;
+  topUp?: ChargeTopUpSummary | null;
 }
+
+export interface ChargeTopUpSummary {
+  checkoutLinkId: string;
+  slug: string;
+  sharePath: string;
+  shortfallStroops: string;
+  shortfallPi: string;
+  status: 'open' | 'settled';
+  createdAt: number;
+  topUpChargeId?: string;
+  topUpPiPaymentId?: string;
+  topUpPaidStroops?: string;
+  completedAt?: number;
+}
+
+export const createChargeTopUpLink = (chargeId: string) =>
+  apiFetch<{
+    checkoutLink: CheckoutLink;
+    sharePath: string;
+    reused: boolean;
+    topUp: ChargeTopUpSummary & { originalChargeId: string };
+  }>(`/dashboard/charges/${encodeURIComponent(chargeId)}/top-up-link`, { method: 'POST' });
 
 export const listLedger = (params: { q?: string; status?: string; mode?: string }) => {
   const qs = new URLSearchParams();

@@ -24,6 +24,7 @@ import { logger } from '../logger';
 import { recordChargeMeter } from '../metering/service';
 import { enqueueWebhook } from '../webhooks/delivery';
 import { dispatchMerchantAlert } from '../alerts/service';
+import { parseChargeMetadata, piToStroops, reconcileTopUpCompletion } from './topup';
 
 // ── Create Charge ─────────────────────────────────────────────────────────────
 
@@ -180,8 +181,16 @@ export async function approveCharge(input: ApproveChargeInput): Promise<Charge> 
   if (!piRecord || typeof piRecord.amount !== 'number' || !Number.isFinite(piRecord.amount)) {
     throw new PaymentVerificationError(`Pi payment ${input.piPaymentId} could not be verified`);
   }
-  if (piRecord.amount < existing.pi_amount_quoted * 0.9999) {
-    throw new UnderpaymentError(existing.pi_amount_quoted, piRecord.amount);
+  {
+    const meta = parseChargeMetadata(existing.metadata);
+    const fixedStroopsRaw = typeof meta['fixedPiStroops'] === 'string' ? meta['fixedPiStroops'] : null;
+    if (fixedStroopsRaw) {
+      if (piToStroops(piRecord.amount) < BigInt(fixedStroopsRaw)) {
+        throw new UnderpaymentError(existing.pi_amount_quoted, piRecord.amount);
+      }
+    } else if (piRecord.amount < existing.pi_amount_quoted * 0.9999) {
+      throw new UnderpaymentError(existing.pi_amount_quoted, piRecord.amount);
+    }
   }
 
   await piClient.approvePayment(input.piPaymentId, apiKeyOverride);
@@ -244,9 +253,17 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
     if (q && preRow.approved_at && preRow.approved_at > q.expires_at) throw new QuoteExpiredError(preRow.quote_id);
   }
 
-  // Strict underpayment check FIRST (at most 0.01% floating-point tolerance)
-  if (input.paidPiAmount < preRow.pi_amount_quoted * 0.9999) {
-    throw new UnderpaymentError(preRow.pi_amount_quoted, input.paidPiAmount);
+  // Strict underpayment check FIRST (exact integer stroops for fixed-Pi top-ups; 0.01% tolerance otherwise)
+  {
+    const meta = parseChargeMetadata(preRow.metadata);
+    const fixedStroopsRaw = typeof meta['fixedPiStroops'] === 'string' ? meta['fixedPiStroops'] : null;
+    if (fixedStroopsRaw) {
+      if (piToStroops(input.paidPiAmount) < BigInt(fixedStroopsRaw)) {
+        throw new UnderpaymentError(preRow.pi_amount_quoted, input.paidPiAmount);
+      }
+    } else if (input.paidPiAmount < preRow.pi_amount_quoted * 0.9999) {
+      throw new UnderpaymentError(preRow.pi_amount_quoted, input.paidPiAmount);
+    }
   }
 
   if (preRow.status !== 'approved') {
@@ -273,8 +290,16 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
     ? piRecord.amount
     : input.paidPiAmount;
 
-  if (verifiedAmount < preRow.pi_amount_quoted * 0.9999) {
-    throw new UnderpaymentError(preRow.pi_amount_quoted, verifiedAmount);
+  {
+    const meta = parseChargeMetadata(preRow.metadata);
+    const fixedStroopsRaw = typeof meta['fixedPiStroops'] === 'string' ? meta['fixedPiStroops'] : null;
+    if (fixedStroopsRaw) {
+      if (piToStroops(verifiedAmount) < BigInt(fixedStroopsRaw)) {
+        throw new UnderpaymentError(preRow.pi_amount_quoted, verifiedAmount);
+      }
+    } else if (verifiedAmount < preRow.pi_amount_quoted * 0.9999) {
+      throw new UnderpaymentError(preRow.pi_amount_quoted, verifiedAmount);
+    }
   }
 
   const effectivePaidPi = Math.min(input.paidPiAmount, verifiedAmount);
@@ -307,7 +332,9 @@ export async function completeCharge(input: CompleteChargeInput): Promise<Charge
       details: { txid: input.txid, paidPi: effectivePaidPi },
     });
 
-    return db.prepare(`SELECT * FROM charges WHERE id=?`).get(input.chargeId) as DbCharge;
+    const completedRow = db.prepare(`SELECT * FROM charges WHERE id=?`).get(input.chargeId) as DbCharge;
+    reconcileTopUpCompletion(db, completedRow, effectivePaidPi, now);
+    return completedRow;
   });
 
   const finalRow = completeTxn();

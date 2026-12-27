@@ -12,7 +12,7 @@ import { PosTab } from './components/PosTab';
 import { HomeTab } from './components/HomeTab';
 import { CheckoutTab } from './components/CheckoutTab';
 import { BillingTab } from './components/BillingTab';
-import { LedgerTab, type TopUpLinkPrefill } from './components/LedgerTab';
+import { LedgerTab } from './components/LedgerTab';
 import { DevTab, type DevSection } from './components/DevTab';
 import { ErrorState, LoadingSkeleton, SuccessToast } from './components/States';
 import { BottomSheet } from './components/BottomSheet';
@@ -155,7 +155,6 @@ const MerchantShell: React.FC = () => {
   const [embedSlug, setEmbedSlug] = useState<string>('');
   const [activityFilter, setActivityFilter] = useState<string>('all');
   const [autoCreateLink, setAutoCreateLink] = useState(false);
-  const [topUpPrefill, setTopUpPrefill] = useState<TopUpLinkPrefill | null>(null);
   const [mode, setMode] = useState<'test' | 'live'>('test');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -472,11 +471,10 @@ const MerchantShell: React.FC = () => {
               <CheckoutTab
                 mode={mode}
                 merchantName={merchantName}
+                merchantPiUsername={me?.merchant?.piPayeeUsername || me?.piUsername || ''}
                 onToast={showToast}
                 autoOpenCreate={autoCreateLink}
                 onConsumedAutoOpen={() => setAutoCreateLink(false)}
-                topUpPrefill={topUpPrefill}
-                onConsumedTopUpPrefill={() => setTopUpPrefill(null)}
                 onOpenEmbed={(slug) => {
                   setEmbedSlug(slug);
                   setDevSection('embed');
@@ -491,10 +489,6 @@ const MerchantShell: React.FC = () => {
                 onToast={showToast}
                 onCreatePaymentLink={() => {
                   setAutoCreateLink(true);
-                  setTab('links');
-                }}
-                onCreateTopUpLink={(prefill) => {
-                  setTopUpPrefill(prefill);
                   setTab('links');
                 }}
               />

@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { listLedger, listWebhooks, refundCharge, createCheckoutLink, type LedgerEntry, type WebhookDeliveryRow } from '../api';
+import { listLedger, listWebhooks, refundCharge, createChargeTopUpLink, type LedgerEntry, type WebhookDeliveryRow } from '../api';
 import { EmptyState, ErrorState, FieldError } from './States';
 import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { ChevronRightIcon, ReceiptIcon } from './Icons';
 import { PaymentTimeline } from './PaymentTimeline';
-import { comparePaymentStroops, shortPaymentTopUp, storedAmountForExactPi } from '../utils/stroops';
+import { comparePaymentStroops, shortPaymentTopUp } from '../utils/stroops';
 import { csvCell } from '../utils/csvCell';
 
 function fmtPi(n: number): string {
@@ -74,20 +74,12 @@ const FILTERS: Array<{ key: string; label: string }> = [
   { key: 'refunded', label: 'Refunded' },
 ];
 
-export interface TopUpLinkPrefill {
-  title: string;
-  /** Exact Pi shortfall to prefill in the Pi amount field. */
-  piAmount: string;
-  diffPi: string;
-}
-
 export const LedgerTab: React.FC<{
   mode: 'test' | 'live';
   initialStatus?: string;
   onToast: (msg: string) => void;
   onCreatePaymentLink?: () => void;
-  onCreateTopUpLink?: (prefill: TopUpLinkPrefill) => void;
-}> = ({ mode, initialStatus = 'all', onToast, onCreatePaymentLink, onCreateTopUpLink }) => {
+}> = ({ mode, initialStatus = 'all', onToast, onCreatePaymentLink }) => {
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState('');
@@ -116,24 +108,23 @@ export const LedgerTab: React.FC<{
     window.setTimeout(() => setCopiedShortfallFor((cur) => (cur === entryId ? null : cur)), 2000);
   };
 
-  /** 1-tap: create a top-up payment link for exactly the Pi shortfall. */
+  /** 1-tap: server-derived fixed-Pi top-up link tied 1:1 to this charge (idempotent). */
   const createExactTopUpLink = async (entry: LedgerEntry, shortfallPi: string) => {
-    const stored = storedAmountForExactPi(shortfallPi, entry.pi_usd_rate);
-    if (stored <= 0) {
-      setTopUpError('The locked rate for this payment is unavailable. Use "Adjust in Links" instead.');
-      return;
-    }
     setTopUpCreating(true);
     setTopUpError(null);
     try {
-      const created = await createCheckoutLink({
-        title: 'Top-up for ' + humanItemTitle(entry),
-        usdAmount: stored,
-        mode: entry.mode ?? mode,
-      });
-      const url = window.location.origin + '/pay/' + encodeURIComponent(created.checkoutLink.slug);
+      const res = await createChargeTopUpLink(entry.id);
+      const url = window.location.origin + '/pay/' + encodeURIComponent(res.checkoutLink.slug);
       setTopUpResult({ entryId: entry.id, url });
-      onToast('Top-up link created for ' + shortfallPi + ' Pi');
+      setEntries((prev) =>
+        prev.map((row) => (row.id === entry.id ? { ...row, topUp: res.topUp } : row)),
+      );
+      setSelected((cur) => (cur && cur.id === entry.id ? { ...cur, topUp: res.topUp } : cur));
+      onToast(
+        res.reused
+          ? 'Reused existing top-up link for ' + res.topUp.shortfallPi + ' Pi'
+          : 'Top-up link created for ' + (res.topUp.shortfallPi || shortfallPi) + ' Pi',
+      );
     } catch (err) {
       setTopUpError(err instanceof Error ? err.message : 'Could not create the top-up link. Try again.');
     } finally {
@@ -468,7 +459,14 @@ export const LedgerTab: React.FC<{
 
               {match && match.status === 'short' && (() => {
                 const topUp = shortPaymentTopUp(selected.pi_amount_quoted, selected.pi_amount_paid ?? selected.pi_amount_quoted);
-                const created = topUpResult && topUpResult.entryId === selected.id ? topUpResult : null;
+                const persistedUrl = selected.topUp?.status === 'open' && selected.topUp.slug
+                  ? window.location.origin + '/pay/' + encodeURIComponent(selected.topUp.slug)
+                  : null;
+                const created = topUpResult && topUpResult.entryId === selected.id
+                  ? topUpResult
+                  : persistedUrl
+                    ? { entryId: selected.id, url: persistedUrl }
+                    : null;
                 return (
                 <div
                   data-short-topup-nudge
@@ -527,27 +525,19 @@ export const LedgerTab: React.FC<{
                   {topUpError && (
                     <p role="alert" data-topup-error className="text-[13px] font-semibold text-[#B91C1C]">{topUpError}</p>
                   )}
-                  {onCreateTopUpLink && !created && (
-                    <button
-                      type="button"
-                      data-adjust-topup-in-links
-                      onClick={() => {
-                        const target = selected;
-                        setSelected(null);
-                        onCreateTopUpLink({
-                          title: 'Top-up for ' + humanItemTitle(target),
-                          piAmount: topUp.shortfallPi,
-                          diffPi: topUp.shortfallPi,
-                        });
-                      }}
-                      className="w-full min-h-[44px] px-4 rounded-xl text-[#0D6E6E] text-[13px] font-semibold underline"
-                    >
-                      Adjust in Links before creating
-                    </button>
-                  )}
+
                 </div>
                 );
               })()}
+
+              {selected.topUp?.status === 'settled' && (
+                <div
+                  data-topup-settled-banner
+                  className="rounded-2xl bg-[#ECFDF5] border border-[#10B981]/40 p-3.5 text-[13px] font-medium text-[#065F46]"
+                >
+                  Shortfall settled via exact Pi top-up link. Original payment is reconciled.
+                </div>
+              )}
 
               <PaymentTimeline
                 state="populated"

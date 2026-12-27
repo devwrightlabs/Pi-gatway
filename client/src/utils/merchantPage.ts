@@ -167,6 +167,7 @@ export function buildMerchantPageHtml(input: MerchantPageInput): string {
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="robots" content="noindex">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; object-src \'none\'; base-uri \'none\'; form-action \'none\';">',
     '<title>' + escapeHtml(headline) + '</title>',
     '<style>',
     'body{margin:0;background:#FBF7F0;color:#0F172A;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}',
