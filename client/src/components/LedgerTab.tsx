@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { listLedger, listWebhooks, refundCharge, type LedgerEntry, type WebhookDeliveryRow } from '../api';
+import { listLedger, listWebhooks, refundCharge, createCheckoutLink, type LedgerEntry, type WebhookDeliveryRow } from '../api';
 import { EmptyState, ErrorState, FieldError } from './States';
 import { humanItemTitle } from '../utils/itemTitle';
 import { BottomSheet, ConfirmSheet } from './BottomSheet';
 import { ChevronRightIcon, ReceiptIcon } from './Icons';
 import { PaymentTimeline } from './PaymentTimeline';
-import { comparePaymentStroops, topUpUsdFromStroops } from '../utils/stroops';
+import { comparePaymentStroops, shortPaymentTopUp, storedAmountForExactPi } from '../utils/stroops';
 import { csvCell } from '../utils/csvCell';
 
 function fmtPi(n: number): string {
@@ -76,7 +76,8 @@ const FILTERS: Array<{ key: string; label: string }> = [
 
 export interface TopUpLinkPrefill {
   title: string;
-  usdAmount: number;
+  /** Exact Pi shortfall to prefill in the Pi amount field. */
+  piAmount: string;
   diffPi: string;
 }
 
@@ -94,6 +95,51 @@ export const LedgerTab: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<LedgerEntry | null>(null);
+  const [copiedShortfallFor, setCopiedShortfallFor] = useState<string | null>(null);
+  const [topUpCreating, setTopUpCreating] = useState(false);
+  const [topUpResult, setTopUpResult] = useState<{ entryId: string; url: string } | null>(null);
+  const [topUpError, setTopUpError] = useState<string | null>(null);
+
+  const copyExactShortfall = async (entryId: string, shortfallPi: string) => {
+    try {
+      await navigator.clipboard.writeText(shortfallPi);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = shortfallPi;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedShortfallFor(entryId);
+    onToast('Exact amount copied: ' + shortfallPi + ' Pi');
+    window.setTimeout(() => setCopiedShortfallFor((cur) => (cur === entryId ? null : cur)), 2000);
+  };
+
+  /** 1-tap: create a top-up payment link for exactly the Pi shortfall. */
+  const createExactTopUpLink = async (entry: LedgerEntry, shortfallPi: string) => {
+    const stored = storedAmountForExactPi(shortfallPi, entry.pi_usd_rate);
+    if (stored <= 0) {
+      setTopUpError('The locked rate for this payment is unavailable. Use "Adjust in Links" instead.');
+      return;
+    }
+    setTopUpCreating(true);
+    setTopUpError(null);
+    try {
+      const created = await createCheckoutLink({
+        title: 'Top-up for ' + humanItemTitle(entry),
+        usdAmount: stored,
+        mode: entry.mode ?? mode,
+      });
+      const url = window.location.origin + '/pay/' + encodeURIComponent(created.checkoutLink.slug);
+      setTopUpResult({ entryId: entry.id, url });
+      onToast('Top-up link created for ' + shortfallPi + ' Pi');
+    } catch (err) {
+      setTopUpError(err instanceof Error ? err.message : 'Could not create the top-up link. Try again.');
+    } finally {
+      setTopUpCreating(false);
+    }
+  };
   const [deliveries, setDeliveries] = useState<WebhookDeliveryRow[]>([]);
   const [exporting, setExporting] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
@@ -420,34 +466,88 @@ export const LedgerTab: React.FC<{
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] pt-1">{st.explain}</p>
               </div>
 
-              {match && match.status === 'short' && (
+              {match && match.status === 'short' && (() => {
+                const topUp = shortPaymentTopUp(selected.pi_amount_quoted, selected.pi_amount_paid ?? selected.pi_amount_quoted);
+                const created = topUpResult && topUpResult.entryId === selected.id ? topUpResult : null;
+                return (
                 <div
                   data-short-topup-nudge
                   className="rounded-2xl bg-[#FEF3C7] border border-[#D97706] p-4 space-y-2.5"
                 >
                   <p className="text-[14px] font-semibold text-[#92400E]">
-                    Short by {match.absDiffPi} Pi — send the buyer a top-up link for the difference
+                    Buyer paid {topUp.paidPi} Pi of {topUp.quotedPi} Pi. Short by exactly{' '}
+                    <span data-exact-shortfall className="tabular-nums">{topUp.shortfallPi} Pi</span>.
                   </p>
-                  {onCreateTopUpLink && (
+                  <p className="text-[13px] text-[#92400E]">
+                    Send the buyer a top-up link for the exact difference, matched in integer stroops.
+                  </p>
+                  <button
+                    type="button"
+                    data-copy-exact-shortfall
+                    onClick={() => void copyExactShortfall(selected.id, topUp.shortfallPi)}
+                    className="w-full min-h-[44px] px-4 rounded-xl bg-white border border-[#D97706] text-[#92400E] text-[14px] font-semibold tabular-nums"
+                  >
+                    {copiedShortfallFor === selected.id ? 'Copied ' + topUp.shortfallPi + ' Pi' : 'Copy exact amount (' + topUp.shortfallPi + ' Pi)'}
+                  </button>
+                  {!created ? (
                     <button
                       type="button"
                       data-create-topup-link
+                      disabled={topUpCreating}
+                      onClick={() => void createExactTopUpLink(selected, topUp.shortfallPi)}
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-[#0D6E6E] text-white text-[14px] font-semibold disabled:opacity-60"
+                    >
+                      {topUpCreating ? 'Creating top-up link...' : 'Create top-up link for ' + topUp.shortfallPi + ' Pi'}
+                    </button>
+                  ) : (
+                    <div data-topup-link-ready className="rounded-xl bg-white border border-[#D97706] p-3 space-y-2">
+                      <p className="text-[13px] font-semibold text-[#0D6E6E]">Top-up link ready</p>
+                      <p className="text-[12px] text-[var(--pp-ink-secondary)] break-all">{created.url}</p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(created.url).then(() => onToast('Top-up link copied')).catch(() => onToast('Copy failed'));
+                          }}
+                          className="flex-1 min-h-[44px] rounded-xl bg-[#0D6E6E] text-white text-[14px] font-semibold"
+                        >
+                          Copy top-up link
+                        </button>
+                        <a
+                          href={created.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 min-h-[44px] inline-flex items-center justify-center rounded-xl border border-[#0D6E6E] text-[#0D6E6E] text-[14px] font-semibold"
+                        >
+                          Open
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                  {topUpError && (
+                    <p role="alert" data-topup-error className="text-[13px] font-semibold text-[#B91C1C]">{topUpError}</p>
+                  )}
+                  {onCreateTopUpLink && !created && (
+                    <button
+                      type="button"
+                      data-adjust-topup-in-links
                       onClick={() => {
                         const target = selected;
                         setSelected(null);
                         onCreateTopUpLink({
-                          title: `Top-up for ${humanItemTitle(target)}`,
-                          usdAmount: topUpUsdFromStroops(match.diffStroops, target.pi_usd_rate),
-                          diffPi: match.absDiffPi,
+                          title: 'Top-up for ' + humanItemTitle(target),
+                          piAmount: topUp.shortfallPi,
+                          diffPi: topUp.shortfallPi,
                         });
                       }}
-                      className="w-full min-h-[44px] px-4 rounded-xl bg-[#0D6E6E] text-white text-[14px] font-semibold"
+                      className="w-full min-h-[44px] px-4 rounded-xl text-[#0D6E6E] text-[13px] font-semibold underline"
                     >
-                      Create top-up link
+                      Adjust in Links before creating
                     </button>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               <PaymentTimeline
                 state="populated"

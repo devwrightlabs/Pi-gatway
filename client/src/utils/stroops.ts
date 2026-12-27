@@ -239,3 +239,49 @@ export function buildPaymentRequestMessage(input: PaymentRequestMessageInput): s
 
   return `${merchant} requests ${piStr} Pi for ${item}. Pay in Pi Browser: ${url}. Rate lock lasts ${lockWindow} after you open it.`;
 }
+
+
+// ── Exact-amount shortfall helpers (integer stroops, full 7-decimal precision) ──
+
+/**
+ * Format integer stroops as an exact Pi string with no rounding loss:
+ * at least 2 decimals, up to 7 (1 stroop = 0.0000001 Pi).
+ */
+export function formatStroopsExactPi(stroops: number): string {
+  const n = Math.abs(Math.round(Number.isFinite(stroops) ? stroops : 0));
+  const whole = Math.floor(n / STROOPS_PER_PI);
+  const frac = String(n % STROOPS_PER_PI).padStart(7, '0').replace(/0+$/, '');
+  return whole + '.' + frac.padEnd(2, '0');
+}
+
+export interface ShortPaymentTopUp {
+  status: PaymentMatchStatus;
+  /** Exact shortfall in Pi (integer-stroops derived), '' when not short. */
+  shortfallPi: string;
+  shortfallStroops: number;
+  quotedPi: string;
+  paidPi: string;
+}
+
+/** Build the exact shortfall a buyer still owes, using integer stroops only. */
+export function shortPaymentTopUp(expectedPi: number, receivedPi: number): ShortPaymentTopUp {
+  const cmp = comparePaymentStroops(expectedPi, receivedPi);
+  const short = cmp.status === 'short';
+  return {
+    status: cmp.status,
+    shortfallPi: short ? formatStroopsExactPi(cmp.diffStroops) : '',
+    shortfallStroops: short ? Math.abs(cmp.diffStroops) : 0,
+    quotedPi: formatStroopsExactPi(cmp.expectedStroops),
+    paidPi: formatStroopsExactPi(cmp.receivedStroops),
+  };
+}
+
+/**
+ * Stored link value (internal peg unit) for an exact Pi amount, using the
+ * payment's own locked rate. Mirrors the Create Link form: stored = Pi * rate / 1.02.
+ */
+export function storedAmountForExactPi(piAmount: string, lockedRate: number): number {
+  const pi = Number(piAmount);
+  if (!Number.isFinite(pi) || pi <= 0 || !Number.isFinite(lockedRate) || lockedRate <= 0) return 0;
+  return (pi * lockedRate) / 1.02;
+}

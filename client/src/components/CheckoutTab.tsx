@@ -17,6 +17,8 @@ import { reconcilePiDisplay, NETWORK_FEE_NOTE } from '../utils/piDisplay';
 import { RequestMessageButton } from './RequestMessageButton';
 import { ceilMicroPi } from '../utils/playgroundLinks';
 import type { TopUpLinkPrefill } from './LedgerTab';
+import { MerchantPageSheet } from './MerchantPageSheet';
+import { unpaidLinks, buildFollowUpMessage } from '../utils/unpaidNudge';
 
 function fmtPi(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
@@ -61,6 +63,9 @@ export const CheckoutTab: React.FC<{
   const [shareLink, setShareLink] = useState<CheckoutLink | null>(null);
   const [detailLink, setDetailLink] = useState<CheckoutLink | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<CheckoutLink | null>(null);
+  const [merchantPageOpen, setMerchantPageOpen] = useState(false);
+  const [copiedNudgeId, setCopiedNudgeId] = useState<string | null>(null);
+  const waiting = unpaidLinks(links);
   const [deleting, setDeleting] = useState(false);
 
   // Create Link form (NO prefilled 12.50 price; accent color tucked under More options)
@@ -128,7 +133,7 @@ export const CheckoutTab: React.FC<{
   useEffect(() => {
     if (topUpPrefill) {
       setTitle(topUpPrefill.title);
-      setUsdAmount(topUpPrefill.usdAmount.toFixed(2));
+      setUsdAmount(topUpPrefill.piAmount);
       setCreateOpen(true);
       onConsumedTopUpPrefill?.();
     }
@@ -282,6 +287,56 @@ export const CheckoutTab: React.FC<{
         </div>
       </section>
 
+      {!loading && !error && waiting.length > 0 && (
+        <section aria-labelledby="unpaid-nudge-title" data-unpaid-nudge className="rounded-2xl bg-white border border-[var(--pp-border-hairline)] p-4 space-y-3">
+          <div>
+            <h2 id="unpaid-nudge-title" className="text-[15px] font-semibold text-[var(--pp-ink-primary)]">
+              Waiting on payment? {waiting.length} link{waiting.length === 1 ? '' : 's'} not paid yet
+            </h2>
+            <p className="text-[13px] text-[var(--pp-ink-secondary)] mt-0.5">
+              Oldest first. Copy a friendly Pi-only reminder and send it to your customer.
+            </p>
+          </div>
+          <ul className="divide-y divide-[var(--pp-border-inset)]">
+            {waiting.slice(0, 5).map((link) => (
+              <li key={link.id} className="py-2 flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[14px] font-semibold text-[var(--pp-ink-primary)] truncate">{link.title}</p>
+                  <p className="text-[12px] text-[var(--pp-ink-muted)] tabular-nums">
+                    {fmtPi(estimateLinkPi(link.usd_amount))} Pi · {link.daysWaiting === 0 ? 'created today' : 'waiting ' + link.daysWaiting + ' day' + (link.daysWaiting === 1 ? '' : 's')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-copy-follow-up={link.id}
+                  onClick={() => {
+                    const msg = buildFollowUpMessage({
+                      title: link.title,
+                      piAmount: fmtPi(estimateLinkPi(link.usd_amount)),
+                      url: linkUrl(link.slug),
+                      merchantName,
+                    });
+                    void navigator.clipboard?.writeText(msg).then(
+                      () => {
+                        setCopiedNudgeId(link.id);
+                        onToast('Follow-up reminder copied');
+                      },
+                      () => onToast('Copy failed. Open the link and share it instead.'),
+                    );
+                  }}
+                  className="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl border border-[var(--pp-accent-teal)] text-[13px] font-semibold text-[var(--pp-accent-teal)]"
+                >
+                  {copiedNudgeId === link.id ? 'Copied' : 'Copy reminder'}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {waiting.length > 5 && (
+            <p className="text-[12px] text-[var(--pp-ink-muted)]">Showing the 5 oldest. {waiting.length - 5} more unpaid link{waiting.length - 5 === 1 ? '' : 's'} below.</p>
+          )}
+        </section>
+      )}
+
       {loading ? (
         <LoadingSkeleton variant="list" />
       ) : error ? (
@@ -328,6 +383,20 @@ export const CheckoutTab: React.FC<{
         </section>
       )}
 
+      {links.length > 0 && !loading && !error && (
+        <button
+          type="button"
+          data-open-merchant-page
+          onClick={() => setMerchantPageOpen(true)}
+          className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] text-left hover:border-[var(--pp-accent-teal)] transition"
+        >
+          <span className="block text-[15px] font-semibold text-[var(--pp-ink-primary)]">Download merchant pay page</span>
+          <span className="block text-[13px] text-[var(--pp-ink-secondary)] mt-0.5">
+            One page with all your links, a counter QR, and a direct tip jar to your own Pi username.
+          </span>
+        </button>
+      )}
+
       {/* Single Thumb-Zone Primary CTA */}
       <div className="pt-1">
         <button
@@ -341,6 +410,16 @@ export const CheckoutTab: React.FC<{
           Create payment link
         </button>
       </div>
+
+      <MerchantPageSheet
+        open={merchantPageOpen}
+        onClose={() => setMerchantPageOpen(false)}
+        links={links}
+        merchantName={merchantName}
+        origin={origin}
+        piForLink={(link) => fmtPi(estimateLinkPi(link.usd_amount))}
+        onToast={onToast}
+      />
 
       {/* Create Link Slide-Up Sheet */}
       <BottomSheet
