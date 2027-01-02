@@ -96,6 +96,10 @@ export function buildPages(mode, output, { prebuilt = false } = {}) {
 
   if (mode === 'restore' && !prebuilt) verifyCurrentBuild();
 
+  const rootStaticFiles = Object.entries(ASSETS).filter(([name, asset]) =>
+    !name.startsWith('/assets/') &&
+    (asset.contentType.startsWith('image/') || name === '/manifest.json' || name === '/manifest.webmanifest')
+  );
   const files = new Map();
   const put = (name, content) => files.set(name.replace(/^\//, ''), content);
 
@@ -110,8 +114,19 @@ export function buildPages(mode, output, { prebuilt = false } = {}) {
       if (!name.startsWith('/') || normalized !== name || name.includes('..')) throw new Error('Invalid asset path: ' + name);
       put(name, decodeAsset(asset));
     }
+    // Missing or superseded assets must return 404 instead of the HTML application shell.
+    put('assets/404.html', '<!doctype html><title>Not found</title><p>Not found</p>');
     put('_worker.js', bundleProxy());
-    put('_routes.json', JSON.stringify({ version: 1, include: ['/*'], exclude: [] }, null, 2) + '\n');
+    const hasBuiltAssets = Object.keys(ASSETS).some((name) => name.startsWith('/assets/'));
+    const exclude = [
+      ...(hasBuiltAssets ? ['/assets/*'] : []),
+      ...rootStaticFiles.map(([name]) => name)
+    ];
+    const routes = { version: 1, include: ['/*'], exclude };
+    if (routes.include.length + routes.exclude.length > 100) {
+      throw new Error('Pages _routes.json exceeds the limit of 100 combined include and exclude rules');
+    }
+    put('_routes.json', JSON.stringify(routes, null, 2) + '\n');
   }
 
   put('maintenance-error.json', UNAVAILABLE_BODY + '\n');
@@ -142,6 +157,9 @@ export function buildPages(mode, output, { prebuilt = false } = {}) {
       '  ! Cache-Control',
       '  Cache-Control: public, max-age=31536000, immutable'
     );
+    for (const [name, asset] of rootStaticFiles) {
+      lines.push('', name, '  Content-Type: ' + asset.contentType);
+    }
   }
   put('_headers', lines.join('\n') + '\n');
 

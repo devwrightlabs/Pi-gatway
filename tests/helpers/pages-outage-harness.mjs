@@ -31,13 +31,13 @@ try {
   const pagePaths = ['/', '/pay/example', '/pay/pos/example', '/invoice/example', '/receipt/example', '/docs'];
   const failures = ['429', '500', '502', '503', '504', 'network', 'timeout'];
 
-  // Compress only the requested 8-second deadline to keep the integration test short.
+  // Compress only the requested 25-second deadline to keep the integration test short.
   const realSetTimeout = globalThis.setTimeout;
   const deadlines = [];
   let shorten = false;
   globalThis.setTimeout = (fn, ms, ...args) => {
     deadlines.push(ms);
-    return realSetTimeout(fn, shorten && ms === 8000 ? 5 : ms, ...args);
+    return realSetTimeout(fn, shorten && ms === 25000 ? 5 : ms, ...args);
   };
 
   const results = {};
@@ -103,7 +103,7 @@ try {
   other.post = await snapshot(await proxy.fetch(new Request('https://pi-gateway-app.pages.dev/custom', { method: 'POST', body: '{}' }), failEnv));
   other.accept = await snapshot(await proxy.fetch(new Request('https://pi-gateway-app.pages.dev/custom', { headers: { Accept: 'application/json' } }), failEnv));
   other.jsonResponse = await snapshot(await proxy.fetch(new Request('https://pi-gateway-app.pages.dev/custom'), {
-    UPSTREAM: { async fetch() { return new Response('{}', { status: 503, headers: { 'Content-Type': 'application/json' } }); } }
+    UPSTREAM: { async fetch() { return new Response('unavailable', { status: 503, headers: { 'Content-Type': 'text/plain' } }); } }
   }));
   other.missingBinding = await snapshot(await proxy.fetch(new Request('https://pi-gateway-app.pages.dev/health'), {}));
   other.htmlApi = await snapshot(await proxy.fetch(new Request('https://pi-gateway-app.pages.dev/v1/quotes'), {

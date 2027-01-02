@@ -81,8 +81,9 @@ describe.each(['429', '500', '502', '503', '504', 'network', 'timeout'])('Pages 
   });
 });
 
-test('uses an eight-second deadline and aborts timed-out upstream requests', () => {
-  expect(data.deadlines).toContain(8000);
+test('uses a 25-second deadline and aborts timed-out upstream requests', () => {
+  expect(data.deadlines).toContain(25000);
+  expect(data.deadlines).not.toContain(8000);
   expect(data.results['timeout']!.aborted).toBe(true);
   expect(data.stalled.status).toBe(503);
   expect(JSON.parse(data.stalled.body)).toEqual(unavailable);
@@ -140,7 +141,14 @@ test('restore package contains the proxy and the exact current client build', ()
   expect(p.currentAssetsExact).toBe(true);
   expect(p.restore).toEqual(expect.arrayContaining([...p.currentAssets, '_worker.js', '_routes.json']));
   expect(p.restore.join('\n')).not.toContain('LyTei6wB');
-  expect(p.restoreRoutes).toEqual({ version: 1, include: ['/*'], exclude: [] });
+  expect(p.restoreRoutes).toEqual({
+    version: 1,
+    include: ['/*'],
+    exclude: [
+      '/assets/*', '/favicon.ico', '/favicon.svg', '/icons.svg', '/manifest.json',
+      '/og-pegpay-v2.png', '/og-pegpay.png', '/pegpay-logo-64.png', '/pegpay-logo.png'
+    ]
+  });
   expect(p.refused).toBe(true);
 });
 
