@@ -233,7 +233,7 @@ describe('Pi-only public pages on Express and Worker', () => {
       await page.waitForFunction(() => {
         const d = (globalThis as any).document;
         const p = d.querySelector('[data-quote-preview]');
-        return !!p && /Live Pi rate|temporarily unavailable/.test(p.textContent || '');
+        return !!p && /Pi quotes locked at checkout/.test(p.textContent || '');
       });
     }
     await new Promise((r) => setTimeout(r, 150));
@@ -276,8 +276,8 @@ describe('Pi-only public pages on Express and Worker', () => {
             await open(page, route, marker);
           }
           if (route === '/') {
-            expect(await page.evaluate<string>("document.querySelector('[data-quote-base]').textContent")).toBe('20.00 Pi');
-            expect(await page.evaluate<string>("document.querySelector('[data-quote-total]').textContent")).toBe('20.40 Pi');
+            expect(await page.evaluate<string>("document.querySelector('[data-quote-base]').textContent")).toBe('8 Pi');
+            expect(await page.evaluate<string>("document.querySelector('[data-quote-total]').textContent")).toBe('8 Pi');
             const signins = await page.evaluate<number>(
               "[...document.querySelectorAll('button,a')].filter(e => e.textContent.trim() === 'Sign in with Pi').length",
             );
@@ -294,31 +294,42 @@ describe('Pi-only public pages on Express and Worker', () => {
       });
     }, 90000);
 
-    it(serverName + ': homepage presets, validation and unavailable rate stay Pi-only', async () => {
+    it(serverName + ': homepage sample products stay Pi-only and stable on mobile', async () => {
       source = serverName;
       priceFails = false;
       try {
         await withChrome(async (page) => {
           await open(page, '/', '[data-quote-preview]');
-          for (const preset of [10, 25, 100]) {
-            await page.click('[data-quote-preset="' + preset + '"]');
-            await new Promise((r) => setTimeout(r, 40));
-            await audit(page, serverName + ' preset ' + preset);
-            expect(await page.evaluate<string>("document.getElementById('landing-quote-usd').value")).toBe(preset.toFixed(2));
+          const samples = [
+            ['coffee', 'Coffee', '8 Pi'],
+            ['tshirt', 'Cotton T-shirt', '40 Pi'],
+            ['service', 'Design service', '120 Pi'],
+          ];
+          for (const [width, height] of [[390, 844], [375, 812]]) {
+            await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+            const sizes: number[] = [];
+            for (const [id, title, amount] of samples) {
+              await page.click('[data-quote-preset="' + id + '"]');
+              await new Promise((r) => setTimeout(r, 40));
+              await audit(page, serverName + ' sample ' + id);
+              const state = await page.evaluate<{
+                title: string; base: string; total: string; text: string; pressed: string | null;
+                inputs: number; height: number; overflow: boolean;
+              }>("(() => { const p = document.querySelector('[data-quote-preview]'); return { title: p.querySelector('[data-quote-item-label]').textContent, base: p.querySelector('[data-quote-base]').textContent, total: p.querySelector('[data-quote-total]').textContent, text: p.textContent, pressed: p.querySelector('[aria-pressed=\"true\"]').getAttribute('data-quote-preset'), inputs: p.querySelectorAll('input').length, height: p.getBoundingClientRect().height, overflow: p.scrollWidth > p.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1 }; })()");
+              expect({ title: state.title, base: state.base, total: state.total, pressed: state.pressed, inputs: state.inputs, overflow: state.overflow })
+                .toEqual({ title, base: amount, total: amount, pressed: id, inputs: 0, overflow: false });
+              expect(state.text).toContain('0% PegPay fee');
+              expect(state.text).toContain('Pi quotes locked at checkout');
+              sizes.push(state.height);
+            }
+            expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
           }
-          expect(await page.evaluate<string>("document.querySelector('[data-quote-base]').textContent")).toBe('200.00 Pi');
-          for (const value of ['abc', '', '0', '0.001', '20000', '8.50']) {
-            await page.evaluate(
-              '(function(){const el=document.getElementById("landing-quote-usd");' +
-              'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,' + JSON.stringify(value) + ');' +
-              'el.dispatchEvent(new Event("input",{bubbles:true}));})()',
-            );
-            await new Promise((r) => setTimeout(r, 40));
-            await audit(page, serverName + ' input ' + value);
-          }
+          await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
           priceFails = true;
           await open(page, '/', '[data-quote-preview]');
-          expect(await audit(page, serverName + ' unavailable rate')).toContain('Live Pi rate temporarily unavailable');
+          const text = await audit(page, serverName + ' unavailable rate');
+          expect(text).toContain('Pi quotes locked at checkout');
+          expect(await page.evaluate<string>("document.querySelector('[data-quote-total]').textContent")).toBe('8 Pi');
         });
       } finally {
         priceFails = false;

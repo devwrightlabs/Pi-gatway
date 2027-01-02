@@ -386,7 +386,7 @@ router.get(
     const rawUsd = String(req.query['usd'] ?? '').trim();
     const usdAmount = Number(rawUsd);
     if (!rawUsd || !isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
-      res.status(400).json({ error: { code: 'INVALID_AMOUNT', message: 'Enter a valid USD amount greater than 0.' } });
+      res.status(400).json({ error: { code: 'INVALID_AMOUNT', message: 'Enter a valid amount greater than 0.' } });
       return;
     }
     const svc = getPriceService();

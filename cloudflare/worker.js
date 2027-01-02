@@ -3584,7 +3584,7 @@ export default {
       const rawUsd = (url.searchParams.get("usd") || "").trim();
       const usdAmount = Number(rawUsd);
       if (!rawUsd || !isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
-        return errJson("INVALID_AMOUNT", "Enter a valid USD amount greater than 0.", 400);
+        return errJson("INVALID_AMOUNT", "Enter a valid amount greater than 0.", 400);
       }
       const p = await getPiUsdPrice(env);
       if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feed is temporarily unavailable.", 503);

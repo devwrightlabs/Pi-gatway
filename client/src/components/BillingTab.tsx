@@ -17,6 +17,7 @@ import {
   updateMerchantBranding,
 } from '../api';
 import { EmptyState, ErrorState, FieldError, LoadingSkeleton } from './States';
+import { formatExactPi } from '../utils/piFormat';
 import { CopyIcon, RepeatIcon } from './Icons';
 import { ProUpgradeCard } from './ProUpgradeCard';
 import { Pirc2PlansSection } from './Pirc2PlansSection';
@@ -93,7 +94,7 @@ export const BillingTab: React.FC<{
     const errs: { customer?: string; plan?: string; usd?: string } = {};
     if (!subCustomer.trim() || subCustomer.trim() === '@') errs.customer = 'Enter the customer Pi handle (e.g. @pioneer).';
     if (!subPlan.trim()) errs.plan = 'Enter a plan name.';
-    if (!subUsd.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD amount greater than $0.';
+    if (!subUsd.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter an amount greater than 0.';
     setSubErrors(errs);
     if (errs.customer || errs.plan || errs.usd) return;
     setSaving(true);
@@ -118,7 +119,7 @@ export const BillingTab: React.FC<{
   const handleRenewNow = async (id: string) => {
     try {
       const res = await renewSubscriptionNow(id);
-      onToast(`Renewed (${res.renewal.piAmount.toFixed(2)} π) — receipt ready`);
+      onToast(`Renewed (${formatExactPi(res.renewal.piAmount)} Pi) — receipt ready`);
       await load();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Renewal failed');
@@ -142,7 +143,7 @@ export const BillingTab: React.FC<{
     const errs: { customer?: string; title?: string; usd?: string } = {};
     if (!customerHandle.trim() || customerHandle.trim() === '@') errs.customer = 'Enter the customer Pi handle (e.g. @pioneer).';
     if (!title.trim()) errs.title = 'Enter an invoice title.';
-    if (!usdAmount.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter a USD amount greater than $0.';
+    if (!usdAmount.trim() || !isFinite(usd) || usd <= 0) errs.usd = 'Enter an amount greater than 0.';
     setInvErrors(errs);
     if (errs.customer || errs.title || errs.usd) return;
     setSaving(true);
@@ -263,7 +264,8 @@ export const BillingTab: React.FC<{
                   step="0.01"
                   value={subUsd}
                   onChange={(e) => setSubUsd(e.target.value)}
-                  placeholder="USD"
+                  placeholder="Amount"
+                  aria-label="Subscription amount"
                   aria-invalid={!!subErrors.usd}
                   className={`min-h-[44px] px-3 rounded-xl border bg-[#F8FAFC] text-[13px] ${subErrors.usd ? 'border-[#DC2626]' : 'border-[#E2E8F0]'}`}
                 />
@@ -304,7 +306,7 @@ export const BillingTab: React.FC<{
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">{s.plan_name}</p>
                     <p className="text-[12px] text-[#475569]">
-                      {s.customer_handle} · ${s.usd_amount.toFixed(2)}/{s.interval} · {s.renewal_count} renewal(s)
+                      {s.customer_handle} · Billed {s.interval} in Pi · {s.renewal_count} renewal(s)
                     </p>
                   </div>
                   <span
@@ -376,7 +378,7 @@ export const BillingTab: React.FC<{
                     {s.renewals.slice(0, 3).map((r) => (
                       <div key={r.id} className="flex items-center justify-between text-[12px] text-[#475569]">
                         <span>
-                          ${r.usd_amount.toFixed(2)} ({r.pi_amount.toFixed(2)} π) · {r.adapter}
+                          {formatExactPi(r.pi_amount)} Pi · {r.adapter}
                         </span>
                         {r.charge_id && (
                           <a href={`/receipt/${r.charge_id}`} className="font-semibold text-[#0F6B70]">
@@ -420,6 +422,7 @@ export const BillingTab: React.FC<{
                   step="0.01"
                   value={usdAmount}
                   onChange={(e) => setUsdAmount(e.target.value)}
+                  aria-label="Invoice amount"
                   className="min-h-[44px] px-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[13px]"
                 />
                 <select
@@ -461,7 +464,7 @@ export const BillingTab: React.FC<{
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">{inv.title}</p>
                     <p className="text-[12px] text-[#475569]">
-                      {inv.customer_handle} · ${inv.usd_amount.toFixed(2)} · {inv.interval}
+                      {inv.customer_handle} · Paid in Pi · {inv.interval}
                     </p>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#F5EFE6] text-[#0F6B70]">
