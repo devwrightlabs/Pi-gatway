@@ -1024,11 +1024,54 @@ const DOCS_BODY = [
   '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
   '</section>',
 ].join('\n');
+const SANDBOX_DEFAULT_MERCHANT = 'Demo Merchant';
+const SANDBOX_DEFAULT_ITEM = 'Handwoven straw bag';
+const SANDBOX_DEFAULT_USD = 10;
+
+/** Trim, drop control/bidi characters, collapse whitespace, clamp length. Empty -> fallback. */
+function cleanSandboxPreviewText(raw, max, fallback) {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== 'string') return fallback;
+  const cleaned = first
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  return Array.from(cleaned).slice(0, max).join('').trim() || fallback;
+}
+
+/**
+ * Playground checkout links carry ?merchant=&item=&usd=&preview=playground.
+ * Each value is validated independently; absent/invalid values fall back to the demo defaults.
+ * usd must be a positive finite decimal within the Playground bounds ($0.01-$10,000).
+ */
+function parseSandboxPreviewQuery(query) {
+  const get = (k) => {
+    if (!query) return undefined;
+    if (typeof query.get === 'function') return query.get(k);
+    return query[k];
+  };
+  const merchant = cleanSandboxPreviewText(get('merchant'), 60, SANDBOX_DEFAULT_MERCHANT);
+  const item = cleanSandboxPreviewText(get('item'), 80, SANDBOX_DEFAULT_ITEM);
+  let usd = SANDBOX_DEFAULT_USD;
+  const rawUsd = get('usd');
+  const usdStr = Array.isArray(rawUsd) ? rawUsd[0] : rawUsd;
+  if (typeof usdStr === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(usdStr)) {
+    const n = Number(usdStr.trim());
+    if (Number.isFinite(n) && n >= 0.01 && n <= 10000) usd = Math.round(n * 100) / 100;
+  }
+  return { merchant, item, usd, usdText: usd.toFixed(2) };
+}
+
 // Sandbox preview: $10.00 USD demo checkout. The Pi amounts are filled in on the client by
 // SANDBOX_PREVIEW_JS from the live /v1/dashboard/price feed (same math as the homepage quote
 // preview). No hardcoded demo rate is rendered; if the feed is unavailable the page shows a
 // clearly labeled unavailable state instead.
-function checkoutPreviewBody() {
+function checkoutPreviewBody(details) {
+    const d = details || parseSandboxPreviewQuery(null);
+    const merchant = escapeHtml(d.merchant);
+    const item = escapeHtml(d.item);
+    const usdText = escapeHtml(d.usdText);
     return [
     '<ol class="steps" aria-label="Checkout steps" data-checkout-steps><li class="step active" aria-current="step"><span class="n">1.</span> Review</li><li class="step"><span class="n">2.</span> Pi Wallet</li><li class="step"><span class="n">3.</span> Receipt</li></ol>',
     '<h1 style="font-size:22px">Checkout preview</h1>',
@@ -1036,8 +1079,8 @@ function checkoutPreviewBody() {
     '<section data-checkout-price-hero data-lock-phase="idle" style="min-height:118px;display:flex;flex-direction:column;justify-content:center;margin:12px 0 10px">',
     '  <div id="sandbox-hero-live">',
     '    <p style="margin:0;font-size:30px;line-height:1.15;font-weight:700;color:#14181F;font-variant-numeric:tabular-nums" data-sandbox-total>— Pi</p>',
-    '    <p style="margin:4px 0 6px;font-size:13px;font-weight:600;color:#475569">Demo Merchant · Handwoven straw bag · $10.00 USD</p>',
-    '    <span data-sandbox-lock data-lock-countdown data-lock-phase="locked" style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ECFDF5;color:#0D6E6E;font-size:12px;font-weight:600;border:1px solid #D6CFC4;white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums">Rate locked 1:30</span>',
+    '    <p style="margin:4px 0 6px;font-size:13px;font-weight:600;color:#475569">' + merchant + ' · ' + item + ' · $' + usdText + ' USD</p>',
+    '    <span data-sandbox-lock data-lock-countdown data-lock-phase="locked" hidden style="display:none;padding:4px 10px;border-radius:999px;background:#ECFDF5;color:#0D6E6E;font-size:12px;font-weight:600;border:1px solid #D6CFC4;white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums">Rate locked 1:30</span>',
     '  </div>',
     '  <div id="sandbox-hero-expired" data-expired-lock-card role="status" hidden style="border-radius:16px;background:#FEF3C7;border:1px solid #D97706;padding:14px">',
     '    <p style="margin:0 0 6px;font-size:14px;font-weight:600;color:#92400E">This rate lock expired. Refresh to see the current Pi amount.</p>',
@@ -1056,8 +1099,9 @@ function checkoutPreviewBody() {
     '</section>',
     '<section class="sand" aria-label="Payment summary" data-sandbox-quote data-state="loading">',
     '  <p class="muted" data-sandbox-rate style="margin:0 0 8px">Fetching live Pi rate…</p>',
+    '  <button type="button" id="sandbox-retry-initial" data-retry-quote hidden style="display:none;width:100%;min-height:44px;margin:0 0 10px;padding:0 16px;border-radius:12px;background:#FFFFFF;border:1px solid #0D6E6E;color:#0D6E6E;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit">Try again</button>',
     '  <p id="sandbox-fallback" data-sandbox-fallback role="status" hidden style="margin:0 0 8px;padding:8px 10px;border-radius:10px;background:#FEF3C7;color:#92400E;font-size:13px;font-weight:600">Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.</p>',
-    '  <div class="row"><span class="k">Item price ($10.00 USD)</span><span class="v" data-sandbox-base>— Pi</span></div>',
+    '  <div class="row"><span class="k" data-sandbox-item-label>Item price ($' + usdText + ' USD)</span><span class="v" data-sandbox-base>— Pi</span></div>',
     '  <div class="row"><span class="k">Price protection (2%)<br /><span class="muted">Locks the Pi rate during checkout</span></span><span class="v" data-sandbox-protection>— Pi</span></div>',
     '  <div class="row"><span class="k">PegPay transaction fee<br /><span class="muted">Pure SaaS pricing — 0% per-transaction cut</span></span><span class="v">0%</span></div>',
     '  <div class="row total"><span class="k">Total</span><span class="v" data-sandbox-total>— Pi</span></div>',
@@ -1070,7 +1114,7 @@ function checkoutPreviewBody() {
     '  </div>',
     '  <p data-network-fee-helper style="margin:6px 0 0;font-size:12px;line-height:1.4;color:#475569">Pi network fee 0.01 Pi is paid separately in Pi Wallet. Do not subtract it from the total.</p>',
     '</div>',
-    "<p>You're sending <span data-sandbox-total>— Pi</span> to Demo Merchant. You'll confirm it in your Pi Wallet.</p>",
+    '<p>You\'re sending <span data-sandbox-total>— Pi</span> to ' + merchant + '. You\'ll confirm it in your Pi Wallet.</p>',
     '<p data-biometrics-tip style="margin:6px 0 12px;font-size:13px;line-height:1.45;color:#475569">Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.</p>',
     '<div style="position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:#FAF8F5">',
     '  <button type="button" class="cta" id="sandbox-send" data-total="" style="background:#0D6E6E">Send — Pi</button>',
@@ -1113,6 +1157,42 @@ const SANDBOX_PREVIEW_JS = [
   "(function () {",
   "  'use strict';",
   "  var USD = 10;",
+  "  var MERCHANT = 'Demo Merchant';",
+  "  var retryInitialBtn = document.getElementById('sandbox-retry-initial');",
+  "  function cleanPreviewText(raw, max, fallback) {",
+  "    if (typeof raw !== 'string') return fallback;",
+  "    var cleaned = raw.replace(/[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069]/g, '').replace(/\\s+/g, ' ').trim();",
+  "    if (!cleaned) return fallback;",
+  "    return Array.from(cleaned).slice(0, max).join('').trim() || fallback;",
+  "  }",
+  "  function applyPreviewParams() {",
+  "    var item = 'Handwoven straw bag';",
+  "    try {",
+  "      var sp = new URLSearchParams(window.location.search);",
+  "      if (sp.has('merchant')) MERCHANT = cleanPreviewText(sp.get('merchant'), 60, 'Demo Merchant');",
+  "      if (sp.has('item')) item = cleanPreviewText(sp.get('item'), 80, 'Handwoven straw bag');",
+  "      var u = sp.get('usd');",
+  "      if (typeof u === 'string' && /^\\s*\\d+(\\.\\d+)?\\s*$/.test(u)) {",
+  "        var n = Number(u.trim());",
+  "        if (isFinite(n) && n >= 0.01 && n <= 10000) USD = Math.round(n * 100) / 100;",
+  "      }",
+  "    } catch (e) {}",
+  "    var usdText = USD.toFixed(2);",
+  "    var heroLine = heroLive ? heroLive.querySelectorAll('p')[1] : null;",
+  "    if (heroLine) heroLine.textContent = MERCHANT + ' \\u00b7 ' + item + ' \\u00b7 $' + usdText + ' USD';",
+  "    var itemLabel = document.querySelector('[data-sandbox-item-label]');",
+  "    if (itemLabel) itemLabel.textContent = 'Item price ($' + usdText + ' USD)';",
+  "    var back = document.querySelector('header.top a.back');",
+  "    if (back) back.textContent = '\\u2039 Pay ' + MERCHANT;",
+  "    var sentence = document.querySelector('p > [data-sandbox-total]');",
+  "    if (sentence && sentence.parentElement) {",
+  "      var sp2 = sentence.parentElement;",
+  "      for (var k = 0; k < sp2.childNodes.length; k++) {",
+  "        var node = sp2.childNodes[k];",
+  "        if (node.nodeType === 3 && /Demo Merchant/.test(node.nodeValue || '')) node.nodeValue = (node.nodeValue || '').replace('Demo Merchant', function () { return MERCHANT; });",
+  "      }",
+  "    }",
+  "  }",
   "  var TIMEOUT_MS = 8000;",
   "  var STROOPS_PER_PI = 10000000;",
   "  var QUANTUM = 100000;",
@@ -1194,6 +1274,26 @@ const SANDBOX_PREVIEW_JS = [
   "      if (hero) hero.setAttribute('data-lock-phase', 'locked');",
   "    }",
   "  }",
+  "  function setStaleAmounts(stale) {",
+  "    var nodes = Array.prototype.slice.call(document.querySelectorAll('[data-sandbox-quote] [data-sandbox-total], [data-sandbox-quote] [data-sandbox-base], [data-sandbox-quote] [data-sandbox-protection]'));",
+  "    Array.prototype.push.apply(nodes, Array.prototype.slice.call(document.querySelectorAll('p > [data-sandbox-total]')));",
+  "    var exactVal = document.querySelector('[data-exact-amount-value]');",
+  "    if (exactVal && exactVal.parentElement) nodes.push(exactVal.parentElement);",
+  "    nodes.forEach(function (el) {",
+  "      if (stale) { el.style.textDecoration = 'line-through'; el.setAttribute('data-stale-quote', 'expired'); }",
+  "      else { el.style.textDecoration = ''; el.removeAttribute('data-stale-quote'); }",
+  "    });",
+  "  }",
+  "  function setLockBadgeVisible(visible) {",
+  "    var badge = document.querySelector('[data-sandbox-lock]');",
+  "    if (!badge) return;\n    badge.hidden = !visible;\n    badge.style.display = visible ? 'inline-block' : 'none';",
+  "  }",
+  "  function setInitialRetryVisible(visible) {",
+  "    if (!retryInitialBtn) return;",
+  "    retryInitialBtn.hidden = !visible;",
+  "    retryInitialBtn.style.display = visible ? 'block' : 'none';",
+  "    retryInitialBtn.disabled = false;",
+  "  }",
   "  function enterExpired() {",
   "    expired = true;",
   "    if (lockTimer) { clearInterval(lockTimer); lockTimer = null; }",
@@ -1207,6 +1307,7 @@ const SANDBOX_PREVIEW_JS = [
   "    if (refreshBtn) { refreshBtn.hidden = false; refreshBtn.disabled = false; refreshBtn.style.display = 'block'; }\n  quoteRefreshBtns.forEach(function (b) { b.disabled = false; b.textContent = 'Refresh quote'; });",
   "    if (guard) guard.hidden = false;",
   "    setCopyLocked(true, true);",
+  "    setStaleAmounts(true);",
   "  }",
   "  function startCountdown() {",
   "    if (lockTimer) clearInterval(lockTimer);",
@@ -1237,7 +1338,7 @@ const SANDBOX_PREVIEW_JS = [
   "    if (guard) guard.hidden = true;",
   "    if (statusNote) statusNote.hidden = true;",
   "    setCopyLocked(false, false);",
-  "    if (btn) { btn.hidden = false; btn.style.removeProperty('display'); btn.disabled = false; btn.removeAttribute('aria-busy'); btn.setAttribute('data-total', q.total); btn.textContent = 'Pay ' + q.total + ' Pi with Pi'; }",
+  "    if (btn) { btn.hidden = false; btn.style.removeProperty('display'); btn.disabled = false; btn.removeAttribute('aria-busy'); btn.style.background = '#0D6E6E'; btn.style.color = '#FFFFFF'; btn.style.removeProperty('border'); btn.setAttribute('data-total', q.total); btn.textContent = 'Pay ' + q.total + ' Pi with Pi'; }\n    setStaleAmounts(false);\n    setLockBadgeVisible(true);\n    setInitialRetryVisible(false);",
   "    startCountdown();",
   "  }",
   "  function showUnavailable(isRefresh) {",
@@ -1258,7 +1359,11 @@ const SANDBOX_PREVIEW_JS = [
   "    setAll('[data-sandbox-rate]', 'Live Pi rate temporarily unavailable');",
   "    if (note) note.hidden = false;",
   "    setCopyLocked(true, false);",
-  "    if (btn) { btn.disabled = true; btn.removeAttribute('aria-busy'); btn.setAttribute('data-total', ''); btn.textContent = 'Quote unavailable'; }",
+  "    if (lockTimer) { clearInterval(lockTimer); lockTimer = null; }",
+  "    setLockBadgeVisible(false);",
+  "    if (hero) hero.setAttribute('data-lock-phase', 'unavailable');",
+  "    setInitialRetryVisible(true);",
+  "    if (btn) { btn.disabled = true; btn.removeAttribute('aria-busy'); btn.setAttribute('data-total', ''); btn.textContent = 'Quote unavailable'; btn.style.background = '#FEF2F2'; btn.style.color = '#991B1B'; btn.style.border = '1px solid #FCA5A5'; }",
   "  }",
   "  function fetchLive(isRefresh) {",
   "    if (isRefresh) {",
@@ -1296,6 +1401,7 @@ const SANDBOX_PREVIEW_JS = [
   "  }",
   "  if (refreshBtn) refreshBtn.addEventListener('click', function () { fetchLive(true); });\n  quoteRefreshBtns.forEach(function (b) { b.addEventListener('click', function () { if (b.disabled) return; fetchLive(true); }); });",
   "  if (tryAgainBtn) tryAgainBtn.addEventListener('click', function () { fetchLive(true); });",
+  "  if (retryInitialBtn) retryInitialBtn.addEventListener('click', function () { if (retryInitialBtn.disabled) return; retryInitialBtn.disabled = true; fetchLive(false); });",
   "  if (checkStatusBtn && statusNote) {",
   "    checkStatusBtn.addEventListener('click', function () {",
   "      statusNote.hidden = false;",
@@ -1308,11 +1414,12 @@ const SANDBOX_PREVIEW_JS = [
   "      out.hidden = false;",
   "      var total = btn.getAttribute('data-total');",
   "      out.textContent = total",
-  "        ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'",
+  "        ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to ' + MERCHANT + '. No payment was created and no Pi was sent.'",
   "        : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.';",
   "    });",
   "  }",
   "  if (btn && root.getAttribute('data-state') === 'loading') { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Loading quote\u2026'; }",
+  "  applyPreviewParams();",
   "  fetchLive(false);",
   "}());",
   "",
@@ -3340,7 +3447,10 @@ export default {
       }
       if (pub === "/pricing") return html(renderPublicShell("Pricing", PRICING_BODY, undefined, "pricing", "/pricing"));
       if (pub === "/docs") return html(renderPublicShell("Docs & Quickstart", DOCS_BODY, undefined, undefined, "/docs"));
-      if (pub === "/checkout") return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(), "‹ Pay Demo Merchant", "checkout", "/checkout"));
+      if (pub === "/checkout") {
+        const d = parseSandboxPreviewQuery(url.searchParams);
+        return html(renderPublicShell("Sandbox Checkout Preview", checkoutPreviewBody(d), "\u2039 Pay " + escapeHtml(d.merchant), "checkout", "/checkout"));
+      }
       if (pub === "/refund") return html(renderPublicShell("Refund Policy", REFUND_BODY, undefined, undefined, "/refund"));
       if (path === "/sandbox-preview.js") {
         return new Response(method === "HEAD" ? null : SANDBOX_PREVIEW_JS, {
