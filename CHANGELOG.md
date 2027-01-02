@@ -4,3 +4,9 @@
 
 ### Breaking
 - The x402 402 challenge, in both the response body and the `X-Payment-Required` header, no longer includes `amountUsd` or `piUsdRate`. Clients should read `amountPi` instead.
+
+### Deprecated
+- The x402 SDK and middleware now use `pricePi` as the main price input. `priceUsd` is deprecated but still supported; using it logs a warning once per process. If both are given, `pricePi` wins.
+
+### Fixed
+- The standalone x402 SDK now reads `quoteId` from the gateway's quote response to create the charge.

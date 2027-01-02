@@ -1023,6 +1023,8 @@ const DOCS_BODY = [
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
   "  <h2 id=\"x402-docs\">6. x402 micro-payments</h2>",
+  "  <p>Set the price of the x402 middleware with <code>pricePi</code>. The buyer pays exactly that amount in Pi.</p>",
+  "  <pre>pipegX402({ secretKey: process.env.PIPEG_SECRET_KEY, pricePi: 1 })</pre>",
   "  <p>An unpaid x402 request returns HTTP 402. The <code>paymentRequired</code> object in the response body and the <code>X-Payment-Required</code> header contain the same challenge. Read <code>amountPi</code> for the exact amount to pay, then retry with <code>X-Payment-Proof</code> set to the charge ID after payment.</p>",
   "  <pre>{\n  \"protocol\": \"PiPeg-x402\",\n  \"amountPi\": 0.51,\n  \"quoteId\": \"QUOTE_ID\",\n  \"chargeId\": \"CHARGE_ID\",\n  \"payUrl\": \"/pay/pos/CHARGE_ID\",\n  \"expiresAt\": 1800000000000\n}</pre>",
   '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
@@ -4082,6 +4084,29 @@ export default {
       if (auth.error) return auth.error;
       const body = await parseBody(request);
       if (!body) return errJson("INVALID_JSON", "Invalid JSON body", 400);
+      if (body.piAmount !== undefined) {
+        const nativePi = body.piAmount;
+        if (body.usdAmount !== undefined || body.productRef !== undefined) {
+          return errJson("VALIDATION_ERROR", "Provide only one of piAmount, productRef, or usdAmount", 422);
+        }
+        if (typeof nativePi !== "number" || !Number.isFinite(nativePi) || nativePi <= 0 || nativePi > 1_000_000 ||
+            Math.abs(nativePi * 10_000_000 - Math.round(nativePi * 10_000_000)) >= 0.00001) {
+          return errJson("VALIDATION_ERROR", "Provide a positive piAmount with at most 7 decimal places", 422);
+        }
+        const price = await getPiUsdPrice(env);
+        if (!price) {
+          return errJson("PRICE_FEED_UNAVAILABLE", "Live price feeds are currently unavailable. Refusing to quote.", 503);
+        }
+        const usdAmount = nativePi * price.piUsdRate;
+        const now = Date.now();
+        const quoteId = crypto.randomUUID();
+        const expiresAt = now + QUOTE_TTL_MS;
+        await env.DB.prepare(
+          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, NULL, ?, ?, ?, 0, ?, 'pending', ?, ?)"
+        ).bind(quoteId, auth.merchant.id, usdAmount, nativePi, price.piUsdRate, price.source, expiresAt, now).run();
+        return json({ quoteId, usdAmount, piAmount: nativePi, piUsdRate: price.piUsdRate, buffer: 0, source: price.source, expiresAt, createdAt: now }, 201);
+      }
+
 
       let usdAmount = body.usdAmount !== undefined ? Number(body.usdAmount) : undefined;
       let productId = null;

@@ -266,6 +266,8 @@ export const DOCS_BODY = [
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
   "  <h2 id=\"x402-docs\">6. x402 micro-payments</h2>",
+  "  <p>Set the price of the x402 middleware with <code>pricePi</code>. The buyer pays exactly that amount in Pi.</p>",
+  "  <pre>pipegX402({ secretKey: process.env.PIPEG_SECRET_KEY, pricePi: 1 })</pre>",
   "  <p>An unpaid x402 request returns HTTP 402. The <code>paymentRequired</code> object in the response body and the <code>X-Payment-Required</code> header contain the same challenge. Read <code>amountPi</code> for the exact amount to pay, then retry with <code>X-Payment-Proof</code> set to the charge ID after payment.</p>",
   "  <pre>{\n  \"protocol\": \"PiPeg-x402\",\n  \"amountPi\": 0.51,\n  \"quoteId\": \"QUOTE_ID\",\n  \"chargeId\": \"CHARGE_ID\",\n  \"payUrl\": \"/pay/pos/CHARGE_ID\",\n  \"expiresAt\": 1800000000000\n}</pre>",
   '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',

@@ -9,12 +9,14 @@ import { pipegX402 } from '@devwrightlabs/pipeg-x402';
 const app = express();
 app.get('/api/premium-insight', pipegX402({
   secretKey: process.env.PIPEG_SECRET_KEY!,
-  priceUsd: 0.25,
+  pricePi: 1,
   description: 'Premium AI market insight',
 }), (req, res) => {
   res.json({ ok: true, insight: 'Unlocked via settled Pi micro-payment' });
 });
 ```
+
+`pricePi` is the Pi price per paid API call. The buyer pays exactly that amount. `priceUsd` remains available as a deprecated alias and logs a warning once per process. If both are given, `pricePi` wins.
 
 ## 402 challenge
 
