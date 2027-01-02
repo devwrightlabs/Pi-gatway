@@ -1,0 +1,42 @@
+[
+  {
+    "name": "initial fractional balance",
+    "usd": 3.33,
+    "quoted": 7.1234567,
+    "paid": null,
+    "partial": null,
+    "expected": "7.1234567"
+  },
+  {
+    "name": "remaining 22.274074 Pi after a partial refund",
+    "usd": 25,
+    "quoted": 40,
+    "paid": 37.1234567,
+    "partial": 10,
+    "expected": "22.274074"
+  },
+  {
+    "name": "quoted fractional balance after a partial refund",
+    "usd": 3.33,
+    "quoted": 7.7654321,
+    "paid": null,
+    "partial": 1.11,
+    "expected": "5.176955"
+  },
+  {
+    "name": "dust remaining after a partial refund",
+    "usd": 1,
+    "quoted": 1,
+    "paid": 0.0001,
+    "partial": 0.99,
+    "expected": "0.000001"
+  },
+  {
+    "name": "one stroop on an unrefunded charge",
+    "usd": 0.01,
+    "quoted": 1e-07,
+    "paid": 1e-07,
+    "partial": null,
+    "expected": "0.0000001"
+  }
+]

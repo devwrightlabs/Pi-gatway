@@ -1,6 +1,6 @@
 {
   "name": "@devwrightlabs/pipeg-sdk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Official PegPay ESM/TypeScript SDK for USD-pegged Pi Network payments",
   "type": "module",
   "main": "./src/index.ts",

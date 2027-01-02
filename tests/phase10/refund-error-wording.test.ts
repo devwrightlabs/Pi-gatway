@@ -1,9 +1,11 @@
+import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import request from 'supertest';
 import { createApp } from '../../src/api/app';
 import { setupTestDb, teardownTestDb } from '../helpers/setup';
 import { createMockPiClient, createMockPriceProvider } from '../helpers/factories';
+import { decimalToScaled, usdToCents } from '../../src/pegging/compute';
 import { PriceService, setPriceService } from '../../src/price/service';
 import { MedianPriceProvider } from '../../src/price/median';
 import type { Db } from '../../src/db';
@@ -43,12 +45,38 @@ function assertRefund(s: Step, r: Result, backend: 'express' | 'worker'): void {
     total: s.total, count: s.count, chargeStatus: s.chargeStatus,
   });
   if (isOverRefund(s)) {
-    expect(r.message).toBe('Refund exceeds the remaining refundable balance of ' + (s.count === 0 ? '37.1234567' : '22.2740737') + ' Pi.');
+    expect(r.message).toBe('Refund exceeds the remaining refundable balance of ' + (s.count === 0 ? '37.1234567' : '22.274074') + ' Pi.');
   }
   assertMessage(r);
 }
 function isOverRefund(s: Step): boolean {
   return s.name === 'initial over-refund' || s.name === 'over-refund after partial';
+}
+
+interface RetryCase {
+  name: string; usd: number; quoted: number; paid: number | null; partial: number | null; expected: string;
+}
+interface RetryResult {
+  name: string;
+  firstStatus: number; firstCode: string; message: string;
+  retryStatus: number; refundPi: number | null;
+  chargeStatus: string; remainingUsd: number;
+  afterStatus: number;
+}
+const retryCases = JSON.parse(fs.readFileSync(path.join(root, 'tests/helpers/refund-retry-cases.json'), 'utf8')) as RetryCase[];
+
+function assertRetry(c: RetryCase, r: RetryResult, backend: 'express' | 'worker'): void {
+  expect(r.firstStatus).toBe(422);
+  expect(r.firstCode).toBe(backend === 'express' ? 'INVALID_REFUND_AMOUNT' : 'REFUND_EXCEEDS_REMAINING');
+  expect(r.message).toBe('Refund exceeds the remaining refundable balance of ' + c.expected + ' Pi.');
+  const shown = r.message.match(/balance of ([0-9.]+) Pi\./);
+  expect(shown).not.toBeNull();
+  expect(r.retryStatus).toBe(201);
+  expect(r.refundPi).not.toBeNull();
+  expect(decimalToScaled(r.refundPi as number, 7)).toBe(decimalToScaled((shown as RegExpMatchArray)[1], 7));
+  expect(r.chargeStatus).toBe('refunded');
+  expect(r.remainingUsd).toBe(0);
+  expect(r.afterStatus).toBe(409);
 }
 
 describe('Express refund and price error wording', () => {
@@ -118,7 +146,39 @@ describe('Express refund and price error wording', () => {
       .run(charge.merchant_id, Date.now());
     const second = await call();
     expect(second.status).toBe(422);
-    expect(second.body.error).toEqual({ code: 'INVALID_REFUND_AMOUNT', message: 'Refund exceeds the remaining refundable balance of 12.3765433 Pi.' });
+    expect(second.body.error).toEqual({ code: 'INVALID_REFUND_AMOUNT', message: 'Refund exceeds the remaining refundable balance of 12 Pi.' });
+  });
+
+  it.each(retryCases)('refunds exactly the Pi amount from the error in stroops: $name', async (c) => {
+    db.prepare("UPDATE charges SET usd_amount=?, pi_amount_quoted=?, pi_amount_paid=? WHERE id='charge_refund'")
+      .run(c.usd, c.quoted, c.paid);
+    const call = (usdAmount: number) => request(app).post('/v1/charges/charge_refund/refund')
+      .set('Authorization', 'Bearer ' + secret).send({ usdAmount });
+    if (c.partial !== null) expect((await call(c.partial)).status).toBe(201);
+    const first = await call(c.usd + 1);
+    const message = String(first.body?.error?.message ?? '');
+    const match = message.match(/balance of ([0-9.]+) Pi\./);
+    expect(match).not.toBeNull();
+
+    // The API accepts usdAmount only. Convert the Pi amount shown in the error
+    // to the corresponding request amount at the charge's stored ratio.
+    const shownPi = Number((match as RegExpMatchArray)[1]);
+    const requestUsd = Math.round(shownPi / (c.paid ?? c.quoted) * c.usd * 100) / 100;
+    const retry = await call(requestUsd);
+    const charge = db.prepare("SELECT status, usd_amount FROM charges WHERE id='charge_refund'").get() as { status: string; usd_amount: number };
+    const sum = db.prepare("SELECT COALESCE(SUM(usd_amount), 0) AS total FROM refunds WHERE charge_id='charge_refund' AND status IN ('recorded','completed')").get() as { total: number };
+    const after = await call(0.01);
+    assertRetry(c, {
+      name: c.name,
+      firstStatus: first.status,
+      firstCode: first.body?.error?.code,
+      message,
+      retryStatus: retry.status,
+      refundPi: retry.body?.refund?.piAmount ?? null,
+      chargeStatus: charge.status,
+      remainingUsd: (usdToCents(charge.usd_amount) - usdToCents(sum.total)) / 100,
+      afterStatus: after.status,
+    }, 'express');
   });
 
   it('preserves quote creation and rejection when all price feeds fail', async () => {
@@ -146,7 +206,7 @@ describe('Express refund and price error wording', () => {
 });
 
 describe('Worker refund and price error wording', () => {
-  let data: { refunds: Result[]; price: Result[]; fallback: Result[] };
+  let data: { refunds: Result[]; price: Result[]; fallback: Result[]; retries: RetryResult[] };
   beforeAll(() => {
     const raw = execFileSync(process.execPath, ['--no-warnings', path.join(root, 'tests/helpers/worker-refund-wording-harness.mjs')], { cwd: root, encoding: 'utf8' });
     data = JSON.parse(raw.trim().split('\n').pop() as string);
@@ -159,9 +219,14 @@ describe('Worker refund and price error wording', () => {
   it('uses the stored quoted Pi when no paid Pi is recorded and ignores failed refunds', () => {
     expect(data.fallback.map(({ status, code, message }) => ({ status, code, message }))).toEqual([
       { status: 422, code: 'REFUND_EXCEEDS_REMAINING', message: 'Refund exceeds the remaining refundable balance of 12.5 Pi.' },
-      { status: 422, code: 'REFUND_EXCEEDS_REMAINING', message: 'Refund exceeds the remaining refundable balance of 12.3765433 Pi.' },
+      { status: 422, code: 'REFUND_EXCEEDS_REMAINING', message: 'Refund exceeds the remaining refundable balance of 12 Pi.' },
     ]);
     data.fallback.forEach(assertMessage);
+  });
+
+  it.each(retryCases.map((c, i) => ({ ...c, index: i })))('refunds exactly the Pi amount from the error in stroops: $name', (c) => {
+    expect(data.retries[c.index].name).toBe(c.name);
+    assertRetry(c, data.retries[c.index], 'worker');
   });
 
   const prices: Array<[string, number, string | null]> = [

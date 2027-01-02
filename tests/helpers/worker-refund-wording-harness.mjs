@@ -100,4 +100,32 @@ await fallbackProbe();
 db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_refund','charge_fallback','m1',1,0.5,'failed',?)").run(now);
 db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('stored_refund','charge_fallback','m1',1,0.1234567,'completed',?)").run(now);
 await fallbackProbe();
-console.log(JSON.stringify({...results,price,fallback}));
+const retryCases = JSON.parse(fs.readFileSync(path.join(repo, 'tests/helpers/refund-retry-cases.json'), 'utf8'));
+const retries = [];
+for (const [i, c] of retryCases.entries()) {
+ const id = 'retry_' + i;
+ db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,'rq','m1',?,?,?,0.625,'completed',?,?)")
+   .run(id,c.usd,c.quoted,c.paid,id,now);
+ const refund = (usdAmount) => call('POST','/v1/dashboard/charges/' + id + '/refund',{usdAmount},'tok_owner');
+ if (c.partial !== null) {
+   const partial = await refund(c.partial);
+   if (partial.status !== 201) throw new Error('Partial refund failed: ' + JSON.stringify(partial));
+ }
+ const first = await refund(c.usd + 1);
+ const message = String(first.data?.error?.message ?? '');
+ const match = message.match(/balance of ([0-9.]+) Pi\./);
+ if (!match) throw new Error('Missing Pi amount: ' + message);
+ const requestUsd = Math.round(Number(match[1]) / (c.paid ?? c.quoted) * c.usd * 100) / 100;
+ const retry = await refund(requestUsd);
+ const charge = db.prepare('SELECT status, usd_amount FROM charges WHERE id=?').get(id);
+ const sum = db.prepare("SELECT COALESCE(SUM(usd_amount),0) AS total FROM refunds WHERE charge_id=? AND status IN ('recorded','completed')").get(id);
+ const after = await refund(0.01);
+ retries.push({
+   name:c.name, firstStatus:first.status, firstCode:first.data?.error?.code, message,
+   retryStatus:retry.status, refundPi:retry.data?.refund?.piAmount ?? null,
+   chargeStatus:charge.status,
+   remainingUsd:(Math.round(charge.usd_amount*100)-Math.round(sum.total*100))/100,
+   afterStatus:after.status,
+ });
+}
+console.log(JSON.stringify({...results,price,fallback,retries}));

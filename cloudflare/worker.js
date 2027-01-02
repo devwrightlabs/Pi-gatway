@@ -1,4 +1,4 @@
-import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd, remainingRefundablePiMessage } from "./pi-format.js";
+import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd, refundPiStroops as sharedRefundPiStroops, remainingRefundablePiMessage } from "./pi-format.js";
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
@@ -134,14 +134,19 @@ function computePiAmountStroops(usdAmount, piUsdRate, buffer = DEFAULT_BUFFER) {
   return quoteUsdInPi(usdAmount, piUsdRate, buffer).piAmount;
 }
 // Proportional refund in Pi, rounded half-up to 6 dp, exact integer math.
+/** Refund amount in exact integer stroops, for execution and error messages. */
+function proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi) {
+  return sharedRefundPiStroops(decimalToScaled(refundUsd, 2), decimalToScaled(chargeUsd, 2), decimalToScaled(paidPi, 7));
+}
+
 function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
   const rc = decimalToScaled(refundUsd, 2);
   const cc = decimalToScaled(chargeUsd, 2);
   const paidStroops = decimalToScaled(paidPi, 7);
   if (cc <= 0n) return 0;
-  if (rc >= cc) return scaledToNumber(paidStroops, 7);
-  const micro = (rc * paidStroops * 2n + cc * 10n) / (cc * 20n);
-  return scaledToNumber(micro, 6);
+  const refundStroops = sharedRefundPiStroops(rc, cc, paidStroops);
+  if (rc >= cc) return scaledToNumber(refundStroops, 7);
+  return scaledToNumber(refundStroops / 10n, 6);
 }
 const WORKER_STROOPS_PER_PI = 10_000_000n;
 function workerExpandDecimal(v) {
@@ -2554,15 +2559,11 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
     return { error: errJson("VALIDATION_ERROR", "usdAmount must be a positive number", 422) };
   }
   if (decimalToScaled(refundUsd, 2) > decimalToScaled(remaining, 2)) {
-    const previousRefunds = await env.DB.prepare(
-      "SELECT pi_amount FROM refunds WHERE charge_id = ? AND status IN ('recorded', 'completed')"
-    ).bind(chargeId).all();
     return {
       error: errJson(
         "REFUND_EXCEEDS_REMAINING",
         remainingRefundablePiMessage(
-          charge.pi_amount_paid ?? charge.pi_amount_quoted,
-          (previousRefunds.results || []).map((refund) => refund.pi_amount)
+          proportionalRefundPiStroops(remaining, charge.usd_amount, charge.pi_amount_paid ?? charge.pi_amount_quoted)
         ),
         422
       ),
