@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import { ApiError, asyncHandler } from '../errors';
 import { requirePublicOrSecretAuth } from '../middleware/auth';
@@ -6,6 +7,7 @@ import { merchantRateLimit } from '../middleware/rate-limit';
 import { idempotency } from '../middleware/idempotency';
 import { createQuote } from '../../pegging/quotes';
 import { getProduct } from '../../merchants/service';
+import { CORS_EXPOSED_HEADERS, QUOTE_DEPRECATION_HEADERS, mergeExposedHeaders } from '../quote-deprecation';
 
 const router = Router();
 
@@ -23,10 +25,33 @@ const createQuoteSchema = z.object({
   { message: 'Provide only one of piAmount, productRef, or usdAmount' },
 );
 
+// Also covers idempotent replays of previously stored quote responses.
+const markDeprecatedQuoteFields: RequestHandler = (_req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = function (body: unknown): Response {
+    if (
+      res.statusCode >= 200 && res.statusCode < 300 &&
+      body !== null && typeof body === 'object' &&
+      ('usdAmount' in body || 'piUsdRate' in body)
+    ) {
+      for (const [name, value] of Object.entries(QUOTE_DEPRECATION_HEADERS)) {
+        res.setHeader(name, value);
+      }
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        mergeExposedHeaders(res.getHeader('Access-Control-Expose-Headers'), CORS_EXPOSED_HEADERS),
+      );
+    }
+    return originalJson(body);
+  };
+  next();
+};
+
 router.post(
   '/v1/quotes',
   requirePublicOrSecretAuth,
   merchantRateLimit,
+  markDeprecatedQuoteFields,
   idempotency,
   asyncHandler(async (req, res) => {
     const parsed = createQuoteSchema.safeParse(req.body);
