@@ -19,8 +19,6 @@ import { formatExactPi } from '../utils/piFormat';
 import { ceilMicroPi } from '../utils/playgroundLinks';
 import { getPrice } from '../api';
 
-const POS_QUOTE_LOCK_SECONDS = 90;
-
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'];
 
 export const PosTab: React.FC<{
@@ -32,13 +30,13 @@ export const PosTab: React.FC<{
   const [amountStr, setAmountStr] = useState('12.50');
   const [note, setNote] = useState('');
   const [creating, setCreating] = useState(false);
-  const [activePos, setActivePos] = useState<{ pos: PosCharge; payUrl: string } | null>(null);
+  const [activePos, setActivePos] = useState<{ pos: PosCharge; payUrl: string; rateMovedPi?: number } | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [recent, setRecent] = useState<PosCharge[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [amountError, setAmountError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ usd: number; pi: string; lockMinutes: string } | null>(null);
+  const [preview, setPreview] = useState<{ usd: number; pi: string } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const pollRef = useRef<number | null>(null);
   const [authed, setAuthed] = useState<boolean>(() => isLoggedIn());
@@ -128,11 +126,6 @@ export const PosTab: React.FC<{
     });
   };
 
-  const lockMinutesLabel = (seconds: number) => {
-    const minutes = seconds / 60;
-    return Number.isInteger(minutes) ? String(minutes) : String(Math.round(minutes * 10) / 10);
-  };
-
   // POS charges are created from the merchant's currency amount. The endpoint does not accept Pi,
   // so the merchant previews the Pi the buyer will pay and must confirm before any charge or QR exists.
   const handlePreviewPos = async () => {
@@ -148,7 +141,7 @@ export const PosTab: React.FC<{
       const price = await getPrice();
       if (!price.piUsdRate || price.piUsdRate <= 0) throw new Error('Live Pi rate is unavailable. Try again in a moment.');
       const pi = ceilMicroPi(usd, price.piUsdRate, 0.02);
-      setPreview({ usd, pi: formatExactPi(pi), lockMinutes: lockMinutesLabel(POS_QUOTE_LOCK_SECONDS) });
+      setPreview({ usd, pi: formatExactPi(pi) });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to preview the Pi amount.');
     } finally {
@@ -168,7 +161,13 @@ export const PosTab: React.FC<{
     setError(null);
     try {
       const res = await createPosCharge({ usdAmount: usd, note: note.trim() || undefined, mode });
-      setActivePos({ pos: res.posCharge, payUrl: res.payUrl });
+      const finalPi = res.posCharge.piAmount ?? res.posCharge.pi_amount;
+      const previewStroops = BigInt(Math.round(Number(preview.pi) * 10_000_000));
+      const finalStroops = finalPi === undefined ? previewStroops : BigInt(Math.round(finalPi * 10_000_000));
+      const difference = finalStroops > previewStroops ? finalStroops - previewStroops : previewStroops - finalStroops;
+      // Show the banner only when the server amount differs by more than 0.5% of the preview.
+      const rateMoved = finalPi !== undefined && difference * 1000n > previewStroops * 5n;
+      setActivePos({ pos: res.posCharge, payUrl: res.payUrl, ...(rateMoved ? { rateMovedPi: finalPi } : {}) });
       setPreview(null);
       onToast('Live POS QR ready');
       loadRecent();
@@ -248,6 +247,11 @@ export const PosTab: React.FC<{
             </div>
           ) : (
             <>
+              {activePos.rateMovedPi !== undefined && (
+                <p role="alert" data-pos-rate-moved className="rounded-xl border border-[#D97706] bg-[#FFFBEB] px-4 py-3 text-[15px] font-semibold text-[#92400E]">
+                  Rate moved: buyer pays {formatExactPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? activePos.rateMovedPi)} Pi.
+                </p>
+              )}
               <div>
                 <p className="text-[12px] font-medium uppercase tracking-wider text-[#475569]">Customer scans to pay</p>
                 <p className="text-[28px] font-bold text-[#0F172A] mt-0.5">
@@ -356,7 +360,7 @@ export const PosTab: React.FC<{
       {preview && !activePos && (
         <section data-pos-confirm className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
           <p className="text-[18px] font-bold text-[#0F172A]" data-pos-confirm-amount>
-            Buyer pays {preview.pi} Pi (rate locked for {preview.lockMinutes} min)
+            Buyer pays about {preview.pi} Pi. The final amount locks when you confirm.
           </p>
           <p className="text-[13px] text-[#475569]">
             Entered {preview.usd} in your currency. No QR or charge is created until you confirm.

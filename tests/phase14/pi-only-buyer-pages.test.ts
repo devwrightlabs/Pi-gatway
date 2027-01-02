@@ -403,7 +403,9 @@ describe('Pi-only buyer pages on Express and Worker', () => {
           await clickText(page, 'Generate Pi QR');
           await waitText(page, 'Buyer pays');
           const confirmText = await page.evaluate<string>('document.body.innerText');
-          expect(confirmText).toContain('rate locked for');
+          expect(confirmText).toContain('The final amount locks when you confirm.');
+          expect(confirmText).toContain('Buyer pays about');
+          expect(confirmText.toLowerCase()).not.toContain('rate locked');
           expect(confirmText).not.toContain('Customer scans to pay');
           await clickText(page, 'Confirm');
           await waitText(page, 'Customer scans to pay');

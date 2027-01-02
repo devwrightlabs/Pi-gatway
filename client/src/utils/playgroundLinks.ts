@@ -105,8 +105,28 @@ export function buildEmbedSnippet(flavor: EmbedFlavor, merchant: string, item: s
 }
 
 /** Server-equivalent ceiling to micro-Pi (6 decimals). */
+function decimalToScaled(value: number, scale: number): bigint {
+  let s = String(value);
+  if (/e/i.test(s)) s = Number(value).toFixed(scale + 6);
+  const parts = s.split('.');
+  const whole = parts[0] ?? '';
+  const fraction = parts[1] ?? '';
+  const padded = (fraction + '0'.repeat(scale)).slice(0, scale);
+  const n = BigInt(whole || '0') * 10n ** BigInt(scale) + BigInt(padded || '0');
+  return fraction.length > scale && Number(fraction[scale]) >= 5 ? n + 1n : n;
+}
+
 export function ceilMicroPi(usd: number, rate: number, buffer: number): number {
-  const cents = Math.round(usd * 100);
-  const micro = (cents / 100) * (1 + buffer) / rate * 1_000_000;
-  return Math.ceil(Math.round(micro * 1e6) / 1e6) / 1_000_000;
+  const scaledRate = Number.isFinite(rate) && rate > 0 ? decimalToScaled(rate, 12) : 0n;
+  if (!Number.isFinite(usd) || usd < 0 || scaledRate <= 0n || !Number.isFinite(buffer) || buffer < 0) {
+    const cents = Math.round(usd * 100);
+    const micro = (cents / 100) * (1 + buffer) / rate * 1_000_000;
+    return Math.ceil(Math.round(micro * 1e6) / 1e6) / 1_000_000;
+  }
+  const cents = decimalToScaled(usd, 2);
+  const buf = decimalToScaled(buffer, 6);
+  const numerator = cents * (1_000_000n + buf) * 1_000_000_000_000n;
+  const denominator = 100n * scaledRate;
+  const micro = (numerator + denominator - 1n) / denominator;
+  return Number(micro / 1_000_000n) + Number(micro % 1_000_000n) / 1_000_000;
 }
