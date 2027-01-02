@@ -51,9 +51,32 @@ export const SiteFooter: React.FC<{ checkout?: boolean }> = ({ checkout }) => (
   </footer>
 );
 
-const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pricingHeader?: boolean; checkoutMerchant?: string }> = ({ children, checkoutHeader, pricingHeader, checkoutMerchant }) => (
+const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pricingHeader?: boolean; checkoutMerchant?: string }> = ({ children, checkoutHeader, pricingHeader, checkoutMerchant }) => {
+  useEffect(() => {
+    if (!checkoutHeader) return;
+    const html = document.documentElement;
+    html.classList.add('checkout-paybar-page');
+    const paybar = document.querySelector('[data-checkout-paybar]');
+    let observer: ResizeObserver | null = null;
+    if (paybar && typeof window.ResizeObserver === 'function') {
+      const syncPaybarHeight = () => {
+        const h = Math.ceil(paybar.getBoundingClientRect().height);
+        if (h > 0) html.style.setProperty('--checkout-paybar-height', h + 'px');
+      };
+      syncPaybarHeight();
+      observer = new window.ResizeObserver(syncPaybarHeight);
+      observer.observe(paybar);
+    }
+    return () => {
+      observer?.disconnect();
+      html.style.removeProperty('--checkout-paybar-height');
+      html.classList.remove('checkout-paybar-page');
+    };
+  }, [checkoutHeader]);
+
+  return (
   <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-    <div className={"w-full max-w-[430px] mx-auto px-4 safe-bottom flex-1 flex flex-col " + (checkoutHeader ? "pb-[calc(170px+env(safe-area-inset-bottom))]" : "safe-top")}>
+    <div className={"w-full max-w-[430px] mx-auto px-4 safe-bottom flex-1 flex flex-col " + (checkoutHeader ? "checkout-spa-content" : "safe-top")}>
       <header className={"flex items-center justify-between min-h-[48px]" + (checkoutHeader ? " sticky top-0 z-30 bg-[#F8FAFC] -mx-4 px-4 pt-[max(4px,env(safe-area-inset-top))] pb-1 border-b border-[#E2E8F0]" : "")}>
         {checkoutHeader ? (
           <>
@@ -77,7 +100,8 @@ const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pri
       <SiteFooter checkout={checkoutHeader} />
     </div>
   </div>
-);
+  );
+};
 
 const cardCls = 'rounded-2xl bg-white border border-[#E2E8F0] p-4 my-3 space-y-2 text-[15px] text-[#475569] leading-relaxed';
 const h2Cls = 'text-[17px] font-semibold text-[#0F172A] pt-2';
