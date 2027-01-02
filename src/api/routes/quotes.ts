@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { asyncHandler } from '../errors';
+import { ApiError, asyncHandler } from '../errors';
 import { requirePublicOrSecretAuth } from '../middleware/auth';
 import { merchantRateLimit } from '../middleware/rate-limit';
 import { idempotency } from '../middleware/idempotency';
@@ -29,7 +29,20 @@ router.post(
   merchantRateLimit,
   idempotency,
   asyncHandler(async (req, res) => {
-    const body = createQuoteSchema.parse(req.body);
+    const parsed = createQuoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const raw = req.body as Record<string, unknown> | undefined;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.piAmount !== undefined) {
+        if (raw.usdAmount !== undefined || raw.productRef !== undefined) {
+          throw new ApiError(422, 'VALIDATION_ERROR', 'Provide only one of piAmount, productRef, or usdAmount');
+        }
+        if (parsed.error.issues.some((issue) => issue.path[0] === 'piAmount')) {
+          throw new ApiError(422, 'VALIDATION_ERROR', 'Provide a positive piAmount with at most 7 decimal places');
+        }
+      }
+      throw parsed.error;
+    }
+    const body = parsed.data;
     const merchantId = req.merchantId!;
 
     let usdAmount: number;
