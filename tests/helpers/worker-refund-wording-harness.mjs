@@ -57,9 +57,9 @@ async function call(method, p, body, token) {
   return { status: res.status, data };
 }
 const results = {};
-db.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, expires_at, created_at) VALUES ('rq','m1',25,50,0.5,0,'test',?,?)").run(now+3600000,now);
+db.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, expires_at, created_at) VALUES ('rq','m1',25,40,0.625,0,'test',?,?)").run(now+3600000,now);
 for (const [id,status] of [['charge_refund','completed'],['charge_pending','pending']]) {
- db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,'rq','m1',25,50,50,0.5,?,?,?)").run(id,status,id,now);
+ db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,'rq','m1',25,40,37.1234567,0.625,?,?,?)").run(id,status,id,now);
 }
 const steps = [
  ['initial over-refund','charge_refund',{usdAmount:25.01}],
@@ -90,4 +90,62 @@ await probe('live price upgrade quote','POST','/v1/dashboard/upgrade',{plan:'pro
 db.prepare("DELETE FROM price_snapshots").run();
 await probe('missing price upgrade quote','POST','/v1/dashboard/upgrade',{plan:'pro'});
 await probe('missing price dashboard charge','POST','/v1/dashboard/charges',{usdAmount:5,title:'Test'});
-console.log(JSON.stringify({...results,price}));
+db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES ('charge_fallback','rq','m1',25,12.5,NULL,0.625,'completed','charge_fallback',?)").run(now);
+const fallback = [];
+async function fallbackProbe() {
+ const res = await call('POST','/v1/dashboard/charges/charge_fallback/refund',{usdAmount:26},'tok_owner');
+ fallback.push({status:res.status,code:res.data?.error?.code??null,message:res.data?.error?.message??null});
+}
+await fallbackProbe();
+db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_refund','charge_fallback','m1',1,0.5,'failed',?)").run(now);
+db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('stored_refund','charge_fallback','m1',1,0.1234567,'completed',?)").run(now);
+await fallbackProbe();
+const retryCases = JSON.parse(fs.readFileSync(path.join(repo, 'tests/helpers/refund-retry-cases.json'), 'utf8'));
+const retries = [];
+for (const [i, c] of retryCases.entries()) {
+ const id = 'retry_' + i;
+ db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,'rq','m1',?,?,?,0.625,'completed',?,?)")
+   .run(id,c.usd,c.quoted,c.paid,id,now);
+ const refund = (usdAmount) => call('POST','/v1/dashboard/charges/' + id + '/refund',{usdAmount},'tok_owner');
+ if (c.partial !== null) {
+   const partial = await refund(c.partial);
+   if (partial.status !== 201) throw new Error('Partial refund failed: ' + JSON.stringify(partial));
+ }
+ const first = await refund(c.usd + 1);
+ const message = String(first.data?.error?.message ?? '');
+ const match = message.match(/balance of ([0-9.]+) Pi\./);
+ if (!match) throw new Error('Missing Pi amount: ' + message);
+ const requestUsd = Math.round(Number(match[1]) / (c.paid ?? c.quoted) * c.usd * 100) / 100;
+ const retry = await refund(requestUsd);
+ const charge = db.prepare('SELECT status, usd_amount FROM charges WHERE id=?').get(id);
+ const sum = db.prepare("SELECT COALESCE(SUM(usd_amount),0) AS total FROM refunds WHERE charge_id=? AND status IN ('recorded','completed')").get(id);
+ const after = await refund(0.01);
+ retries.push({
+   name:c.name, firstStatus:first.status, firstCode:first.data?.error?.code, message,
+   retryStatus:retry.status, refundPi:retry.data?.refund?.piAmount ?? null,
+   chargeStatus:charge.status,
+   remainingUsd:(Math.round(charge.usd_amount*100)-Math.round(sum.total*100))/100,
+   afterStatus:after.status,
+ });
+}
+const thirds = { amounts: [], statuses: [] };
+db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES ('charge_thirds','rq','m1',3,12,10.000001,0.625,'completed','charge_thirds',?)").run(now);
+db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_thirds','charge_thirds','m1',1,9,'failed',?)").run(now);
+const thirdsRefund = (usdAmount) => call('POST','/v1/dashboard/charges/charge_thirds/refund',{usdAmount},'tok_owner');
+for (let i = 0; i < 3; i++) {
+  if (i === 2) {
+    const over = await thirdsRefund(2);
+    thirds.overStatus = over.status;
+    thirds.overMessage = over.data?.error?.message ?? null;
+  }
+  const res = await thirdsRefund(1);
+  thirds.statuses.push(res.status);
+  thirds.amounts.push(res.data?.refund?.piAmount ?? null);
+}
+const fourthThirds = await thirdsRefund(0.01);
+thirds.fourthStatus = fourthThirds.status;
+thirds.fourthCode = fourthThirds.data?.error?.code ?? null;
+thirds.fourthMessage = fourthThirds.data?.error?.message ?? null;
+thirds.stored = db.prepare("SELECT pi_amount FROM refunds WHERE charge_id='charge_thirds' AND status IN ('recorded','completed') ORDER BY rowid").all().map((r) => r.pi_amount);
+
+console.log(JSON.stringify({...results,price,fallback,retries,thirds}));

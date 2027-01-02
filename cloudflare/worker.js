@@ -1,4 +1,4 @@
-import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd } from "./pi-format.js";
+import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd, refundPiStroops as sharedRefundPiStroops, remainingRefundablePiMessage, clampRefundPiStroops } from "./pi-format.js";
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
@@ -144,14 +144,32 @@ function computePiAmountStroops(usdAmount, piUsdRate, buffer = DEFAULT_BUFFER) {
   return quoteUsdInPi(usdAmount, piUsdRate, buffer).piAmount;
 }
 // Proportional refund in Pi, rounded half-up to 6 dp, exact integer math.
+/** Refund amount in exact integer stroops, for execution and error messages. */
+function proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi) {
+  return sharedRefundPiStroops(decimalToScaled(refundUsd, 2), decimalToScaled(chargeUsd, 2), decimalToScaled(paidPi, 7));
+}
+
+function clampedRefundPiStroops(refundUsd, chargeUsd, paidPi, previousPi) {
+  const alreadyRefundedStroops = previousPi.reduce((sum, refund) => sum + decimalToScaled(refund.pi_amount, 7), 0n);
+  return clampRefundPiStroops(proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi), decimalToScaled(paidPi, 7), alreadyRefundedStroops);
+}
+
+function clampedRefundPi(refundUsd, chargeUsd, paidPi, previousPi) {
+  const clamped = clampedRefundPiStroops(refundUsd, chargeUsd, paidPi, previousPi);
+  if (clamped === proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi)) {
+    return proportionalRefundPi(refundUsd, chargeUsd, paidPi);
+  }
+  return scaledToNumber(clamped, 7);
+}
+
 function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
   const rc = decimalToScaled(refundUsd, 2);
   const cc = decimalToScaled(chargeUsd, 2);
   const paidStroops = decimalToScaled(paidPi, 7);
   if (cc <= 0n) return 0;
-  if (rc >= cc) return scaledToNumber(paidStroops, 7);
-  const micro = (rc * paidStroops * 2n + cc * 10n) / (cc * 20n);
-  return scaledToNumber(micro, 6);
+  const refundStroops = sharedRefundPiStroops(rc, cc, paidStroops);
+  if (rc >= cc) return scaledToNumber(refundStroops, 7);
+  return scaledToNumber(refundStroops / 10n, 6);
 }
 const WORKER_STROOPS_PER_PI = 10_000_000n;
 function workerExpandDecimal(v) {
@@ -567,7 +585,7 @@ function workerCheckUnderpayment(charge, amountPi) {
   return amountPi < charge.pi_amount_quoted * 0.9999;
 }
 
-const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    var __pp = factory(); root.PegPay = __pp; root.PiPeg = __pp;\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(/\\/+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
+const PIPEG_BROWSER_SDK_JS = "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) {\n    module.exports = factory();\n  } else {\n    var __pp = factory(); root.PegPay = __pp; root.PiPeg = __pp;\n  }\n}(typeof self !== 'undefined' ? self : this, function () {\n  'use strict';\n\n  var _config = {\n    publishableKey: null,\n    apiBase: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : 'https://pi-gateway-app.pages.dev'\n  };\n\n  function assertInit() {\n    if (!_config.publishableKey) {\n      throw new Error('PiPeg: call PiPeg.init({ publishableKey }) before using PiPeg.');\n    }\n  }\n\n  function init(opts) {\n    opts = opts || {};\n    if (!opts.publishableKey || typeof opts.publishableKey !== 'string' || !opts.publishableKey.startsWith('pk_')) {\n      throw new Error('PiPeg.init requires a publishableKey starting with pk_test_ or pk_live_. Never pass a secret key in browser code.');\n    }\n    _config.publishableKey = opts.publishableKey.trim();\n    if (opts.apiBase && typeof opts.apiBase === 'string') {\n      _config.apiBase = opts.apiBase.replace(/\\/+$/, '');\n    }\n    return { publishableKey: _config.publishableKey, apiBase: _config.apiBase };\n  }\n\n  function apiPost(path, body, extraHeaders) {\n    var headers = Object.assign({\n      'Content-Type': 'application/json',\n      'Authorization': 'Bearer ' + _config.publishableKey\n    }, extraHeaders || {});\n    return fetch(_config.apiBase + path, {\n      method: 'POST',\n      headers: headers,\n      body: JSON.stringify(body || {})\n    }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) {\n          var msg = (data && data.error && data.error.message) || ('PegPay request failed (HTTP ' + res.status + ')');\n          var err = new Error(msg);\n          err.status = res.status;\n          err.code = data && data.error && data.error.code;\n          throw err;\n        }\n        return data;\n      });\n    });\n  }\n\n  function pay(opts) {\n    opts = opts || {};\n    assertInit();\n    var onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : function () {};\n    var onCancel = typeof opts.onCancel === 'function' ? opts.onCancel : function () {};\n    var onError = typeof opts.onError === 'function' ? opts.onError : function () {};\n\n    return apiPost('/v1/public/sdk/checkout', {\n      productSlug: opts.productSlug || undefined,\n      usdAmount: opts.usdAmount || undefined,\n      customerHandle: opts.customerHandle || undefined,\n      memo: opts.memo || undefined\n    }).then(function (checkout) {\n      var charge = checkout.charge;\n      var quote = checkout.quote;\n      var clientToken = checkout.clientToken;\n\n      if (typeof window !== 'undefined' && window.Pi && typeof window.Pi.createPayment === 'function') {\n        return new Promise(function (resolve, reject) {\n          window.Pi.createPayment({\n            amount: quote.piAmount,\n            memo: opts.memo || 'PegPay payment',\n            metadata: { chargeId: charge.id, quoteId: quote.id }\n          }, {\n            onReadyForServerApproval: function (paymentId) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/approve', {\n                piPaymentId: paymentId,\n                clientToken: clientToken\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onReadyForServerCompletion: function (paymentId, txid) {\n              apiPost('/v1/public/sdk/charges/' + encodeURIComponent(charge.id) + '/complete', {\n                piPaymentId: paymentId,\n                txid: txid,\n                clientToken: clientToken\n              }).then(function (res) {\n                onSuccess(res);\n                resolve(res);\n              }).catch(function (err) {\n                onError(err);\n                reject(err);\n              });\n            },\n            onCancel: function (paymentId) {\n              var payload = { chargeId: charge.id, paymentId: paymentId };\n              onCancel(payload);\n              resolve({ cancelled: true, chargeId: charge.id });\n            },\n            onError: function (err) {\n              onError(err);\n              reject(err);\n            }\n          });\n        });\n      }\n\n      // Outside Pi Browser: open hosted PegPay checkout URL or return checkout session\n      if (opts.redirect !== false && typeof window !== 'undefined' && checkout.payUrl) {\n        window.open(_config.apiBase + checkout.payUrl, '_blank', 'noopener,noreferrer');\n      }\n      return checkout;\n    }).catch(function (err) {\n      onError(err);\n      throw err;\n    });\n  }\n\n  function mountButton(selector, opts) {\n    opts = opts || {};\n    var el = typeof selector === 'string' ? document.querySelector(selector) : selector;\n    if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);\n    var btn = document.createElement('button');\n    btn.type = 'button';\n    btn.textContent = opts.label || 'Pay with Pi';\n    btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';\n    btn.addEventListener('click', function () {\n      btn.disabled = true;\n      var orig = btn.textContent;\n      btn.textContent = 'Opening Pi Wallet...';\n      Promise.resolve(pay(opts)).finally(function () {\n        btn.disabled = false;\n        btn.textContent = orig;\n      });\n    });\n    el.innerHTML = '';\n    el.appendChild(btn);\n    return btn;\n  }\n\n  return {\n    version: '1.0.0',\n    init: init,\n    pay: pay,\n    mountButton: mountButton\n  };\n}));\n";
 
 function buildCorsHeaders(req) {
   const origin = req?.headers?.get?.("Origin") || "";
@@ -2542,6 +2560,25 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
   if (!charge) {
     return { error: errJson("CHARGE_NOT_FOUND", "Charge not found", 404) };
   }
+  const previousPi = async () => {
+    const result = await env.DB.prepare(
+      "SELECT pi_amount FROM refunds WHERE charge_id = ? AND status IN ('recorded', 'completed')"
+    ).bind(chargeId).all();
+    return result.results ?? [];
+  };
+
+  if (charge.status === "refunded") {
+    return {
+      error: errJson(
+        "CHARGE_NOT_REFUNDABLE",
+        remainingRefundablePiMessage(
+          clampedRefundPiStroops(0, charge.usd_amount, charge.pi_amount_paid ?? charge.pi_amount_quoted, await previousPi())
+        ),
+        409
+      ),
+    };
+  }
+
   if (charge.status !== "completed" && charge.status !== "partially_refunded") {
     return {
       error: errJson(
@@ -2559,7 +2596,7 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
   const remaining = scaledToNumber(decimalToScaled(charge.usd_amount, 2) - decimalToScaled(alreadyRefunded, 2), 2);
 
   if (remaining <= 0) {
-    return { error: errJson("ALREADY_FULLY_REFUNDED", "Charge has already been fully refunded", 409) };
+    return { error: errJson("ALREADY_FULLY_REFUNDED", remainingRefundablePiMessage(0n), 409) };
   }
 
   const refundUsd = usdAmount !== undefined ? scaledToNumber(decimalToScaled(Number(usdAmount), 2), 2) : remaining;
@@ -2570,14 +2607,16 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
     return {
       error: errJson(
         "REFUND_EXCEEDS_REMAINING",
-        "Requested refund exceeds remaining refundable amount",
+        remainingRefundablePiMessage(
+          clampedRefundPiStroops(remaining, charge.usd_amount, charge.pi_amount_paid ?? charge.pi_amount_quoted, await previousPi())
+        ),
         422
       ),
     };
   }
 
   const paidPi = charge.pi_amount_paid ?? charge.pi_amount_quoted;
-  const refundPi = proportionalRefundPi(refundUsd, charge.usd_amount, paidPi);
+  const refundPi = clampedRefundPi(refundUsd, charge.usd_amount, paidPi, await previousPi());
   const now = Date.now();
   const refundId = crypto.randomUUID();
   const newTotalRefunded = scaledToNumber(decimalToScaled(alreadyRefunded, 2) + decimalToScaled(refundUsd, 2), 2);

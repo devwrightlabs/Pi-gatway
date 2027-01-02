@@ -98,7 +98,7 @@ export class PiPegClient {
           win.Pi!.createPayment!(
             {
               amount: checkout.quote.piAmount,
-              memo: opts.memo ?? `PegPay payment $${checkout.quote.usdAmount.toFixed(2)}`,
+              memo: opts.memo ?? 'PegPay payment',
               metadata: { chargeId: checkout.charge.id, quoteId: checkout.quote.id },
             },
             {

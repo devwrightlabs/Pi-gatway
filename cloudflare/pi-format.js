@@ -30,6 +30,29 @@ function formatExactPi(value) {
   return value < 0 && stroops !== 0 ? '-' + text : text;
 }
 
+// Refund amount in integer stroops. Used both to execute refunds and to
+// describe the remaining refundable balance in rejection messages.
+function refundPiStroops(refundCents, chargeCents, paidStroops) {
+  if (chargeCents <= 0n) return 0n;
+  if (refundCents >= chargeCents) return paidStroops;
+  const micro = (refundCents * paidStroops * 2n + chargeCents * 10n) / (chargeCents * 20n);
+  return micro * 10n;
+}
+
+function clampRefundPiStroops(computed, paidStroops, alreadyRefundedStroops) {
+  const available = paidStroops - alreadyRefundedStroops;
+  if (available <= 0n) return 0n;
+  return computed < available ? computed : available;
+}
+
+function remainingRefundablePiMessage(remainingStroops) {
+  const negative = remainingStroops < 0n;
+  const abs = negative ? -remainingStroops : remainingStroops;
+  const fraction = String(abs % 10000000n).padStart(7, '0');
+  const exact = (negative ? '-' : '') + String(abs / 10000000n) + '.' + fraction;
+  return 'Refund exceeds the remaining refundable balance of ' + formatExactPi(exact) + ' Pi.';
+}
+
 const SOURCE_NAMES = { gateio: 'Gate.io', okx: 'OKX', bitget: 'Bitget' };
 
 function formatRateSource(source) {
@@ -62,4 +85,4 @@ const BROWSER_FORMAT_SOURCE = [
   '  }',
 ].join('\n');
 
-module.exports = { formatExactPi, formatRateSource, merchantSentenceEnd, BROWSER_FORMAT_SOURCE };
+module.exports = { refundPiStroops, clampRefundPiStroops, remainingRefundablePiMessage, formatExactPi, formatRateSource, merchantSentenceEnd, BROWSER_FORMAT_SOURCE };

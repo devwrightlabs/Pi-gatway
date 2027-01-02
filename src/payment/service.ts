@@ -1,8 +1,9 @@
 import { v4 as uuidv4 } from 'uuid';
+import { remainingRefundablePiMessage } from '../../cloudflare/pi-format.js';
 import { getDb, nowMs } from '../db';
 import { consumeQuote } from '../pegging/quotes';
 import { QuoteExpiredError } from '../pegging/types';
-import { proportionalRefundPi, sumUsdCentsExact, centsToUsd, usdToCents } from '../pegging/compute';
+import { clampedRefundPi, clampedRefundPiStroops, sumUsdCentsExact, centsToUsd, usdToCents } from '../pegging/compute';
 import { getPiClient } from './pi-client';
 import { requireMerchantPiApiKeyForCharge, type PiKeyMode } from '../merchants/pi-vault';
 import { currentUtcMonthStartMs, getEffectiveTier, TIER_LIMITS } from '../billing/pro-plan';
@@ -519,8 +520,19 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
   const refundTxn = db.transaction(() => {
     const row = requireCharge(db, input.chargeId, input.merchantId);
 
+    const previousPi = (): number[] =>
+      (db.prepare(
+        "SELECT pi_amount FROM refunds WHERE charge_id=? AND status IN ('recorded', 'completed')",
+      ).all(input.chargeId) as Array<{ pi_amount: number }>).map((refund) => refund.pi_amount);
+
     if (row.status !== 'completed' && row.status !== 'partially_refunded') {
-      throw new ChargeStateError(input.chargeId, row.status, 'completed');
+      const error = new ChargeStateError(input.chargeId, row.status, 'completed');
+      if (row.status === 'refunded') {
+        error.message = remainingRefundablePiMessage(
+          clampedRefundPiStroops(0, row.usd_amount, row.pi_amount_paid ?? row.pi_amount_quoted, previousPi()),
+        );
+      }
+      throw error;
     }
 
     const sumRow = db
@@ -534,7 +546,9 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
     const remainingUsd = centsToUsd(usdToCents(row.usd_amount) - usdToCents(alreadyRefundedUsd));
 
     if (remainingUsd <= 0) {
-      throw new ChargeStateError(input.chargeId, 'refunded', 'completed');
+      const error = new ChargeStateError(input.chargeId, 'refunded', 'completed');
+      error.message = remainingRefundablePiMessage(0n);
+      throw error;
     }
 
     const refundUsd =
@@ -546,12 +560,14 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
 
     if (usdToCents(refundUsd) > usdToCents(remainingUsd)) {
       throw new RefundAmountError(
-        'Refund amount exceeds remaining refundable balance',
+        remainingRefundablePiMessage(
+          clampedRefundPiStroops(remainingUsd, row.usd_amount, row.pi_amount_paid ?? row.pi_amount_quoted, previousPi()),
+        ),
       );
     }
 
     const paidPi = row.pi_amount_paid ?? row.pi_amount_quoted;
-    const refundPi = proportionalRefundPi(refundUsd, row.usd_amount, paidPi);
+    const refundPi = clampedRefundPi(refundUsd, row.usd_amount, paidPi, previousPi());
 
     const now = nowMs();
     const refundId = uuidv4();

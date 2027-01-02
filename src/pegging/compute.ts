@@ -1,4 +1,5 @@
 import { ComputeResult } from './types';
+import { refundPiStroops as sharedRefundPiStroops, clampRefundPiStroops } from '../../cloudflare/pi-format.js';
 
 /** Pi Network (Stellar-based) base unit: 1 Pi = 10,000,000 stroops (1e7). */
 export const STROOPS_PER_PI = 10_000_000;
@@ -161,6 +162,25 @@ function scaledToNumber(n: bigint, scale: number): number {
   return negative ? -num : num;
 }
 
+/** Refund amount in exact integer stroops, for execution and error messages. */
+export function proportionalRefundPiStroops(refundUsd: number, chargeUsd: number, paidPi: number): bigint {
+  return sharedRefundPiStroops(decimalToScaled(refundUsd, 2), decimalToScaled(chargeUsd, 2), decimalToScaled(paidPi, 7));
+}
+
+/** Clamp a refund to the Pi that previous recorded or completed refunds have not used. */
+export function clampedRefundPiStroops(refundUsd: number, chargeUsd: number, paidPi: number, previousPi: number[]): bigint {
+  const alreadyRefundedStroops = previousPi.reduce<bigint>((sum, pi) => sum + decimalToScaled(pi, 7), 0n);
+  return clampRefundPiStroops(proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi), decimalToScaled(paidPi, 7), alreadyRefundedStroops);
+}
+
+export function clampedRefundPi(refundUsd: number, chargeUsd: number, paidPi: number, previousPi: number[]): number {
+  const clamped = clampedRefundPiStroops(refundUsd, chargeUsd, paidPi, previousPi);
+  if (clamped === proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi)) {
+    return proportionalRefundPi(refundUsd, chargeUsd, paidPi);
+  }
+  return stroopsToPi(clamped);
+}
+
 /**
  * Proportional refund in Pi: refundUsd / chargeUsd * paidPi, rounded half-up to 6 dp.
  * Exact integer cents/stroops math (no float division). A full refund returns paidPi exactly.
@@ -170,9 +190,9 @@ export function proportionalRefundPi(refundUsd: number, chargeUsd: number, paidP
   const cc = decimalToScaled(chargeUsd, 2);
   const paidStroops = decimalToScaled(paidPi, 7);
   if (cc <= 0n) return 0;
-  if (rc >= cc) return stroopsToPi(paidStroops);
-  const micro = (rc * paidStroops * 2n + cc * 10n) / (cc * 20n);
-  return scaledToNumber(micro, 6);
+  const refundStroops = sharedRefundPiStroops(rc, cc, paidStroops);
+  if (rc >= cc) return stroopsToPi(refundStroops);
+  return scaledToNumber(refundStroops / 10n, 6);
 }
 
 /** Sum USD values exactly in integer cents. */
