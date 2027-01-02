@@ -39,6 +39,12 @@ function refundPiStroops(refundCents, chargeCents, paidStroops) {
   return micro * 10n;
 }
 
+function clampRefundPiStroops(computed, paidStroops, alreadyRefundedStroops) {
+  const available = paidStroops - alreadyRefundedStroops;
+  if (available <= 0n) return 0n;
+  return computed < available ? computed : available;
+}
+
 function remainingRefundablePiMessage(remainingStroops) {
   const negative = remainingStroops < 0n;
   const abs = negative ? -remainingStroops : remainingStroops;
@@ -79,4 +85,4 @@ const BROWSER_FORMAT_SOURCE = [
   '  }',
 ].join('\n');
 
-module.exports = { refundPiStroops, remainingRefundablePiMessage, formatExactPi, formatRateSource, merchantSentenceEnd, BROWSER_FORMAT_SOURCE };
+module.exports = { refundPiStroops, clampRefundPiStroops, remainingRefundablePiMessage, formatExactPi, formatRateSource, merchantSentenceEnd, BROWSER_FORMAT_SOURCE };

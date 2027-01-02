@@ -1,4 +1,4 @@
-import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd, refundPiStroops as sharedRefundPiStroops, remainingRefundablePiMessage } from "./pi-format.js";
+import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd, refundPiStroops as sharedRefundPiStroops, remainingRefundablePiMessage, clampRefundPiStroops } from "./pi-format.js";
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
@@ -147,6 +147,19 @@ function computePiAmountStroops(usdAmount, piUsdRate, buffer = DEFAULT_BUFFER) {
 /** Refund amount in exact integer stroops, for execution and error messages. */
 function proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi) {
   return sharedRefundPiStroops(decimalToScaled(refundUsd, 2), decimalToScaled(chargeUsd, 2), decimalToScaled(paidPi, 7));
+}
+
+function clampedRefundPiStroops(refundUsd, chargeUsd, paidPi, previousPi) {
+  const alreadyRefundedStroops = previousPi.reduce((sum, refund) => sum + decimalToScaled(refund.pi_amount, 7), 0n);
+  return clampRefundPiStroops(proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi), decimalToScaled(paidPi, 7), alreadyRefundedStroops);
+}
+
+function clampedRefundPi(refundUsd, chargeUsd, paidPi, previousPi) {
+  const clamped = clampedRefundPiStroops(refundUsd, chargeUsd, paidPi, previousPi);
+  if (clamped === proportionalRefundPiStroops(refundUsd, chargeUsd, paidPi)) {
+    return proportionalRefundPi(refundUsd, chargeUsd, paidPi);
+  }
+  return scaledToNumber(clamped, 7);
 }
 
 function proportionalRefundPi(refundUsd, chargeUsd, paidPi) {
@@ -2547,6 +2560,25 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
   if (!charge) {
     return { error: errJson("CHARGE_NOT_FOUND", "Charge not found", 404) };
   }
+  const previousPi = async () => {
+    const result = await env.DB.prepare(
+      "SELECT pi_amount FROM refunds WHERE charge_id = ? AND status IN ('recorded', 'completed')"
+    ).bind(chargeId).all();
+    return result.results ?? [];
+  };
+
+  if (charge.status === "refunded") {
+    return {
+      error: errJson(
+        "CHARGE_NOT_REFUNDABLE",
+        remainingRefundablePiMessage(
+          clampedRefundPiStroops(0, charge.usd_amount, charge.pi_amount_paid ?? charge.pi_amount_quoted, await previousPi())
+        ),
+        409
+      ),
+    };
+  }
+
   if (charge.status !== "completed" && charge.status !== "partially_refunded") {
     return {
       error: errJson(
@@ -2564,7 +2596,7 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
   const remaining = scaledToNumber(decimalToScaled(charge.usd_amount, 2) - decimalToScaled(alreadyRefunded, 2), 2);
 
   if (remaining <= 0) {
-    return { error: errJson("ALREADY_FULLY_REFUNDED", "Charge has already been fully refunded", 409) };
+    return { error: errJson("ALREADY_FULLY_REFUNDED", remainingRefundablePiMessage(0n), 409) };
   }
 
   const refundUsd = usdAmount !== undefined ? scaledToNumber(decimalToScaled(Number(usdAmount), 2), 2) : remaining;
@@ -2576,7 +2608,7 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
       error: errJson(
         "REFUND_EXCEEDS_REMAINING",
         remainingRefundablePiMessage(
-          proportionalRefundPiStroops(remaining, charge.usd_amount, charge.pi_amount_paid ?? charge.pi_amount_quoted)
+          clampedRefundPiStroops(remaining, charge.usd_amount, charge.pi_amount_paid ?? charge.pi_amount_quoted, await previousPi())
         ),
         422
       ),
@@ -2584,7 +2616,7 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
   }
 
   const paidPi = charge.pi_amount_paid ?? charge.pi_amount_quoted;
-  const refundPi = proportionalRefundPi(refundUsd, charge.usd_amount, paidPi);
+  const refundPi = clampedRefundPi(refundUsd, charge.usd_amount, paidPi, await previousPi());
   const now = Date.now();
   const refundId = crypto.randomUUID();
   const newTotalRefunded = scaledToNumber(decimalToScaled(alreadyRefunded, 2) + decimalToScaled(refundUsd, 2), 2);

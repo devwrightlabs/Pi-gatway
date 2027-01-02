@@ -8,12 +8,12 @@
     "expected": "7.1234567"
   },
   {
-    "name": "remaining 22.274074 Pi after a partial refund",
+    "name": "remaining 22.2740737 Pi after a partial refund",
     "usd": 25,
     "quoted": 40,
     "paid": 37.1234567,
     "partial": 10,
-    "expected": "22.274074"
+    "expected": "22.2740737"
   },
   {
     "name": "quoted fractional balance after a partial refund",

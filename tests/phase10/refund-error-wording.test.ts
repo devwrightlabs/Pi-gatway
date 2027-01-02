@@ -45,7 +45,7 @@ function assertRefund(s: Step, r: Result, backend: 'express' | 'worker'): void {
     total: s.total, count: s.count, chargeStatus: s.chargeStatus,
   });
   if (isOverRefund(s)) {
-    expect(r.message).toBe('Refund exceeds the remaining refundable balance of ' + (s.count === 0 ? '37.1234567' : '22.274074') + ' Pi.');
+    expect(r.message).toBe('Refund exceeds the remaining refundable balance of ' + (s.count === 0 ? '37.1234567' : '22.2740737') + ' Pi.');
   }
   assertMessage(r);
 }
@@ -77,6 +77,31 @@ function assertRetry(c: RetryCase, r: RetryResult, backend: 'express' | 'worker'
   expect(r.chargeStatus).toBe('refunded');
   expect(r.remainingUsd).toBe(0);
   expect(r.afterStatus).toBe(409);
+}
+
+interface ThirdsResult {
+  amounts: Array<number | null>;
+  statuses: number[];
+  overStatus: number;
+  overMessage: string | null;
+  fourthStatus: number;
+  fourthCode: string | null;
+  fourthMessage: string | null;
+  stored: number[];
+}
+
+function assertThirds(r: ThirdsResult, backend: 'express' | 'worker'): void {
+  expect(r.statuses).toEqual([201, 201, 201]);
+  // 10.000001 Pi / 3 rounds up to 3.333334 Pi. The third refund is clamped.
+  expect(r.amounts).toEqual([3.333334, 3.333334, 3.333333]);
+  const paid = decimalToScaled(10.000001, 7);
+  expect(r.stored.map((pi) => decimalToScaled(pi, 7))).toEqual(r.amounts.map((pi) => decimalToScaled(pi as number, 7)));
+  expect(r.stored.reduce((sum, pi) => sum + decimalToScaled(pi, 7), 0n)).toBe(paid);
+  expect(r.overStatus).toBe(422);
+  expect(r.overMessage).toBe('Refund exceeds the remaining refundable balance of 3.333333 Pi.');
+  expect(r.fourthStatus).toBe(409);
+  expect(r.fourthCode).toBe(backend === 'express' ? 'CHARGE_STATE_CONFLICT' : 'CHARGE_NOT_REFUNDABLE');
+  expect(r.fourthMessage).toBe('Refund exceeds the remaining refundable balance of 0 Pi.');
 }
 
 describe('Express refund and price error wording', () => {
@@ -127,7 +152,7 @@ describe('Express refund and price error wording', () => {
       assertRefund(s, r as Result, 'express');
       if (s.status === 201) {
         const refunds = db.prepare("SELECT usd_amount, pi_amount FROM refunds WHERE charge_id='charge_refund' ORDER BY usd_amount").all();
-        expect(refunds).toEqual(s.count === 1 ? [{ usd_amount: 10, pi_amount: 14.849383 }] : [{ usd_amount: 10, pi_amount: 14.849383 }, { usd_amount: 15, pi_amount: 22.274074 }]);
+        expect(refunds).toEqual(s.count === 1 ? [{ usd_amount: 10, pi_amount: 14.849383 }] : [{ usd_amount: 10, pi_amount: 14.849383 }, { usd_amount: 15, pi_amount: 22.2740737 }]);
       }
     });
   }
@@ -181,6 +206,37 @@ describe('Express refund and price error wording', () => {
     }, 'express');
   });
 
+  it('clamps three one-third refunds to the paid amount in stroops and reports zero remaining on a fourth refund', async () => {
+    db.prepare("UPDATE charges SET usd_amount=3, pi_amount_quoted=12, pi_amount_paid=10.000001 WHERE id='charge_refund'").run();
+    const charge = db.prepare("SELECT merchant_id FROM charges WHERE id='charge_refund'").get() as { merchant_id: string };
+    db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_thirds','charge_refund',?,1,9,'failed',?)")
+      .run(charge.merchant_id, Date.now());
+    const call = (usdAmount: number) => request(app).post('/v1/charges/charge_refund/refund')
+      .set('Authorization', 'Bearer ' + secret).send({ usdAmount });
+    const amounts: Array<number | null> = [];
+    const statuses: number[] = [];
+    let overStatus = 0;
+    let overMessage: string | null = null;
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) {
+        const over = await call(2);
+        overStatus = over.status;
+        overMessage = over.body?.error?.message ?? null;
+      }
+      const res = await call(1);
+      statuses.push(res.status);
+      amounts.push(res.body?.refund?.piAmount ?? null);
+    }
+    const fourth = await call(0.01);
+    const stored = (db.prepare("SELECT pi_amount FROM refunds WHERE charge_id='charge_refund' AND status IN ('recorded','completed') ORDER BY rowid").all() as Array<{ pi_amount: number }>).map((r) => r.pi_amount);
+    assertThirds({
+      amounts, statuses, overStatus, overMessage, stored,
+      fourthStatus: fourth.status,
+      fourthCode: fourth.body?.error?.code ?? null,
+      fourthMessage: fourth.body?.error?.message ?? null,
+    }, 'express');
+  });
+
   it('preserves quote creation and rejection when all price feeds fail', async () => {
     const ok = await request(app).post('/v1/quotes').set('Authorization', 'Bearer ' + secret).send({ usdAmount: 10 });
     expect(ok.status).toBe(201);
@@ -206,7 +262,7 @@ describe('Express refund and price error wording', () => {
 });
 
 describe('Worker refund and price error wording', () => {
-  let data: { refunds: Result[]; price: Result[]; fallback: Result[]; retries: RetryResult[] };
+  let data: { refunds: Result[]; price: Result[]; fallback: Result[]; retries: RetryResult[]; thirds: ThirdsResult };
   beforeAll(() => {
     const raw = execFileSync(process.execPath, ['--no-warnings', path.join(root, 'tests/helpers/worker-refund-wording-harness.mjs')], { cwd: root, encoding: 'utf8' });
     data = JSON.parse(raw.trim().split('\n').pop() as string);
@@ -227,6 +283,10 @@ describe('Worker refund and price error wording', () => {
   it.each(retryCases.map((c, i) => ({ ...c, index: i })))('refunds exactly the Pi amount from the error in stroops: $name', (c) => {
     expect(data.retries[c.index].name).toBe(c.name);
     assertRetry(c, data.retries[c.index], 'worker');
+  });
+
+  it('clamps three one-third refunds to the paid amount in stroops and reports zero remaining on a fourth refund', () => {
+    assertThirds(data.thirds, 'worker');
   });
 
   const prices: Array<[string, number, string | null]> = [

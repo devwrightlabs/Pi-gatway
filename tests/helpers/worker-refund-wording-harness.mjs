@@ -128,4 +128,24 @@ for (const [i, c] of retryCases.entries()) {
    afterStatus:after.status,
  });
 }
-console.log(JSON.stringify({...results,price,fallback,retries}));
+const thirds = { amounts: [], statuses: [] };
+db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES ('charge_thirds','rq','m1',3,12,10.000001,0.625,'completed','charge_thirds',?)").run(now);
+db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_thirds','charge_thirds','m1',1,9,'failed',?)").run(now);
+const thirdsRefund = (usdAmount) => call('POST','/v1/dashboard/charges/charge_thirds/refund',{usdAmount},'tok_owner');
+for (let i = 0; i < 3; i++) {
+  if (i === 2) {
+    const over = await thirdsRefund(2);
+    thirds.overStatus = over.status;
+    thirds.overMessage = over.data?.error?.message ?? null;
+  }
+  const res = await thirdsRefund(1);
+  thirds.statuses.push(res.status);
+  thirds.amounts.push(res.data?.refund?.piAmount ?? null);
+}
+const fourthThirds = await thirdsRefund(0.01);
+thirds.fourthStatus = fourthThirds.status;
+thirds.fourthCode = fourthThirds.data?.error?.code ?? null;
+thirds.fourthMessage = fourthThirds.data?.error?.message ?? null;
+thirds.stored = db.prepare("SELECT pi_amount FROM refunds WHERE charge_id='charge_thirds' AND status IN ('recorded','completed') ORDER BY rowid").all().map((r) => r.pi_amount);
+
+console.log(JSON.stringify({...results,price,fallback,retries,thirds}));
