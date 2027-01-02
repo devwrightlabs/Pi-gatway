@@ -51,13 +51,13 @@ export const SiteFooter: React.FC<{ checkout?: boolean }> = ({ checkout }) => (
   </footer>
 );
 
-const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pricingHeader?: boolean }> = ({ children, checkoutHeader, pricingHeader }) => (
+const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pricingHeader?: boolean; checkoutMerchant?: string }> = ({ children, checkoutHeader, pricingHeader, checkoutMerchant }) => (
   <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
     <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
       <header className="flex items-center justify-between min-h-[48px]">
         {checkoutHeader ? (
           <>
-            <a href="/" className="inline-flex items-center min-h-[44px] text-[16px] font-semibold text-[#0F172A]">‹ Pay Demo Merchant</a>
+            <a href="/" className="inline-flex items-center min-h-[44px] text-[16px] font-semibold text-[#0F172A]">{'‹ Pay ' + (checkoutMerchant || 'Demo Merchant')}</a>
             <a href="/checkout" aria-current={ariaCurrentPage('/checkout')} className="inline-flex items-center min-h-[44px] px-2 text-[14px] font-medium text-[#475569]">Sandbox Preview</a>
           </>
         ) : (
@@ -202,6 +202,38 @@ export const RefundPolicyPage: React.FC = () => (
 
 const SANDBOX_USD = 10;
 
+/** Mirrors parseSandboxPreviewQuery in src/api/routes/public-pages.ts (Playground ?merchant=&item=&usd=). */
+function cleanPreviewText(raw: string | null, max: number, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  return Array.from(cleaned).slice(0, max).join('').trim() || fallback;
+}
+
+export function readSandboxPreviewParams(search: string): { merchant: string; item: string; usd: number; usdInvalid: boolean } {
+  const sp = new URLSearchParams(search);
+  let usd = SANDBOX_USD;
+  const u = sp.get('usd');
+  let usdInvalid = false;
+  if (u !== null) {
+    let valid = false;
+    if (/^\s*\d+(\.\d+)?\s*$/.test(u)) {
+      const n = Number(u.trim());
+      if (Number.isFinite(n) && n >= 0.01 && n <= 10000) { usd = Math.round(n * 100) / 100; valid = true; }
+    }
+    usdInvalid = !valid;
+  }
+  return {
+    merchant: sp.has('merchant') ? cleanPreviewText(sp.get('merchant'), 60, 'Demo Merchant') : 'Demo Merchant',
+    item: sp.has('item') ? cleanPreviewText(sp.get('item'), 80, 'Handwoven straw bag') : 'Handwoven straw bag',
+    usd,
+    usdInvalid,
+  };
+}
+
 /** Server-equivalent ceiling to micro-Pi (6 decimals), mirrors LandingQuotePreview. */
 function ceilMicroPiQuote(usd: number, rate: number, buffer: number): number {
   const cents = Math.round(usd * 100);
@@ -229,6 +261,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [preview] = useState(() => readSandboxPreviewParams(typeof window !== 'undefined' ? window.location.search : ''));
 
   const initialLockSec = () => {
     if (typeof window !== 'undefined') {
@@ -273,6 +306,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
           setState('live');
           setExpired(false);
           setRefreshError(null);
+          deadlineRef.current = Date.now() + initialLockSec() * 1000;
           setLockSeconds(initialLockSec());
         } else if (isRefresh) {
           setRefreshError("Couldn't refresh the rate. Your previous amount is no longer valid.");
@@ -301,21 +335,37 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
 
   useEffect(() => fetchRate(false), [fetchRate]);
 
+  const deadlineRef = React.useRef<number>(0);
+  const checkDeadline = React.useCallback(() => {
+    if (!deadlineRef.current) return false;
+    const remainingMs = deadlineRef.current - Date.now();
+    if (remainingMs <= 0) {
+      setLockSeconds(0);
+      setExpired(true);
+      return true;
+    }
+    setLockSeconds(Math.ceil(remainingMs / 1000));
+    return false;
+  }, []);
+
   useEffect(() => {
     if (lockSeconds === null) return;
     if (lockSeconds <= 0) {
       setExpired(true);
       return;
     }
-    const id = window.setInterval(() => {
-      setLockSeconds((s) => (s !== null && s > 0 ? s - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [lockSeconds !== null, lockSeconds === 0]);
+    const id = window.setInterval(() => { checkDeadline(); }, 1000);
+    const onVisible = () => { if (!document.hidden) checkDeadline(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [lockSeconds !== null, lockSeconds === 0, checkDeadline]);
 
   const quote = useMemo(() => {
     if (state !== 'live' || !rate) return null;
-    return reconcileStroopsSummary(ceilMicroPiQuote(SANDBOX_USD, rate, 0), ceilMicroPiQuote(SANDBOX_USD, rate, 0.02));
+    return reconcileStroopsSummary(ceilMicroPiQuote(preview.usd, rate, 0), ceilMicroPiQuote(preview.usd, rate, 0.02));
   }, [state, rate]);
 
   const lockPhase = state === 'live' ? getRateLockPhase(lockSeconds, expired) : 'idle';
@@ -326,13 +376,13 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
   const total = quote ? quote.total + ' Pi' : '— Pi';
   const rateLine =
     quote && rate
-      ? '1 Pi = $' + rate.toFixed(4) + (source ? ' · ' + formatQuoteSource(source) : '') + ' · Live median rate'
+      ? 'Live Pi rate' + (source ? ' · ' + formatQuoteSource(source) : '') + ' · Live median rate'
       : state === 'unavailable'
         ? 'Live Pi rate temporarily unavailable'
         : 'Fetching live Pi rate…';
 
   return (
-    <Shell checkoutHeader>
+    <Shell checkoutHeader checkoutMerchant={preview.merchant}>
       <ol aria-label="Checkout steps" data-checkout-steps className="flex items-center gap-1.5 mb-3 list-none p-0">
         {([['1.', 'Review'], ['2.', 'Pi Wallet'], ['3.', 'Receipt']] as Array<[string, string]>).map(([n, label], i) => (
           <li key={label} aria-current={i === 0 ? 'step' : undefined} className={'flex-1 flex items-center justify-center gap-1.5 min-h-[36px] px-1 py-1.5 rounded-full border text-[13px] font-semibold whitespace-nowrap ' + (i === 0 ? 'bg-[#F5EFE6] border-[#0D6E6E] text-[#14181F]' : 'bg-white border-[#D6CFC4] text-[#475569]')}>
@@ -346,6 +396,11 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         <span className="px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[12px] font-bold">Sandbox Preview</span>{' '}
         Demo only — no Pi is sent and no live funds move.
       </p>
+      {preview.usdInvalid && (
+        <p id="sandbox-amount-notice" data-amount-invalid-notice role="status" className="mt-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
+          This link&apos;s amount was invalid, so a demo amount is shown.
+        </p>
+      )}
 
       {/* PG-2 Reserved-Height Price Hero */}
       <section
@@ -386,7 +441,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
         ) : (
           <div className="space-y-1">
             <p className="text-[30px] leading-tight font-bold text-[#14181F] tabular-nums" data-sandbox-total>{total}</p>
-            <p className="text-[13px] font-semibold text-[#475569]">Demo Merchant · Handwoven straw bag · $10.00 USD</p>
+            <p className="text-[13px] font-semibold text-[#475569]">{preview.merchant} · {preview.item}</p>
             {lockBadgeText && (
               <span
                 data-sandbox-lock
@@ -409,6 +464,9 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       <section aria-label="Payment summary" data-sandbox-quote data-state={state} className="rounded-2xl bg-[#F5EFE6] border border-[#D6CFC4] p-5 my-3">
         <p className="text-[13px] text-[#475569] mb-2 tabular-nums" data-sandbox-rate>{rateLine}</p>
         {state === 'unavailable' && (
+          <button type="button" data-retry-quote onClick={() => fetchRate(false)} className="mb-2 w-full min-h-[44px] px-4 rounded-xl bg-white border border-[#0D6E6E] text-[#0D6E6E] text-[14px] font-semibold">Try again</button>
+        )}
+        {state === 'unavailable' && (
           <p id="sandbox-fallback" data-sandbox-fallback role="status" className="mb-2 px-2.5 py-2 rounded-xl bg-[#FEF3C7] text-[#92400E] text-[13px] font-semibold">
             Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.
           </p>
@@ -421,7 +479,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
           </div>
         ) : (
           <div className="divide-y divide-[#D6CFC4]">
-            <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price ($10.00 USD)</span><span className="font-semibold tabular-nums text-[#14181F]" data-sandbox-base>{base}</span></div>
+            <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Item price</span><span className="font-semibold tabular-nums text-[#14181F]" data-sandbox-base>{base}</span></div>
             <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">Price protection (2%)<br /><span className="text-[13px] text-[#475569]">Locks the Pi rate during checkout</span></span><span className="font-semibold tabular-nums text-[#14181F]" data-sandbox-protection>{protection}</span></div>
             <div className="flex justify-between gap-3 py-2 text-[14px]"><span className="text-[#475569]">PegPay transaction fee<br /><span className="text-[13px] text-[#475569]">Pure SaaS pricing — 0% per-transaction cut</span></span><span className="font-semibold text-[#0D6E6E]">0%</span></div>
             <div className="flex justify-between gap-3 py-2 text-[17px] font-bold"><span className="text-[#14181F]">Total</span><span className={'tabular-nums ' + (lockPhase === 'expired' ? 'text-[#475569] line-through' : 'text-[#14181F]')} data-sandbox-total>{total}</span></div>
@@ -432,7 +490,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       {/* PG-1: Exact-Amount Match row directly under itemized card */}
       <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || refreshing} expired={lockPhase === 'expired'} />
 
-      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total>{total}</span> to Demo Merchant. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total className={lockPhase === 'expired' ? 'line-through' : undefined}>{total}</span> to {preview.merchant}. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
         Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
       </p>
@@ -468,9 +526,10 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
             aria-busy={state === 'loading' || refreshing}
             onClick={() => {
               if (state !== 'live') return;
+              if (checkDeadline()) return;
               setFeedback(
                 quote
-                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to Demo Merchant. No payment was created and no Pi was sent.'
+                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to ' + preview.merchant + '. No payment was created and no Pi was sent.'
                   : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
               );
             }}
@@ -478,7 +537,9 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
               'mt-2 w-full min-h-[52px] rounded-2xl text-[16px] font-semibold transition-transform ' +
               (state === 'live'
                 ? 'bg-[#0D6E6E] text-white active:scale-[0.98]'
-                : 'bg-[#E2E8F0] text-[#475569] cursor-not-allowed')
+                : state === 'unavailable'
+                  ? 'bg-[#FEF2F2] text-[#991B1B] border border-[#FCA5A5] cursor-not-allowed'
+                  : 'bg-[#E2E8F0] text-[#475569] cursor-not-allowed')
             }
           >
             {state === 'live' ? 'Pay ' + total + ' with Pi' : state === 'unavailable' ? 'Quote unavailable' : 'Loading quote…'}

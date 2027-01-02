@@ -662,7 +662,10 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
         expect(body).toContain('Pay Demo Merchant');
         expect(body).toContain('Sandbox Preview');
         expect(body).toContain('#F5EFE6');
-        expect(body).toContain('Item price ($10.00 USD)');
+        expect(body).toContain('>Item price</span>');
+        expect(body).not.toContain('$');
+        expect(body).not.toContain('USD');
+        expect(body).not.toContain('π');
         expect(body).toContain('Price protection (2%)');
         expect(body).toContain('0% per-transaction cut');
         // Live quote: no hardcoded $0.50/Pi demo figures (20.00 / 20.40 Pi) in the server HTML.
