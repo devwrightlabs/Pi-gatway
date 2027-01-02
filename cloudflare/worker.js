@@ -1703,8 +1703,8 @@ function json(data, status = 200, extraHeaders = {}) {
   });
 }
 
-function errJson(code, message, status = 400) {
-  return json({ error: { code, message } }, status);
+function errJson(code, message, status = 400, details = undefined) {
+  return json({ error: { code, message, ...(details !== undefined ? { details } : {}) } }, status);
 }
 
 function html(body, status = 200) {
@@ -4143,13 +4143,22 @@ export default {
       const existing = await env.DB.prepare(
         "SELECT * FROM charges WHERE merchant_id = ? AND idempotency_key = ? LIMIT 1"
       ).bind(auth.merchant.id, idempotencyKey).first();
-      if (existing) {
-        return json(serializeCharge(existing, 0), 200);
-      }
 
       const body = await parseBody(request);
       if (!body || !body.quoteId) {
         return errJson("VALIDATION_ERROR", "quoteId is required", 422);
+      }
+
+      if (existing) {
+        if (existing.quote_id === body.quoteId) {
+          return json(serializeCharge(existing, 0), 200);
+        }
+        return errJson(
+          "IDEMPOTENCY_CONFLICT",
+          `Charge already exists: ${existing.id}`,
+          409,
+          { existingChargeId: existing.id }
+        );
       }
 
       const quote = await env.DB.prepare(
