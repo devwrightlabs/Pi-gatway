@@ -5154,22 +5154,34 @@ export default {
     }
 
     // Public POS customer payment page data
+// Display-only fee breakdown for the public POS page, using the same fields and math as /pay's quotePreview.
+// Computed from the stored quote (usd, rate, buffer), never the live rate, so it matches the locked charge.
+function posQuoteBreakdown(row, totalPi) {
+  const usd = typeof row.quote_usd_amount === "number" ? row.quote_usd_amount : row.usd_amount;
+  const rate = typeof row.quote_pi_usd_rate === "number" && row.quote_pi_usd_rate > 0 ? row.quote_pi_usd_rate : row.pi_usd_rate;
+  const buf = typeof row.quote_buffer === "number" ? row.quote_buffer : DEFAULT_BUFFER;
+  // Seeded/legacy rows can store a Pi total that was not derived from usd/rate; never show a base above the charged total.
+  const computedBasePi = computePiAmountStroops(usd, rate, 0);
+  const basePi = computedBasePi > totalPi ? totalPi : computedBasePi;
+  return { basePi, bufferPercent: Math.round(buf * 10000) / 100, bufferPi: Math.max(0, round6(totalPi - basePi)), networkFeePi: 0.01, totalPi };
+}
+
     const pubPosMatch = path.match(/^\/v1\/public\/pos\/([^/]+)$/);
     if (pubPosMatch && method === "GET") {
       await ensureV2Tables(env);
       await ensureV3WorkerTables(env);
       const id = decodeURIComponent(pubPosMatch[1]);
       const pos = await env.DB.prepare(
-        "SELECT p.*, m.name AS merchant_name, c.client_token, q.expires_at FROM pos_charges p JOIN merchants m ON m.id = p.merchant_id JOIN charges c ON c.id = p.charge_id JOIN quotes q ON q.id = p.quote_id WHERE p.id = ? OR p.charge_id = ?"
+        "SELECT p.*, m.name AS merchant_name, c.client_token, q.expires_at, q.buffer AS quote_buffer, q.usd_amount AS quote_usd_amount, q.pi_usd_rate AS quote_pi_usd_rate FROM pos_charges p JOIN merchants m ON m.id = p.merchant_id JOIN charges c ON c.id = p.charge_id JOIN quotes q ON q.id = p.quote_id WHERE p.id = ? OR p.charge_id = ?"
       ).bind(id, id).first();
       if (pos) {
-        return json({ pos: { id: pos.id, chargeId: pos.charge_id, merchantName: pos.merchant_name, usdAmount: pos.usd_amount, piAmount: pos.pi_amount, piUsdRate: pos.pi_usd_rate, note: pos.note, mode: pos.mode, status: pos.status, paidAt: pos.paid_at, expiresAt: pos.expires_at, clientToken: pos.client_token } });
+        return json({ pos: { id: pos.id, chargeId: pos.charge_id, merchantName: pos.merchant_name, usdAmount: pos.usd_amount, piAmount: pos.pi_amount, piUsdRate: pos.pi_usd_rate, note: pos.note, mode: pos.mode, status: pos.status, paidAt: pos.paid_at, expiresAt: pos.expires_at, clientToken: pos.client_token, quotePreview: posQuoteBreakdown(pos, pos.pi_amount) } });
       }
       const ch = await env.DB.prepare(
-        "SELECT c.id, c.usd_amount, c.pi_amount_quoted, c.pi_usd_rate, c.status, c.mode, c.completed_at, c.client_token, m.name AS merchant_name, q.expires_at FROM charges c JOIN merchants m ON m.id = c.merchant_id JOIN quotes q ON q.id = c.quote_id WHERE c.id = ?"
+        "SELECT c.id, c.usd_amount, c.pi_amount_quoted, c.pi_usd_rate, c.status, c.mode, c.completed_at, c.client_token, m.name AS merchant_name, q.expires_at, q.buffer AS quote_buffer, q.usd_amount AS quote_usd_amount, q.pi_usd_rate AS quote_pi_usd_rate FROM charges c JOIN merchants m ON m.id = c.merchant_id JOIN quotes q ON q.id = c.quote_id WHERE c.id = ?"
       ).bind(id).first();
       if (!ch) return errJson("NOT_FOUND", "POS charge not found", 404);
-      return json({ pos: { id: ch.id, chargeId: ch.id, merchantName: ch.merchant_name, usdAmount: ch.usd_amount, piAmount: ch.pi_amount_quoted, piUsdRate: ch.pi_usd_rate, note: null, mode: ch.mode || "test", status: ch.status === "completed" ? "completed" : "pending", paidAt: ch.completed_at, expiresAt: ch.expires_at, clientToken: ch.client_token } });
+      return json({ pos: { id: ch.id, chargeId: ch.id, merchantName: ch.merchant_name, usdAmount: ch.usd_amount, piAmount: ch.pi_amount_quoted, piUsdRate: ch.pi_usd_rate, note: null, mode: ch.mode || "test", status: ch.status === "completed" ? "completed" : "pending", paidAt: ch.completed_at, expiresAt: ch.expires_at, clientToken: ch.client_token, quotePreview: posQuoteBreakdown(ch, ch.pi_amount_quoted) } });
     }
 
     if (path === "/v1/dashboard/webhooks" && method === "GET") {

@@ -26,6 +26,7 @@ import { ensureBuyerPiAuthenticated, isPiSandbox } from '../utils/piPayments';
 import { formatExactPi, exactPiDifference, formatLivePiRateLine, merchantSentenceEnd } from '../utils/piFormat';
 import { ExactAmountRow } from './ExactAmountRow';
 import { PaymentTimeline } from './PaymentTimeline';
+import { PI_NETWORK_FEE_HELPER } from '../utils/stroops';
 import {
   comparePaymentStroops,
   getRateLockPhase,
@@ -985,15 +986,20 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                       <dd className="font-medium text-[#0F172A]">+{exactPiDifference(data.quotePreview.totalPi, data.quotePreview.basePi)} Pi</dd>
                     </div>
                     <div className="flex justify-between">
+                      <dt className="text-[#475569]">PegPay fee</dt>
+                      <dd className="font-medium text-[#0F172A]">0%</dd>
+                    </div>
+                    <div className="flex justify-between">
                       <dt className="text-[#475569]">Status</dt>
                       <dd className="font-semibold capitalize text-[#0F172A]">{data.invoice.status}</dd>
                     </div>
                   </dl>
                   <div className="h-px bg-[#E6DAC8]" />
                   <div className="flex items-baseline justify-between">
-                    <span className="text-[15px] font-semibold text-[#0F172A]">Total due</span>
+                    <span className="text-[15px] font-semibold text-[#0F172A]">{data.invoice.status === 'paid' ? 'Total paid' : 'Total due'}</span>
                     <span className="text-[24px] font-bold text-[#0F172A]">{formatExactPi(data.quotePreview.totalPi)} Pi</span>
                   </div>
+                  <p data-network-fee-helper className="text-[12px] leading-snug text-[#475569]">{PI_NETWORK_FEE_HELPER}</p>
                 </section>
 
                 <p className="text-[14px] text-[#475569] leading-relaxed px-1">
@@ -1009,9 +1015,11 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
               </div>
 
               <div className="pt-4 pb-2 space-y-2">
-                <button type="button" onClick={handleBuyerCancel} className="block w-full text-center min-h-[44px] leading-[44px] text-[15px] font-medium text-[#475569]">
-                  Cancel
-                </button>
+                {data.invoice.status !== 'paid' && (
+                  <button type="button" onClick={handleBuyerCancel} className="block w-full text-center min-h-[44px] leading-[44px] text-[15px] font-medium text-[#475569]">
+                    Cancel
+                  </button>
+                )}
                 {data.invoice.status === 'paid' && data.invoice.chargeId ? (
                   <a
                     href={`/receipt/${data.invoice.chargeId}`}
@@ -1296,6 +1304,10 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
   const [paying, setPaying] = useState(false);
   const [stepMsg, setStepMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [buyerCancelled, setBuyerCancelled] = useState(false);
+  const handleBuyerCancel = () => { if (!buyerCancelBack()) setBuyerCancelled(true); };
+  // Wall-clock time used for the expiry check, refreshed by the expiry timer and when the page becomes visible.
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1314,8 +1326,35 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     load();
   }, [load]);
 
+  // Re-render when the quote deadline passes, even if the page just sits open.
+  useEffect(() => {
+    if (!pos || !(pos.expiresAt > 0) || pos.status === 'completed') return;
+    const check = () => setNowMs(Date.now());
+    const remaining = pos.expiresAt - Date.now();
+    const timer = remaining > 0 ? window.setTimeout(check, Math.min(remaining + 50, 2_147_483_647)) : null;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', check);
+    window.addEventListener('focus', check);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', check);
+      window.removeEventListener('focus', check);
+    };
+  }, [pos, nowMs]);
+
+  const isPosExpired = (p: NonNullable<typeof pos>, at: number) =>
+    p.status !== 'completed' && (p.status === 'expired' || (p.expiresAt > 0 && p.expiresAt <= at));
+
   const handlePayPos = async () => {
     if (!pos) return;
+    if (isPosExpired(pos, Date.now())) {
+      setNowMs(Date.now());
+      return;
+    }
     setPaying(true);
     setStepMsg('Opening Pi Wallet...');
     try {
@@ -1326,6 +1365,13 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
         return;
       }
       await ensureBuyerPiAuthenticated(false);
+      // Background tabs throttle timers: re-check the wall clock right before the wallet is asked to pay.
+      if (isPosExpired(pos, Date.now())) {
+        setNowMs(Date.now());
+        setStepMsg(null);
+        setPaying(false);
+        return;
+      }
       piSdk.createPayment(
         {
           amount: pos.piAmount,
@@ -1372,8 +1418,11 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     }
   };
 
-  const posExpired = Boolean(pos && pos.status !== 'completed' && (pos.status === 'expired' || (pos.expiresAt > 0 && pos.expiresAt <= Date.now())));
+  // Use the later of the tracked clock and the wall clock so a throttled timer never leaves a stale "not expired".
+  const posExpired = Boolean(pos && isPosExpired(pos, Math.max(nowMs, Date.now())));
+  const posBreakdown = pos?.quotePreview;
 
+  if (buyerCancelled) return <BuyerCancelled what="Payment" />;
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-6 flex-1 flex flex-col justify-between">
@@ -1394,10 +1443,30 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                 <p className="text-[28px] font-bold text-[#0F172A]">{formatExactPi(pos.piAmount)} Pi</p>
                 {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
               </div>
+              {posBreakdown && (
+                <>
+                  <div className="h-px bg-[#E6DAC8]" />
+                  {/* Same itemized breakdown as /pay: exact stored Pi, trailing zeros trimmed, never rounded. */}
+                  <dl className="space-y-2 text-[14px]" data-pos-breakdown>
+                    <div className="flex justify-between gap-2 tabular-nums">
+                      <dt className="text-[#475569]">Item price</dt>
+                      <dd className="font-medium text-[#0F172A]">{formatExactPi(posBreakdown.basePi)} Pi</dd>
+                    </div>
+                    <div className="flex justify-between gap-2 tabular-nums">
+                      <dt className="text-[#475569]">Price protection ({posBreakdown.bufferPercent}%)</dt>
+                      <dd className="font-medium text-[#0F172A]">+{exactPiDifference(pos.piAmount, posBreakdown.basePi)} Pi</dd>
+                    </div>
+                  </dl>
+                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                    <span className="text-[15px] font-semibold text-[#0F172A]">Total</span>
+                    <span className="text-[20px] font-bold text-[#0F172A]">{formatExactPi(pos.piAmount)} Pi</span>
+                  </div>
+                </>
+              )}
               <div className="h-px bg-[#E6DAC8]" />
               <div className="flex items-center justify-between text-[13px]">
                 <span className="text-[#475569]">Status</span>
-                <span className="font-semibold text-[#0F172A] capitalize">{pos.status}</span>
+                <span className="font-semibold text-[#0F172A] capitalize" data-pos-status>{posExpired ? 'Expired' : pos.status}</span>
               </div>
               <div className="flex items-center justify-between text-[13px]">
                 <span className="text-[#475569]">Quoted rate</span>
@@ -1440,6 +1509,19 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
                 >
                   {paying ? 'Processing...' : `Pay ${formatExactPi(pos.piAmount)} Pi with Pi Wallet`}
+                </button>
+              )}
+              {posBreakdown && (
+                <ExactAmountRow piAmount={formatExactPi(pos.piAmount)} expired={posExpired} deadlineMs={pos.expiresAt > 0 ? pos.expiresAt : undefined} />
+              )}
+              {pos.status !== 'completed' && (
+                <button
+                  type="button"
+                  onClick={handleBuyerCancel}
+                  data-pos-cancel
+                  className="block w-full text-center min-h-[44px] text-[15px] font-medium text-[#475569] hover:text-[#14181F]"
+                >
+                  Cancel
                 </button>
               )}
               <p className="text-[12px] text-[#475569] text-center">

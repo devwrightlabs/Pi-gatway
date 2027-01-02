@@ -718,6 +718,39 @@ v3Router.post(
   }),
 );
 
+/**
+ * Display-only fee breakdown for the public POS page, using the same fields and math as /pay's quotePreview
+ * (features.ts public checkout). Computed from the stored quote (usd, rate, buffer), never the live rate,
+ * so it matches the locked charge.
+ */
+function posQuoteBreakdown(
+  row: {
+    usd_amount: number;
+    pi_usd_rate: number;
+    quote_buffer: number | null;
+    quote_usd_amount: number | null;
+    quote_pi_usd_rate: number | null;
+  },
+  totalPi: number,
+) {
+  const usd = typeof row.quote_usd_amount === 'number' ? row.quote_usd_amount : row.usd_amount;
+  const rate =
+    typeof row.quote_pi_usd_rate === 'number' && row.quote_pi_usd_rate > 0 ? row.quote_pi_usd_rate : row.pi_usd_rate;
+  const buffer =
+    typeof row.quote_buffer === 'number' && isFinite(row.quote_buffer) ? row.quote_buffer : getConfig().DEFAULT_BUFFER;
+  // Seeded/legacy rows can store a Pi total that was not derived from usd/rate; never show a base above the charged total.
+  const computedBasePi = Math.ceil((usd / rate) * 1_000_000) / 1_000_000;
+  const basePi = computedBasePi > totalPi ? totalPi : computedBasePi;
+  const bufferPi = Math.max(0, Math.round((totalPi - basePi) * 1_000_000) / 1_000_000);
+  return {
+    basePi,
+    bufferPercent: Math.round(buffer * 10000) / 100,
+    bufferPi,
+    networkFeePi: 0.01,
+    totalPi,
+  };
+}
+
 // Public POS customer payment page data
 v3Router.get(
   '/v1/public/pos/:id',
@@ -726,7 +759,8 @@ v3Router.get(
     const id = req.params['id']!;
     const pos = db
       .prepare(
-        `SELECT p.*, m.name as merchant_name, c.client_token, q.expires_at
+        `SELECT p.*, m.name as merchant_name, c.client_token, q.expires_at,
+                  q.buffer as quote_buffer, q.usd_amount as quote_usd_amount, q.pi_usd_rate as quote_pi_usd_rate
            FROM pos_charges p
            JOIN merchants m ON m.id = p.merchant_id
            JOIN charges c ON c.id = p.charge_id
@@ -747,6 +781,9 @@ v3Router.get(
           paid_at: number | null;
           expires_at: number;
           client_token: string | null;
+          quote_buffer: number | null;
+          quote_usd_amount: number | null;
+          quote_pi_usd_rate: number | null;
         }
       | undefined;
 
@@ -765,6 +802,7 @@ v3Router.get(
           paidAt: pos.paid_at,
           expiresAt: pos.expires_at,
           clientToken: pos.client_token,
+          quotePreview: posQuoteBreakdown(pos, pos.pi_amount),
         },
       });
       return;
@@ -773,7 +811,8 @@ v3Router.get(
     // Fallback: direct charge lookup (e.g. from x402 payUrl or SDK checkout)
     const ch = db
       .prepare(
-        `SELECT c.id, c.usd_amount, c.pi_amount_quoted, c.pi_usd_rate, c.status, c.mode, c.completed_at, c.client_token, m.name as merchant_name, q.expires_at
+        `SELECT c.id, c.usd_amount, c.pi_amount_quoted, c.pi_usd_rate, c.status, c.mode, c.completed_at, c.client_token, m.name as merchant_name, q.expires_at,
+                  q.buffer as quote_buffer, q.usd_amount as quote_usd_amount, q.pi_usd_rate as quote_pi_usd_rate
            FROM charges c
            JOIN merchants m ON m.id = c.merchant_id
            JOIN quotes q ON q.id = c.quote_id
@@ -791,6 +830,9 @@ v3Router.get(
           client_token: string | null;
           merchant_name: string;
           expires_at: number;
+          quote_buffer: number | null;
+          quote_usd_amount: number | null;
+          quote_pi_usd_rate: number | null;
         }
       | undefined;
 
@@ -813,6 +855,7 @@ v3Router.get(
         paidAt: ch.completed_at,
         expiresAt: ch.expires_at,
         clientToken: ch.client_token,
+        quotePreview: posQuoteBreakdown(ch, ch.pi_amount_quoted),
       },
     });
   }),

@@ -36,15 +36,32 @@ export const ReceiptPass: React.FC<{ id: string; completed: boolean }> = ({ id, 
   const [error, setError] = useState<string | null>(null);
   const [showTyped, setShowTyped] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  const [windowExpired, setWindowExpired] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     registerPegPayServiceWorker();
     if (!completed) return;
     let cancelled = false;
+    setError(null);
+    setWindowExpired(false);
     (async () => {
       try {
         const res = await fetch('/v1/receipts/' + encodeURIComponent(id), { cache: 'no-store' });
-        if (!res.ok) throw new Error('Receipt pass unavailable');
+        if (!res.ok) {
+          let code: string | undefined;
+          try {
+            const body = (await res.json()) as { error?: { code?: string } };
+            code = body?.error?.code;
+          } catch {
+            // non-JSON error body
+          }
+          if (res.status === 409 && code === 'RECEIPT_WINDOW_EXPIRED') {
+            if (!cancelled) setWindowExpired(true);
+            return;
+          }
+          throw new Error('Receipt pass unavailable');
+        }
         const data = (await res.json()) as SignedReceiptResponse;
         if (cancelled) return;
         setPass(data);
@@ -68,7 +85,7 @@ export const ReceiptPass: React.FC<{ id: string; completed: boolean }> = ({ id, 
     return () => {
       cancelled = true;
     };
-  }, [id, completed]);
+  }, [id, completed, attempt]);
 
   useEffect(() => {
     const iv = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
@@ -80,8 +97,22 @@ export const ReceiptPass: React.FC<{ id: string; completed: boolean }> = ({ id, 
   if (!pass) {
     return (
       <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4">
-        {error ? (
-          <p className="text-[13px] text-[#991B1B]">{error}</p>
+        {windowExpired ? (
+          <p data-receipt-pass-expired className="text-[13px] text-[#475569]">
+            The offline verification pass for this receipt has expired. Your payment is confirmed.
+          </p>
+        ) : error ? (
+          <div className="space-y-2">
+            <p className="text-[13px] text-[#991B1B]">{error}</p>
+            <button
+              type="button"
+              data-receipt-pass-retry
+              onClick={() => setAttempt((n) => n + 1)}
+              className="min-h-[44px] px-4 rounded-xl bg-white border border-[#0F6B70] text-[#0F6B70] text-[14px] font-semibold"
+            >
+              Retry
+            </button>
+          </div>
         ) : (
           <div className="space-y-2" aria-busy="true">
             <div className="h-4 w-32 rounded bg-[#E2E8F0] animate-pulse" />
