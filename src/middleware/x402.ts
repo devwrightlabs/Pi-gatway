@@ -9,8 +9,10 @@ export interface PipegX402Options {
   /** Merchant secret key (sk_*) or merchantId when running in-process. */
   secretKey?: string;
   merchantId?: string;
-  /** USD price per paid API call. */
-  priceUsd: number;
+  /** Pi price per paid API call. Charged exactly, with no conversion buffer. Takes precedence over priceUsd. */
+  pricePi?: number;
+  /** @deprecated Use pricePi instead. */
+  priceUsd?: number;
   /** Human-readable description of the protected resource. */
   description?: string;
   /** Base URL of the PegPay gateway (defaults to request origin). */
@@ -71,9 +73,34 @@ function verifyChargeInDb(chargeId: string, merchantId: string): X402Verificatio
  * Create a live-priced x402 quote + pending charge for a merchant.
  * Fails closed if price feeds are unavailable.
  */
+let warnedDeprecatedPriceUsd = false;
+
+function validPricePi(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1_000_000 &&
+    Math.abs(value * 10_000_000 - Math.round(value * 10_000_000)) < 0.00001;
+}
+
+function validateX402Price(config: { pricePi?: number; priceUsd?: number }): void {
+  if (config.pricePi !== undefined) {
+    if (!validPricePi(config.pricePi)) {
+      throw new Error('pricePi must be a positive number up to 1000000 with at most 7 decimal places');
+    }
+    return;
+  }
+  if (config.priceUsd !== undefined) {
+    if (!warnedDeprecatedPriceUsd) {
+      warnedDeprecatedPriceUsd = true;
+      console.warn('[PegPay x402] priceUsd is deprecated; use pricePi instead.');
+    }
+    return;
+  }
+  throw new Error('pricePi is required for PegPay x402');
+}
+
 export async function createX402Challenge(params: {
   merchantId: string;
-  priceUsd: number;
+  pricePi?: number;
+  priceUsd?: number;
   description: string;
   apiBase?: string;
   mode?: 'test' | 'live';
@@ -82,8 +109,21 @@ export async function createX402Challenge(params: {
   const cfg = getConfig();
   const now = nowMs();
   const price = await getPriceService().getPrice();
-  const buffer = cfg.DEFAULT_BUFFER;
-  const piAmount = computePiAmount(params.priceUsd, price.piUsdRate, buffer, price.source).piAmount;
+  let buffer = cfg.DEFAULT_BUFFER;
+  let usdAmount: number;
+  let piAmount: number;
+  if (params.pricePi !== undefined) {
+    if (!validPricePi(params.pricePi)) {
+      throw new RangeError('pricePi must be a positive number up to 1000000 with at most 7 decimal places');
+    }
+    buffer = 0;
+    piAmount = params.pricePi;
+    usdAmount = params.pricePi * price.piUsdRate;
+  } else {
+    if (params.priceUsd === undefined) throw new RangeError('pricePi is required for PegPay x402');
+    usdAmount = params.priceUsd;
+    piAmount = computePiAmount(params.priceUsd, price.piUsdRate, buffer, price.source).piAmount;
+  }
 
   const quoteId = uuidv4();
   const chargeId = uuidv4();
@@ -94,7 +134,7 @@ export async function createX402Challenge(params: {
     `INSERT INTO quotes
        (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at, consumed_at)
      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'consumed', ?, ?, ?)`,
-  ).run(quoteId, params.merchantId, params.priceUsd, piAmount, price.piUsdRate, buffer, price.source, expiresAt, now, now);
+  ).run(quoteId, params.merchantId, usdAmount, piAmount, price.piUsdRate, buffer, price.source, expiresAt, now, now);
 
   db.prepare(
     `INSERT INTO charges
@@ -106,7 +146,7 @@ export async function createX402Challenge(params: {
     params.merchantId,
     quoteId,
     `x402-${chargeId}`,
-    params.priceUsd,
+    usdAmount,
     piAmount,
     price.piUsdRate,
     JSON.stringify({ x402: true, description: params.description }),
@@ -131,6 +171,7 @@ export async function createX402Challenge(params: {
  * and AI-agent Pi micro-payments.
  */
 export function pipegX402(options: PipegX402Options): RequestHandler {
+  validateX402Price(options);
   const description = options.description ?? 'Paid API resource via PegPay x402';
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -160,7 +201,7 @@ export function pipegX402(options: PipegX402Options): RequestHandler {
         // Reject unverified, pending, failed, or refunded proofs with 402!
         const challenge = await createX402Challenge({
           merchantId,
-          priceUsd: options.priceUsd,
+          ...(options.pricePi !== undefined ? { pricePi: options.pricePi } : { priceUsd: options.priceUsd }),
           description,
           apiBase: options.apiBase,
         });
@@ -180,7 +221,7 @@ export function pipegX402(options: PipegX402Options): RequestHandler {
       // No proof provided -> issue HTTP 402 Payment Required challenge
       const challenge = await createX402Challenge({
         merchantId,
-        priceUsd: options.priceUsd,
+        ...(options.pricePi !== undefined ? { pricePi: options.pricePi } : { priceUsd: options.priceUsd }),
         description,
         apiBase: options.apiBase,
       });

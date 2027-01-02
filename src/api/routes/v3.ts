@@ -825,7 +825,7 @@ v3Router.get(
 v3Router.get(
   '/v1/x402/demo',
   requireMerchantAuth,
-  pipegX402({ priceUsd: 0.25, description: 'PegPay x402 AI-Agent Micro-Payment Demo' }),
+  pipegX402({ pricePi: 1, description: 'PegPay x402 AI-Agent Micro-Payment Demo' }),
   (_req, res) => {
     res.status(200).json({
       ok: true,

@@ -163,13 +163,14 @@ describe('Node x402 responses', () => {
     }
   });
 
-  test('standalone x402 middleware keeps its priceUsd input and returns a Pi-only challenge', async () => {
+  test('standalone x402 middleware keeps its deprecated priceUsd input and returns a Pi-only challenge', async () => {
     const fetchMock = jest.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ quoteId: 'q1', piAmount: 0.5, expiresAt: 123 }), { status: 201 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'c1' }), { status: 201 }));
     const headers: Record<string, string> = {};
     let statusCode = 0;
     let body: unknown;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const middleware = pipegX402({ secretKey: 'sk_test_example', priceUsd: 0.25 });
     await middleware(
       { headers: {} },
@@ -183,6 +184,7 @@ describe('Node x402 responses', () => {
       () => { throw new Error('Unexpected success without payment'); },
     );
     expect(statusCode).toBe(402);
+    expect(warn).toHaveBeenCalledWith('[PegPay x402] priceUsd is deprecated; use pricePi instead.');
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ usdAmount: 0.25 });
     expect(body).toMatchObject({ paymentRequired: { amountPi: 0.5, chargeId: 'c1' } });
     expectPiOnly(body);

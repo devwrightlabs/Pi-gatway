@@ -8,6 +8,16 @@ import { handlePirc2Routes } from "./pirc2.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 const DEFAULT_BUFFER = 0.02;
+// Quote fields usdAmount and piUsdRate deprecated on 2027-01-02 00:00 UTC.
+// Keep in sync with QUOTE_DEPRECATION_UNIX_SECONDS in src/api/quote-deprecation.ts.
+const QUOTE_DEPRECATION_UNIX_SECONDS = 1798848000;
+const WORKER_CORS_EXPOSED_HEADERS = "X-Payment-Required, X-Payment-Settled, WWW-Authenticate, Deprecation, Link, Warning";
+const QUOTE_DEPRECATION_HEADERS = {
+  Deprecation: "@" + String(QUOTE_DEPRECATION_UNIX_SECONDS),
+  Link: '<https://pi-gateway-app.pages.dev/docs#quotes>; rel="deprecation"',
+  Warning: '299 - "usdAmount and piUsdRate are deprecated; piAmount is the source of truth."',
+  "Access-Control-Expose-Headers": WORKER_CORS_EXPOSED_HEADERS,
+};
 // Pi App Studio Pi Auth spec: framing controlled only via CSP frame-ancestors (no X-Frame-Options).
 const CONTENT_SECURITY_POLICY =
   "default-src 'self'; script-src 'self' https://sdk.minepi.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://socialchain.app; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com; base-uri 'self'; form-action 'self'";
@@ -571,7 +581,7 @@ function buildCorsHeaders(req) {
     "Access-Control-Allow-Origin": allowedOrigin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, Idempotency-Key, X-Payment-Proof, X-Admin-Token",
-    "Access-Control-Expose-Headers": "X-Payment-Required, X-Payment-Settled, WWW-Authenticate",
+    "Access-Control-Expose-Headers": WORKER_CORS_EXPOSED_HEADERS,
     "Vary": "Origin",
   };
 }
@@ -1007,12 +1017,13 @@ const DOCS_BODY = [
   '  });',
   '&lt;/script&gt;</pre>',
   "  <p class=\"muted\"><code>PegPay.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/sdk/v1/pipeg.js</code> and <code>window.PiPeg</code> remain supported as backward-compatible aliases.</p>",
-  '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
+  '  <h2 id="quotes">3. Lock a quote — <code>POST /v1/quotes</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
   '  -H "Content-Type: application/json" \\',
   "  -d '{ \"usdAmount\": 10.00 }'</pre>",
   '  <p>Returns the Pi amount at the live median rate with the +2% volatility buffer applied, plus an expiry time.</p>',
+  '  <p>Deprecated: the <code>usdAmount</code> and <code>piUsdRate</code> fields in the <code>POST /v1/quotes</code> response stay for one minor version and will be removed in the next major version. The Pi fields, including <code>piAmount</code>, are the source of truth.</p>',
   '  <h2>4. Create a charge — <code>POST /v1/charges</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/charges \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
@@ -1028,6 +1039,8 @@ const DOCS_BODY = [
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
   "  <h2 id=\"x402-docs\">6. x402 micro-payments</h2>",
+  "  <p>Set the price of the x402 middleware with <code>pricePi</code>. The buyer pays exactly that amount in Pi.</p>",
+  "  <pre>pipegX402({ secretKey: process.env.PIPEG_SECRET_KEY, pricePi: 1 })</pre>",
   "  <p>An unpaid x402 request returns HTTP 402. The <code>paymentRequired</code> object in the response body and the <code>X-Payment-Required</code> header contain the same challenge. Read <code>amountPi</code> for the exact amount to pay, then retry with <code>X-Payment-Proof</code> set to the charge ID after payment.</p>",
   "  <pre>{\n  \"protocol\": \"PiPeg-x402\",\n  \"amountPi\": 0.51,\n  \"quoteId\": \"QUOTE_ID\",\n  \"chargeId\": \"CHARGE_ID\",\n  \"payUrl\": \"/pay/pos/CHARGE_ID\",\n  \"expiresAt\": 1800000000000\n}</pre>",
   '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
@@ -4089,6 +4102,29 @@ export default {
       if (auth.error) return auth.error;
       const body = await parseBody(request);
       if (!body) return errJson("INVALID_JSON", "Invalid JSON body", 400);
+      if (body.piAmount !== undefined) {
+        const nativePi = body.piAmount;
+        if (body.usdAmount !== undefined || body.productRef !== undefined) {
+          return errJson("VALIDATION_ERROR", "Provide only one of piAmount, productRef, or usdAmount", 422);
+        }
+        if (typeof nativePi !== "number" || !Number.isFinite(nativePi) || nativePi <= 0 || nativePi > 1_000_000 ||
+            Math.abs(nativePi * 10_000_000 - Math.round(nativePi * 10_000_000)) >= 0.00001) {
+          return errJson("VALIDATION_ERROR", "Provide a positive piAmount with at most 7 decimal places", 422);
+        }
+        const price = await getPiUsdPrice(env);
+        if (!price) {
+          return errJson("PRICE_FEED_UNAVAILABLE", "Live price feeds are currently unavailable. Refusing to quote.", 503);
+        }
+        const usdAmount = nativePi * price.piUsdRate;
+        const now = Date.now();
+        const quoteId = crypto.randomUUID();
+        const expiresAt = now + QUOTE_TTL_MS;
+        await env.DB.prepare(
+          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, NULL, ?, ?, ?, 0, ?, 'pending', ?, ?)"
+        ).bind(quoteId, auth.merchant.id, usdAmount, nativePi, price.piUsdRate, price.source, expiresAt, now).run();
+        return json({ quoteId, usdAmount, piAmount: nativePi, piUsdRate: price.piUsdRate, buffer: 0, source: price.source, expiresAt, createdAt: now }, 201, QUOTE_DEPRECATION_HEADERS);
+      }
+
 
       let usdAmount = body.usdAmount !== undefined ? Number(body.usdAmount) : undefined;
       let productId = null;
@@ -4131,7 +4167,8 @@ export default {
           expiresAt,
           createdAt: now,
         },
-        201
+        201,
+        QUOTE_DEPRECATION_HEADERS
       );
     }
 

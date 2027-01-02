@@ -174,13 +174,16 @@ export const DocsPage: React.FC = () => (
       <p>Sign in with Pi and open the Dev tab to create labeled test or live keys. Publishable keys (pk_*) are safe in browser code; secret keys (sk_*) stay on your server.</p>
       <h2 className={h2Cls}>2. Browser SDK — /sdk/v1/pegpay.js</h2>
       <Code>{"<script src=\"https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js\"></script>\nPegPay.init({ publishableKey: 'pk_test_...' });\nPegPay.pay({ usdAmount: 10, memo: 'Order #1234' });"}</Code>
-      <h2 className={h2Cls}>3. Lock a quote — POST /v1/quotes</h2>
+      <h2 className={h2Cls} id="quotes">3. Lock a quote — POST /v1/quotes</h2>
       <p>Send <code>usdAmount</code> with your key; the response includes the Pi amount with the +2% volatility buffer.</p>
+      <p>Deprecated: the <code>usdAmount</code> and <code>piUsdRate</code> fields in the <code>POST /v1/quotes</code> response stay for one minor version and will be removed in the next major version. The Pi fields, including <code>piAmount</code>, are the source of truth.</p>
       <h2 className={h2Cls}>4. Create a charge — POST /v1/charges</h2>
       <p>Send <code>quoteId</code>, then approve and complete the Pi payment server-side. Every payment is verified with Pi Network.</p>
       <h2 className={h2Cls}>5. Verify webhooks</h2>
       <p>Verify the <code>X-PegPay-Signature</code> header (<code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>) by recomputing the HMAC-SHA256 of <code>t + "." + raw body</code>, and reject deliveries whose <code>t</code> is more than 5 minutes old with your dedicated <code>whsec_</code> secret.</p>
       <h2 className={h2Cls} id="x402-docs">6. x402 micro-payments</h2>
+      <p>Set the price of the x402 middleware with <code>pricePi</code>. The buyer pays exactly that amount in Pi.</p>
+      <Code>{"pipegX402({ secretKey: process.env.PIPEG_SECRET_KEY, pricePi: 1 })"}</Code>
       <p>An unpaid x402 request returns HTTP 402. The <code>paymentRequired</code> object in the response body and the <code>X-Payment-Required</code> header contain the same challenge. Read <code>amountPi</code> for the exact amount to pay, then retry with <code>X-Payment-Proof</code> set to the charge ID after payment.</p>
       <Code>{"{\n  \"protocol\": \"PiPeg-x402\",\n  \"amountPi\": 0.51,\n  \"quoteId\": \"QUOTE_ID\",\n  \"chargeId\": \"CHARGE_ID\",\n  \"payUrl\": \"/pay/pos/CHARGE_ID\",\n  \"expiresAt\": 1800000000000\n}"}</Code>
     </section>

@@ -152,6 +152,7 @@ export const DocsDropInBuilder: React.FC = () => {
       <div>
         <h2 id="docs-dropin-title" className="text-[18px] font-bold text-[#0F172A] leading-snug">Try &amp; Copy Drop-In Checkout</h2>
         <p className="text-[14px] text-[#475569] mt-1">Add a Pay with Pi button to any site in 5 lines. Enter your details, copy the snippet, and preview the checkout your customers will see.</p>
+        <p className="text-[14px] text-[#475569]">Deprecated: the <code>usdAmount</code> and <code>piUsdRate</code> fields in the <code>POST /v1/quotes</code> response stay for one minor version and will be removed in the next major version. The Pi fields, including <code>piAmount</code>, are the source of truth.</p>
       </div>
       <div>
         <label htmlFor="dropin-shop" className={labelCls}>Shop name</label>
