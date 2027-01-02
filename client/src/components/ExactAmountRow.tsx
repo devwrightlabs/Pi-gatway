@@ -15,8 +15,13 @@ export const ExactAmountRow: React.FC<{
   piAmount: string;
   disabled?: boolean;
   expired?: boolean;
-}> = ({ piAmount, disabled = false, expired = false }) => {
+  deadlineMs?: number | (() => number | null);
+  onExpire?: () => void;
+}> = ({ piAmount, disabled = false, expired: expiredProp = false, deadlineMs, onExpire }) => {
   const [copied, setCopied] = useState(false);
+  const [expiredDeadline, setExpiredDeadline] = useState<number | null>(null);
+  const getDeadline = () => typeof deadlineMs === 'function' ? deadlineMs() : (deadlineMs ?? null);
+  const expired = expiredProp || (expiredDeadline !== null && expiredDeadline === getDeadline());
   const timerRef = useRef<number | null>(null);
   const locked = disabled || expired;
 
@@ -42,8 +47,27 @@ export const ExactAmountRow: React.FC<{
   const handleCopy = async () => {
     // Guard: never copy an expired (or otherwise locked) quote amount.
     if (isDisabled || expired) return;
+    // Background tabs can throttle countdown timers; check the wall clock at click time.
+    const deadline = getDeadline();
+    const expire = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      setCopied(false);
+      setExpiredDeadline(deadline);
+      onExpire?.();
+    };
+    if (deadline !== null && Date.now() >= deadline) {
+      expire();
+      return;
+    }
     try {
       await navigator.clipboard.writeText(plainAmount);
+      if (deadline !== null && Date.now() >= deadline) {
+        expire();
+        return;
+      }
       setCopied(true);
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(() => setCopied(false), 2000);

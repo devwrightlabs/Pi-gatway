@@ -169,7 +169,7 @@ async function renderPosCard(opts: { merchant: string; item: string; usd: number
   ctx.font = '700 52px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
   ctx.fillText('PegPay', W / 2, 78);
   ctx.font = '500 24px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('Dollar-pegged Pi checkout', W / 2, 118);
+  ctx.fillText('Stable-price Pi checkout', W / 2, 118);
 
   ctx.fillStyle = '#0F172A';
   ctx.font = '700 44px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -182,7 +182,7 @@ async function renderPosCard(opts: { merchant: string; item: string; usd: number
   y += 60;
   ctx.fillStyle = '#0F172A';
   ctx.font = '700 40px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('$' + opts.usd.toFixed(2) + ' USD  ·  ' + (opts.piTotal ? opts.piTotal + ' Pi' : 'Pi quote at checkout'), W / 2, y + 10);
+  ctx.fillText(opts.piTotal ? opts.piTotal + ' Pi' : 'Pi quote at checkout', W / 2, y + 10);
 
   const qrSize = 520;
   const matrix = generateQrMatrix(opts.url);
@@ -291,10 +291,10 @@ const CheckoutPlayground: React.FC = () => {
           <input id="pg-item" className={inputCls} value={item} maxLength={80} placeholder="Iced Latte + Pastry" onChange={(e) => setItem(e.target.value)} />
         </div>
         <div>
-          <label htmlFor="pg-usd" className={labelCls}>Amount in USD</label>
+          <label htmlFor="pg-usd" className={labelCls}>Price (set in your currency; buyers see and pay Pi)</label>
           <input id="pg-usd" className={inputCls} value={usdRaw} inputMode="decimal" placeholder="8.50" aria-invalid={!parsed.ok} aria-describedby="pg-usd-hint" onChange={(e) => setUsdRaw(e.target.value)} />
           <p id="pg-usd-hint" role="status" aria-live="polite" className={'mt-1 text-[12px] ' + (parsed.ok ? 'text-[#475569]' : 'text-[#B91C1C] font-medium')}>
-            {parsed.ok ? 'Dollar price locked in Pi at the live rate, plus the 2% quote buffer.' : parsed.note}
+            {parsed.ok ? 'Your price is locked in Pi at the live rate, plus the 2% quote buffer.' : parsed.note}
           </p>
         </div>
       </section>
@@ -311,13 +311,13 @@ const CheckoutPlayground: React.FC = () => {
         </p>
         {quote && usd !== null && (
           <dl className="mt-2 divide-y divide-[#E6DAC8] text-[14px]">
-            <div className="flex justify-between gap-3 py-1.5"><dt className="text-[#475569]">Item price (${usd.toFixed(2)} USD)</dt><dd className="font-semibold text-[#0F172A] tabular-nums">{quote.base} Pi</dd></div>
+            <div className="flex justify-between gap-3 py-1.5"><dt className="text-[#475569]">Item price</dt><dd className="font-semibold text-[#0F172A] tabular-nums">{quote.base} Pi</dd></div>
             <div className="flex justify-between gap-3 py-1.5"><dt className="text-[#475569]">Price protection (2%)</dt><dd className="font-semibold text-[#0F172A] tabular-nums">+{quote.protection} Pi</dd></div>
             <div className="flex justify-between gap-3 py-1.5"><dt className="font-semibold text-[#0F172A]">Total</dt><dd className="font-bold text-[#0F172A] tabular-nums">{quote.total} Pi</dd></div>
           </dl>
         )}
         <p className="mt-2 text-[12px] text-[#475569] tabular-nums">
-          {rate ? '1 Pi = $' + rate.toFixed(4) + ' · Live median rate · 90s quote TTL' : rateState.status === 'unavailable' ? 'Live Pi rate temporarily unavailable. No estimated rate is substituted — the QR and checkout link still work, and checkout shows the live quote.' : 'Fetching live Pi rate…'}
+          {rate ? 'Live Pi rate · 90s quote TTL' : rateState.status === 'unavailable' ? 'Live Pi rate temporarily unavailable. No estimated rate is substituted — the QR and checkout link still work, and checkout shows the live quote.' : 'Fetching live Pi rate…'}
         </p>
         <p className="mt-1 text-[12px] text-[#475569]">{NETWORK_FEE_NOTE}</p>
         {rateState.status === 'unavailable' && (
@@ -345,7 +345,7 @@ const CheckoutPlayground: React.FC = () => {
 
       <section className={cardCls} aria-labelledby="pg-embed-title">
         <h2 id="pg-embed-title" className="text-[17px] font-semibold text-[#0F172A]">1-click embed snippet</h2>
-        <p className="text-[13px] text-[#475569]">Uses PegPay's Drop-in SDK (<code>PegPay.init</code> + <code>PegPay.mountButton</code>) with your item and USD amount. Replace <code>pk_test_YOUR_PUBLISHABLE_KEY</code> with your publishable key.</p>
+        <p className="text-[13px] text-[#475569]">Uses PegPay's Drop-in SDK (<code>PegPay.init</code> + <code>PegPay.mountButton</code>) with your item and price. Replace <code>pk_test_YOUR_PUBLISHABLE_KEY</code> with your publishable key.</p>
         <div role="tablist" aria-label="Embed snippet language" className="flex gap-1 p-1 rounded-xl bg-[#F1F5F9]">
           {EMBED_TABS.map((t, i) => (
             <button

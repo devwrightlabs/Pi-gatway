@@ -71,15 +71,39 @@ describe('CTO HOLD · /checkout is Pi-only, wall-clock deadline, invalid Playgro
     });
 
     describe('rendered states in a browser', () => {
+      const active = new Set<() => Promise<void>>();
+      afterEach(async () => {
+        try {
+          for (const close of [...active]) await close();
+        } finally {
+          active.clear();
+        }
+      });
+
       async function render(server: 'express' | 'worker', route: string, price: 'live' | 'fail', initScript?: string) {
         const html = server === 'express' ? (await request(app).get(route)).text : workerGet([route])[route].body;
         const js = server === 'express' ? (await request(app).get('/sandbox-preview.js')).text : workerGet(['/sandbox-preview.js'])['/sandbox-preview.js'].body;
         const srv = await serveCheckout({ html, js, price });
-        const page = await launchChrome({ width: 390, height: 844 });
-        if (initScript) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
-        await page.goto(srv.url + route);
-        const close = async () => { await page.close(); await srv.close(); };
-        return { page, close };
+        let page: CdpPage | undefined;
+        let ready = false;
+        const close = async () => {
+          active.delete(close);
+          try {
+            if (page) await page.close();
+          } finally {
+            await srv.close();
+          }
+        };
+        active.add(close);
+        try {
+          page = await launchChrome({ width: 390, height: 844 });
+          if (initScript) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
+          await page.goto(srv.url + route);
+          ready = true;
+          return { page, close };
+        } finally {
+          if (!ready) await close();
+        }
       }
 
       for (const server of ['express', 'worker'] as const) {

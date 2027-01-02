@@ -107,6 +107,13 @@ export default function App() {
   const publicRoute = resolvePublicRoute();
   useEffect(() => {
     document.title = ROUTE_TITLES[publicRoute.type];
+    if (publicRoute.type === 'docs' || publicRoute.type === 'playground') {
+      const description = publicRoute.type === 'docs'
+        ? 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.'
+        : 'PegPay Playground: build a live Pi checkout link and printable POS QR card, copy a Drop-in SDK embed snippet, and simulate and verify PegPay webhook HMAC signatures — no sign-in required.';
+      document.querySelectorAll<HTMLMetaElement>('meta[name="description"], meta[property="og:description"], meta[name="twitter:description"]').forEach((el) => { el.content = description; });
+      document.querySelectorAll<HTMLMetaElement>('meta[property="og:title"], meta[name="twitter:title"]').forEach((el) => { el.content = ROUTE_TITLES[publicRoute.type]; });
+    }
     // Keep <link rel="canonical"> in sync with the current route (server injects it on first load).
     const canonicalPath = window.location.pathname.replace(/\/+$/, '') || '/';
     let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');

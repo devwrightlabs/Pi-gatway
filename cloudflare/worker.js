@@ -846,7 +846,7 @@ const SITE_ORIGIN = 'https://pi-gateway-app.pages.dev';
 /** Per-page SEO descriptions for the static shell pages (keyed by the shell title). */
 const PUBLIC_PAGE_SEO = {
   'Pricing': { path: '/pricing', description: 'PegPay pricing for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee and payments that settle directly to the merchant app wallet.' },
-  'Docs & Quickstart': { path: '/docs', description: 'PegPay docs and quickstart: integrate dollar-pegged Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
+  'Docs & Quickstart': { path: '/docs', description: 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
   'Sandbox Checkout Preview': { path: '/checkout', description: 'Preview the PegPay sandbox checkout: see how a dollar price is locked in Pi with a 0% PegPay transaction fee before going live.' },
   'Refund Policy': { path: '/refund', description: 'PegPay refund policy for Pi Network merchant payments.' },
   'Terms of Service': { path: '/terms', description: 'PegPay terms of service for merchants using dollar-pegged Pi checkout.' },
@@ -983,7 +983,7 @@ const PRICING_BODY = [
 ].join('\n');
 const DOCS_BODY = [
   '<h1>Quickstart &amp; SDK docs</h1>',
-  '<p class="lead">Accept dollar-pegged Pi payments from your site or app in a few steps.</p>',
+  '<p class="lead">Accept stable-price Pi payments from your site or app in a few steps.</p>',
   '<p><a href="/playground">Open the PegPay Playground</a> — build a live checkout link and printable POS QR, copy an embed snippet, and test webhook signatures without signing in.</p>',
   DOCS_DROPIN_HTML,
   '<section class="card">',
@@ -1505,6 +1505,7 @@ function spaRouteTitle(pathname) {
 }
 /** Route-specific description + social meta for the SPA routes /pos and /support. */
 const SPA_ROUTE_SEO = {
+  '/docs': { description: 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
   '/playground': { description: 'PegPay Playground: build a live Pi checkout link and printable POS QR card, copy a Drop-in SDK embed snippet, and simulate and verify PegPay webhook HMAC signatures — no sign-in required.' },
   '/pos': { description: 'PegPay Point of Sale: sign in with Pi to take counter payments with a live dollar-locked Pi QR code and check offline receipts for your shop.' },
   '/support': { description: 'PegPay Help & Support: open a support ticket about a Pi payment, report a bug, track your tickets, or suggest and upvote features on the feature board.' },
