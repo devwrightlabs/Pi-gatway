@@ -1,9 +1,10 @@
-import { BROWSER_FORMAT_SOURCE, formatExactPi, merchantSentenceEnd } from "./pi-format.js";
+import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd } from "./pi-format.js";
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
 import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from "./docs-dropin.js";
 import { handleFeatureFlagRoutes } from "./feature-flags.js";
+import { formatExactPi } from "./pi-format.js";
 import { handlePirc2Routes } from "./pirc2.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
