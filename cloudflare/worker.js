@@ -1755,6 +1755,20 @@ async function sha256Hex(str) {
 }
 
 
+function canonicalQuoteRequest(value) {
+  if (Array.isArray(value)) return value.map(canonicalQuoteRequest);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalQuoteRequest(value[key])]));
+  }
+  return value;
+}
+
+async function quoteRequestFingerprint(body) {
+  const bytes = new TextEncoder().encode(JSON.stringify(canonicalQuoteRequest(body ?? null)));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function parseBody(req) {
   try {
     const text = await req.text();
@@ -4095,74 +4109,133 @@ export default {
       if (auth.error) return auth.error;
       const body = await parseBody(request);
       if (!body) return errJson("INVALID_JSON", "Invalid JSON body", 400);
-      if (body.piAmount !== undefined) {
-        const nativePi = body.piAmount;
-        if (body.usdAmount !== undefined || body.productRef !== undefined) {
-          return errJson("VALIDATION_ERROR", "Provide only one of piAmount, productRef, or usdAmount", 422);
+
+      const quoteKey = request.headers.get("Idempotency-Key");
+      let fingerprint = "";
+      const quoteEndpoint = "POST:/v1/quotes";
+      const quoteMerchant = auth.merchant.id;
+      const recordId = () => crypto.randomUUID() + ":" + fingerprint;
+      const findQuoteRecord = () => env.DB.prepare(
+        "SELECT * FROM idempotency_records WHERE merchant_id = ? AND idempotency_key = ? AND endpoint = ?"
+      ).bind(quoteMerchant, quoteKey, quoteEndpoint).first();
+      const replayQuote = (record) => {
+        const storedFingerprint = String(record.id).split(":")[1];
+        if (storedFingerprint && storedFingerprint !== fingerprint) {
+          return errJson("IDEMPOTENCY_CONFLICT", "Idempotency key already used with a different request body", 422);
         }
-        if (typeof nativePi !== "number" || !Number.isFinite(nativePi) || nativePi <= 0 || nativePi > 1_000_000 ||
-            Math.abs(nativePi * 10_000_000 - Math.round(nativePi * 10_000_000)) >= 0.00001) {
-          return errJson("VALIDATION_ERROR", "Provide a positive piAmount with at most 7 decimal places", 422);
+        const data = JSON.parse(record.response_body);
+        const headers = { "X-Idempotent-Replay": "true" };
+        if (record.response_status >= 200 && record.response_status < 300 && data && typeof data === "object" &&
+            ("usdAmount" in data || "piUsdRate" in data)) {
+          Object.assign(headers, QUOTE_DEPRECATION_HEADERS);
         }
+        return json(data, record.response_status, headers);
+      };
+      const insertQuoteRecord = (id, status, text) => env.DB.prepare(
+        "INSERT OR IGNORE INTO idempotency_records (id, merchant_id, idempotency_key, endpoint, response_status, response_body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).bind(id, quoteMerchant, quoteKey, quoteEndpoint, status, text, Date.now());
+
+      if (quoteKey) {
+        if (!/^[\x21-\x7e]{1,128}$/.test(quoteKey)) {
+          return errJson("INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be 1–128 printable ASCII characters", 422);
+        }
+        fingerprint = await quoteRequestFingerprint(body);
+        const existing = await findQuoteRecord();
+        if (existing) return replayQuote(existing);
+      }
+
+      let pendingQuote = null;
+      const saveQuote = async (values) => {
+        if (quoteKey) {
+          pendingQuote = values;
+          return;
+        }
+        await env.DB.prepare(
+          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)"
+        ).bind(...values).run();
+      };
+
+      const createQuoteResponse = async () => {
+        if (body.piAmount !== undefined) {
+          const nativePi = body.piAmount;
+          if (body.usdAmount !== undefined || body.productRef !== undefined) {
+            return errJson("VALIDATION_ERROR", "Provide only one of piAmount, productRef, or usdAmount", 422);
+          }
+          if (typeof nativePi !== "number" || !Number.isFinite(nativePi) || nativePi <= 0 || nativePi > 1_000_000 ||
+              Math.abs(nativePi * 10_000_000 - Math.round(nativePi * 10_000_000)) >= 0.00001) {
+            return errJson("VALIDATION_ERROR", "Provide a positive piAmount with at most 7 decimal places", 422);
+          }
+          const price = await getPiUsdPrice(env);
+          if (!price) {
+            return errJson("PRICE_FEED_UNAVAILABLE", "Live price feeds are currently unavailable. Refusing to quote.", 503);
+          }
+          const usdAmount = nativePi * price.piUsdRate;
+          const now = Date.now();
+          const quoteId = crypto.randomUUID();
+          const expiresAt = now + QUOTE_TTL_MS;
+          await saveQuote([quoteId, auth.merchant.id, null, usdAmount, nativePi, price.piUsdRate, 0, price.source, expiresAt, now]);
+          return json({ quoteId, usdAmount, piAmount: nativePi, piUsdRate: price.piUsdRate, buffer: 0, source: price.source, expiresAt, createdAt: now }, 201, QUOTE_DEPRECATION_HEADERS);
+        }
+
+
+        let usdAmount = body.usdAmount !== undefined ? Number(body.usdAmount) : undefined;
+        let productId = null;
+
+        if (body.productRef) {
+          const prod = await env.DB.prepare(
+            "SELECT * FROM products WHERE merchant_id = ? AND ref = ? AND active = 1 LIMIT 1"
+          ).bind(auth.merchant.id, String(body.productRef)).first();
+          if (!prod) return errJson("PRODUCT_NOT_FOUND", "Product not found", 404);
+          usdAmount = prod.usd_amount;
+          productId = prod.id;
+        }
+
+        if (!Number.isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
+          return errJson("VALIDATION_ERROR", "Provide a valid productRef or positive usdAmount", 422);
+        }
+
         const price = await getPiUsdPrice(env);
         if (!price) {
-          return errJson("PRICE_FEED_UNAVAILABLE", "Live price feeds are currently unavailable. Refusing to quote.", 503);
+          return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds are currently unavailable. Refusing to quote.", 503);
         }
-        const usdAmount = nativePi * price.piUsdRate;
+        const buffer = auth.merchant.buffer_override ?? DEFAULT_BUFFER;
+        const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, buffer);
         const now = Date.now();
         const quoteId = crypto.randomUUID();
         const expiresAt = now + QUOTE_TTL_MS;
-        await env.DB.prepare(
-          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, NULL, ?, ?, ?, 0, ?, 'pending', ?, ?)"
-        ).bind(quoteId, auth.merchant.id, usdAmount, nativePi, price.piUsdRate, price.source, expiresAt, now).run();
-        return json({ quoteId, usdAmount, piAmount: nativePi, piUsdRate: price.piUsdRate, buffer: 0, source: price.source, expiresAt, createdAt: now }, 201, QUOTE_DEPRECATION_HEADERS);
+
+        await saveQuote([quoteId, auth.merchant.id, productId, usdAmount, piAmount, price.piUsdRate, buffer, price.source, expiresAt, now]);
+
+        return json(
+          {
+            quoteId,
+            usdAmount,
+            piAmount,
+            piUsdRate: price.piUsdRate,
+            buffer,
+            source: price.source,
+            expiresAt,
+            createdAt: now,
+          },
+          201,
+          QUOTE_DEPRECATION_HEADERS
+        );
+      };
+      const quoteResponse = await createQuoteResponse();
+      if (!quoteKey || quoteResponse.status >= 500) return quoteResponse;
+
+      const id = recordId();
+      const statements = [insertQuoteRecord(id, quoteResponse.status, await quoteResponse.clone().text())];
+      if (pendingQuote) {
+        statements.push(env.DB.prepare(
+          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE EXISTS (SELECT 1 FROM idempotency_records WHERE id = ?)"
+        ).bind(...pendingQuote, id));
       }
-
-
-      let usdAmount = body.usdAmount !== undefined ? Number(body.usdAmount) : undefined;
-      let productId = null;
-
-      if (body.productRef) {
-        const prod = await env.DB.prepare(
-          "SELECT * FROM products WHERE merchant_id = ? AND ref = ? AND active = 1 LIMIT 1"
-        ).bind(auth.merchant.id, String(body.productRef)).first();
-        if (!prod) return errJson("PRODUCT_NOT_FOUND", "Product not found", 404);
-        usdAmount = prod.usd_amount;
-        productId = prod.id;
-      }
-
-      if (!Number.isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
-        return errJson("VALIDATION_ERROR", "Provide a valid productRef or positive usdAmount", 422);
-      }
-
-      const price = await getPiUsdPrice(env);
-      if (!price) {
-        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds are currently unavailable. Refusing to quote.", 503);
-      }
-      const buffer = auth.merchant.buffer_override ?? DEFAULT_BUFFER;
-      const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, buffer);
-      const now = Date.now();
-      const quoteId = crypto.randomUUID();
-      const expiresAt = now + QUOTE_TTL_MS;
-
-      await env.DB.prepare(
-        "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)"
-      ).bind(quoteId, auth.merchant.id, productId, usdAmount, piAmount, price.piUsdRate, buffer, price.source, expiresAt, now).run();
-
-      return json(
-        {
-          quoteId,
-          usdAmount,
-          piAmount,
-          piUsdRate: price.piUsdRate,
-          buffer,
-          source: price.source,
-          expiresAt,
-          createdAt: now,
-        },
-        201,
-        QUOTE_DEPRECATION_HEADERS
-      );
+      // D1 batches are transactional: only the request that stores the key creates a quote.
+      await env.DB.batch(statements);
+      const saved = await findQuoteRecord();
+      if (!saved) throw new Error("Unable to store quote idempotency record");
+      return saved.id === id ? quoteResponse : replayQuote(saved);
     }
 
     if (method === "POST" && path === "/v1/charges") {
