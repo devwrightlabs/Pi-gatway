@@ -241,6 +241,8 @@ describe('Pi-only buyer pages on Express and Worker', () => {
         });
       } else if (u.pathname === '/v1/public/checkout/buyer-pay/simulate-test' && req.method === 'POST') {
         json(200, { simulated: true, mode: 'test', charge: { id: 'buyer-paid', status: 'completed', usdAmount: 10, piAmountQuoted: 20.4, piAmountPaid: 20.4, piPaymentId: 'buyer-payment', completedAt: Date.now() }, receiptUrl: '/receipt/buyer-paid' });
+      } else if (u.pathname === '/v1/dashboard/price') {
+        json(200, { piUsdRate: 0.5, source: 'mock', fetchedAt: Date.now() });
       } else if (u.pathname === '/v1/dashboard/pos/charges' && posMerchant) {
         const pending = { id: 'buyer-pos', chargeId: 'buyer-pos', usdAmount: 10, piAmount: 20.4, status: 'pending', note: 'Buyer Test counter order' };
         if (req.method === 'POST') json(201, { posCharge: pending, payUrl: '/pay/pos/buyer-pos', qrPayload: 'buyer-test' });
@@ -399,6 +401,11 @@ describe('Pi-only buyer pages on Express and Worker', () => {
           expect(initial.split(String.fromCharCode(10)).join('')).toMatch(/20\.4 Pi/);
           expect(initial).toContain('TEST');
           await clickText(page, 'Generate Pi QR');
+          await waitText(page, 'Buyer pays');
+          const confirmText = await page.evaluate<string>('document.body.innerText');
+          expect(confirmText).toContain('rate locked for');
+          expect(confirmText).not.toContain('Customer scans to pay');
+          await clickText(page, 'Confirm');
           await waitText(page, 'Customer scans to pay');
           await audit(page, 'POS QR');
           await clickText(page, 'Simulate Customer Payment');
@@ -414,7 +421,7 @@ describe('Pi-only buyer pages on Express and Worker', () => {
   it('offline verifier renders Pi for verified receipts and verification history', () => {
     const src = fs.readFileSync(path.join(root, 'client/src/components/OfflineVerifier.tsx'), 'utf8');
     expect(src).not.toContain('π');
-    expect(src).toContain("{result.receipt.amount_pi.replace(/\\.?0+$/, '')} Pi");
-    expect(src).toContain("{e.amount_pi.replace(/\\.?0+$/, '')} Pi");
+    expect(src).toContain("{formatExactPi(result.receipt.amount_pi)} Pi");
+    expect(src).toContain("{formatExactPi(e.amount_pi)} Pi");
   });
 });

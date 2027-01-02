@@ -15,10 +15,11 @@ import { RequestMessageButton } from './RequestMessageButton';
 import { OfflineVerifier } from './OfflineVerifier';
 import { ariaCurrentPage } from './SitePages';
 import { authenticateWithPi } from '../utils/piPayments';
+import { formatExactPi } from '../utils/piFormat';
+import { ceilMicroPi } from '../utils/playgroundLinks';
+import { getPrice } from '../api';
 
-function fmtPi(n: number): string {
-  return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
-}
+const POS_QUOTE_LOCK_SECONDS = 90;
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'];
 
@@ -37,6 +38,8 @@ export const PosTab: React.FC<{
   const [loadingRecent, setLoadingRecent] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [amountError, setAmountError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ usd: number; pi: string; lockMinutes: string } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const pollRef = useRef<number | null>(null);
   const [authed, setAuthed] = useState<boolean>(() => isLoggedIn());
   const [signingIn, setSigningIn] = useState(false);
@@ -106,6 +109,7 @@ export const PosTab: React.FC<{
   }, [activePos?.pos.id, activePos?.pos.status, loadRecent, onToast]);
 
   const handleKey = (k: string) => {
+    if (preview) setPreview(null);
     if (amountError) setAmountError(null);
     if (k === '⌫') {
       setAmountStr((prev) => (prev.length <= 1 ? '0' : prev.slice(0, -1)));
@@ -124,8 +128,37 @@ export const PosTab: React.FC<{
     });
   };
 
-  const handleCreatePos = async () => {
+  const lockMinutesLabel = (seconds: number) => {
+    const minutes = seconds / 60;
+    return Number.isInteger(minutes) ? String(minutes) : String(Math.round(minutes * 10) / 10);
+  };
+
+  // POS charges are created from the merchant's currency amount. The endpoint does not accept Pi,
+  // so the merchant previews the Pi the buyer will pay and must confirm before any charge or QR exists.
+  const handlePreviewPos = async () => {
     const usd = parseFloat(amountStr);
+    if (!Number.isFinite(usd) || usd <= 0) {
+      setAmountError('Enter an amount greater than zero using the keypad.');
+      return;
+    }
+    setAmountError(null);
+    setPreviewing(true);
+    setError(null);
+    try {
+      const price = await getPrice();
+      if (!price.piUsdRate || price.piUsdRate <= 0) throw new Error('Live Pi rate is unavailable. Try again in a moment.');
+      const pi = ceilMicroPi(usd, price.piUsdRate, 0.02);
+      setPreview({ usd, pi: formatExactPi(pi), lockMinutes: lockMinutesLabel(POS_QUOTE_LOCK_SECONDS) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to preview the Pi amount.');
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handleCreatePos = async () => {
+    if (!preview) return;
+    const usd = preview.usd;
     if (!Number.isFinite(usd) || usd <= 0) {
       setAmountError('Enter an amount greater than zero using the keypad.');
       return;
@@ -136,6 +169,7 @@ export const PosTab: React.FC<{
     try {
       const res = await createPosCharge({ usdAmount: usd, note: note.trim() || undefined, mode });
       setActivePos({ pos: res.posCharge, payUrl: res.payUrl });
+      setPreview(null);
       onToast('Live POS QR ready');
       loadRecent();
     } catch (e) {
@@ -162,6 +196,7 @@ export const PosTab: React.FC<{
 
   const handleNewSale = () => {
     setActivePos(null);
+    setPreview(null);
     setAmountStr('0');
     setNote('');
   };
@@ -192,7 +227,7 @@ export const PosTab: React.FC<{
               </div>
               <p className="text-[20px] font-bold text-[#0F172A]">Paid ✓</p>
               <p className="text-[15px] font-semibold text-[#047857]">
-                {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
+                {formatExactPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
               </p>
               {activePos.pos.note && <p className="text-[13px] text-[#475569]">{activePos.pos.note}</p>}
               <div className="flex flex-col gap-2 pt-2">
@@ -216,7 +251,7 @@ export const PosTab: React.FC<{
               <div>
                 <p className="text-[12px] font-medium uppercase tracking-wider text-[#475569]">Customer scans to pay</p>
                 <p className="text-[28px] font-bold text-[#0F172A] mt-0.5">
-                  {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
+                  {formatExactPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
                 </p>
                 {activePos.pos.note && <p className="text-[13px] text-[#475569] mt-1">{activePos.pos.note}</p>}
               </div>
@@ -277,8 +312,9 @@ export const PosTab: React.FC<{
         <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-4">
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-4 py-4 text-center">
             <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">Price (set in your currency; buyers see and pay Pi)</p>
-            <p className="text-[36px] font-bold text-[#0F172A] tracking-tight tabular-nums mt-0.5">
-              {amountStr || '0'}
+            <p className="text-[36px] font-bold text-[#0F172A] tracking-tight tabular-nums mt-0.5 flex items-baseline justify-center gap-2">
+              <span>{amountStr || '0'}</span>
+              <span data-pos-unit-badge className="text-[13px] font-semibold uppercase tracking-wider text-[#475569] border border-[#E6DAC8] rounded-full px-2 py-0.5">your currency</span>
             </p>
           </div>
 
@@ -307,11 +343,40 @@ export const PosTab: React.FC<{
           <FieldError message={amountError} />
           <button
             type="button"
-            disabled={creating}
-            onClick={handleCreatePos}
+            disabled={previewing || creating}
+            onClick={handlePreviewPos}
             className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition"
           >
-            {creating ? 'Locking live Pi quote...' : `Generate Pi QR`}
+            {previewing ? 'Checking live Pi quote...' : 'Generate Pi QR'}
+          </button>
+        </section>
+      )}
+
+
+      {preview && !activePos && (
+        <section data-pos-confirm className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-3">
+          <p className="text-[18px] font-bold text-[#0F172A]" data-pos-confirm-amount>
+            Buyer pays {preview.pi} Pi (rate locked for {preview.lockMinutes} min)
+          </p>
+          <p className="text-[13px] text-[#475569]">
+            Entered {preview.usd} in your currency. No QR or charge is created until you confirm.
+          </p>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={handleCreatePos}
+            data-pos-confirm-cta
+            className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
+          >
+            {creating ? 'Locking live Pi quote...' : 'Confirm'}
+          </button>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => setPreview(null)}
+            className="w-full min-h-[44px] text-[13px] font-medium text-[#475569]"
+          >
+            Back
           </button>
         </section>
       )}
@@ -335,7 +400,7 @@ export const PosTab: React.FC<{
                 <div key={p.id} className="rounded-xl bg-white border border-[#E2E8F0] px-3.5 py-3 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">
-                      {fmtPi(pi)} Pi
+                      {formatExactPi(pi)} Pi
                     </p>
                     <p className="text-[12px] text-[#475569] truncate">{p.note || 'POS Counter Sale'}</p>
                   </div>
