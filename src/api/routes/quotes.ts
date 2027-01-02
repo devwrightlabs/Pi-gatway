@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import { ApiError, asyncHandler } from '../errors';
 import { requirePublicOrSecretAuth } from '../middleware/auth';
@@ -23,10 +24,28 @@ const createQuoteSchema = z.object({
   { message: 'Provide only one of piAmount, productRef, or usdAmount' },
 );
 
+// Also covers idempotent replays of previously stored quote responses.
+const markDeprecatedQuoteFields: RequestHandler = (_req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = function (body: unknown): Response {
+    if (
+      res.statusCode >= 200 && res.statusCode < 300 &&
+      body !== null && typeof body === 'object' &&
+      ('usdAmount' in body || 'piUsdRate' in body)
+    ) {
+      res.setHeader('Deprecation', 'true');
+      res.setHeader('Warning', '299 - "usdAmount and piUsdRate are deprecated; piAmount is the source of truth."');
+    }
+    return originalJson(body);
+  };
+  next();
+};
+
 router.post(
   '/v1/quotes',
   requirePublicOrSecretAuth,
   merchantRateLimit,
+  markDeprecatedQuoteFields,
   idempotency,
   asyncHandler(async (req, res) => {
     const parsed = createQuoteSchema.safeParse(req.body);

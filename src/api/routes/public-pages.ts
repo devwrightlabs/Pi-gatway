@@ -251,6 +251,7 @@ export const DOCS_BODY = [
   '  -H "Content-Type: application/json" \\',
   "  -d '{ \"usdAmount\": 10.00 }'</pre>",
   '  <p>Returns the Pi amount at the live median rate with the +2% volatility buffer applied, plus an expiry time.</p>',
+  '  <p>Deprecated: the <code>usdAmount</code> and <code>piUsdRate</code> fields in the <code>POST /v1/quotes</code> response stay for one minor version and will be removed in the next major version. The Pi fields, including <code>piAmount</code>, are the source of truth.</p>',
   '  <h2>4. Create a charge — <code>POST /v1/charges</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/charges \\',
   '  -H "Authorization: Bearer sk_test_..." \\',

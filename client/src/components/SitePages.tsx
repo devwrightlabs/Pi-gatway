@@ -176,6 +176,7 @@ export const DocsPage: React.FC = () => (
       <Code>{"<script src=\"https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js\"></script>\nPegPay.init({ publishableKey: 'pk_test_...' });\nPegPay.pay({ usdAmount: 10, memo: 'Order #1234' });"}</Code>
       <h2 className={h2Cls}>3. Lock a quote — POST /v1/quotes</h2>
       <p>Send <code>usdAmount</code> with your key; the response includes the Pi amount with the +2% volatility buffer.</p>
+      <p>Deprecated: the <code>usdAmount</code> and <code>piUsdRate</code> fields in the <code>POST /v1/quotes</code> response stay for one minor version and will be removed in the next major version. The Pi fields, including <code>piAmount</code>, are the source of truth.</p>
       <h2 className={h2Cls}>4. Create a charge — POST /v1/charges</h2>
       <p>Send <code>quoteId</code>, then approve and complete the Pi payment server-side. Every payment is verified with Pi Network.</p>
       <h2 className={h2Cls}>5. Verify webhooks</h2>

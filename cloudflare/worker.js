@@ -1008,6 +1008,7 @@ const DOCS_BODY = [
   '  -H "Content-Type: application/json" \\',
   "  -d '{ \"usdAmount\": 10.00 }'</pre>",
   '  <p>Returns the Pi amount at the live median rate with the +2% volatility buffer applied, plus an expiry time.</p>',
+  '  <p>Deprecated: the <code>usdAmount</code> and <code>piUsdRate</code> fields in the <code>POST /v1/quotes</code> response stay for one minor version and will be removed in the next major version. The Pi fields, including <code>piAmount</code>, are the source of truth.</p>',
   '  <h2>4. Create a charge — <code>POST /v1/charges</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/charges \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
@@ -4104,7 +4105,7 @@ export default {
         await env.DB.prepare(
           "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, ?, NULL, ?, ?, ?, 0, ?, 'pending', ?, ?)"
         ).bind(quoteId, auth.merchant.id, usdAmount, nativePi, price.piUsdRate, price.source, expiresAt, now).run();
-        return json({ quoteId, usdAmount, piAmount: nativePi, piUsdRate: price.piUsdRate, buffer: 0, source: price.source, expiresAt, createdAt: now }, 201);
+        return json({ quoteId, usdAmount, piAmount: nativePi, piUsdRate: price.piUsdRate, buffer: 0, source: price.source, expiresAt, createdAt: now }, 201, { Deprecation: "true", Warning: '299 - "usdAmount and piUsdRate are deprecated; piAmount is the source of truth."', "Access-Control-Expose-Headers": "Deprecation, Warning" });
       }
 
 
@@ -4149,7 +4150,8 @@ export default {
           expiresAt,
           createdAt: now,
         },
-        201
+        201,
+        { Deprecation: "true", Warning: '299 - "usdAmount and piUsdRate are deprecated; piAmount is the source of truth."', "Access-Control-Expose-Headers": "Deprecation, Warning" }
       );
     }
 
