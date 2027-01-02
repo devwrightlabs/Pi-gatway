@@ -83,7 +83,7 @@ describe('Express merchant-facing wording', () => {
 
   it.each(['/v1/dashboard/price', '/v1/rate'])('%s returns neutral price labels and unchanged values', async (route) => {
     const res = await request(app).get(route).expect(200);
-    expect(res.body.examples).toEqual({ 'Example price in Pi': 6.8, 'Pi exchange rate': 1.5 });
+    expect(res.body.examples).toEqual({ 'Example price in Pi': 6.8 });
     piOnly(Object.keys(res.body.examples));
     const offline = new PriceService({
       name: 'offline',
@@ -139,7 +139,7 @@ describe('Worker merchant-facing wording', () => {
   it('returns neutral price labels and unchanged values', () => {
     for (const route of ['/v1/dashboard/price', '/v1/rate']) {
       expect(data.prices[route].status).toBe(200);
-      expect(data.prices[route].data.examples).toEqual({ 'Example price in Pi': 6.8, 'Pi exchange rate': 1.5 });
+      expect(data.prices[route].data.examples).toEqual({ 'Example price in Pi': 6.8 });
     }
     expect(data.prices.unavailable.data.isLive).toBe(false);
     expect(data.prices.unavailable.data.examples).toBeNull();

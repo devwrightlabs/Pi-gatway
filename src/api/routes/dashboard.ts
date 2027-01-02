@@ -359,7 +359,6 @@ router.get(
         proPlan,
         examples: {
           'Example price in Pi': computePiDenomination(10, price.piUsdRate, 0.02).piAmount,
-          'Pi exchange rate': price.piUsdRate,
         },
       });
     } catch {

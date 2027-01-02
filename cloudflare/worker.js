@@ -3638,7 +3638,6 @@ export default {
         proPlan: proPlanPayload(p.piUsdRate, p.source),
         examples: {
           "Example price in Pi": computePiAmountStroops(10, p.piUsdRate, DEFAULT_BUFFER),
-          "Pi exchange rate": round6(p.piUsdRate),
         },
       });
     }
