@@ -85,7 +85,7 @@ function resolvePublicRoute(): PublicRoute {
 
 // Unique document titles per route (the SPA shell ships one default <title>).
 const ROUTE_TITLES: Record<PublicRoute['type'], string> = {
-  home: 'PegPay — Dollar-Pegged Pi Payments',
+  home: 'PegPay — Stable-Price Pi Payments',
   pricing: 'Pricing — PegPay (DevWright Labs)',
   docs: 'Docs & Quickstart — PegPay (DevWright Labs)',
   playground: 'PegPay Playground — Checkout QR & Webhook Verifier',
@@ -314,7 +314,7 @@ const MerchantShell: React.FC = () => {
                 Stop losing margin to Pi price swings or chasing payment screenshots.
               </h1>
               <p className="text-[15px] leading-relaxed text-[var(--pp-ink-secondary)]">
-                Lock your exact dollar price in Pi and get verified proof the second your customer pays.
+                Lock your item price in Pi and get verified proof the second your customer pays.
               </p>
             </div>
 

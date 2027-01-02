@@ -845,9 +845,9 @@ const SITE_ORIGIN = 'https://pi-gateway-app.pages.dev';
 
 /** Per-page SEO descriptions for the static shell pages (keyed by the shell title). */
 const PUBLIC_PAGE_SEO = {
-  'Pricing': { path: '/pricing', description: 'PegPay pricing for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee and payments that settle directly to the merchant app wallet.' },
+  'Pricing': { path: '/pricing', description: 'PegPay pricing for Pi Network merchants: lock a stable price in Pi, with a 0% PegPay transaction fee and payments that settle directly to the merchant app wallet.' },
   'Docs & Quickstart': { path: '/docs', description: 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
-  'Sandbox Checkout Preview': { path: '/checkout', description: 'Preview the PegPay sandbox checkout: see how a dollar price is locked in Pi with a 0% PegPay transaction fee before going live.' },
+  'Sandbox Checkout Preview': { path: '/checkout', description: 'Preview the PegPay sandbox checkout: see how a stable price is locked in Pi with a 0% PegPay transaction fee before going live.' },
   'Refund Policy': { path: '/refund', description: 'PegPay refund policy for Pi Network merchant payments.' },
   'Terms of Service': { path: '/terms', description: 'PegPay terms of service for merchants using dollar-pegged Pi checkout.' },
   'Privacy Policy': { path: '/privacy', description: 'PegPay privacy policy for merchants and customers using dollar-pegged Pi checkout.' },
@@ -859,7 +859,7 @@ function publicPageSeoTags(title) {
   const seo = PUBLIC_PAGE_SEO[title] ?? { path: null, description: 'PegPay is a pure SaaS checkout and SDK for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee.' };
   const fullTitle = escapeHtml(title + ' — PegPay (DevWright Labs)');
   const desc = escapeHtml(seo.description);
-  const image = SITE_ORIGIN + '/og-pegpay.png';
+  const image = SITE_ORIGIN + '/og-pegpay-v2.png';
   const tags = [
     '  <meta name="description" content="' + desc + '" />',
     '  <meta property="og:title" content="' + fullTitle + '" />',
@@ -973,7 +973,7 @@ const PRICING_BODY = [
   '  <h2>Pro Plan — <span data-pro-pi>Live Pi price / mo</span></h2>',
   '  <p>An optional monthly plan priced and billed in Pi. <strong>Paid in Pi</strong>. The Pi amount follows the live median exchange rate. Manage it from the dashboard after signing in.</p>',
   '  <h2>Quote Protection — +2% volatility buffer</h2>',
-  '  <p>Each quote converts the USD price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
+  '  <p>Each quote converts the item price to Pi at the live median exchange rate (Gate.io, OKX, Bitget) and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet. Quotes are single-use and expire after a short TTL (default 90 seconds).</p>',
   '  <h2>Refunds</h2>',
   '  <p>Refunds are recorded by the merchant and paid out manually in Pi. Read the <a href="/refund">Refund Policy</a> or the full <a href="/terms">Terms of Service</a>.</p>',
   '</section>',
@@ -1121,7 +1121,7 @@ function checkoutPreviewBody(details) {
     '  </div>',
     '  <p data-network-fee-helper style="margin:6px 0 0;font-size:12px;line-height:1.4;color:#475569">Pi network fee 0.01 Pi is paid separately in Pi Wallet. Do not subtract it from the total.</p>',
     '</div>',
-    '<p>You\'re sending <span data-sandbox-total>— Pi</span> to ' + merchant + '. You\'ll confirm it in your Pi Wallet.</p>',
+    '<p>You\'re sending <span data-sandbox-total>— Pi</span> to ' + merchant + (details.merchant.endsWith('.') ? '' : '.') + ' You\'ll confirm it in your Pi Wallet.</p>',
     '<p data-biometrics-tip style="margin:6px 0 12px;font-size:13px;line-height:1.45;color:#475569">Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.</p>',
     '<div style="position:sticky;bottom:0;padding:8px 0 max(8px,env(safe-area-inset-bottom));background:#FAF8F5">',
     '  <button type="button" class="cta" id="sandbox-send" data-total="" style="background:#0D6E6E">Send — Pi</button>',
@@ -1253,7 +1253,7 @@ const SANDBOX_PREVIEW_JS = [
   "  }",
   "  function formatSource(source) {",
   "    if (!source) return '';",
-  "    var m = String(source).match(/^median\((.+)\)$/);",
+  "    var m = String(source).match(/^median\\((.+)\\)$/);",
   "    var names = (m ? m[1].split(',') : [source]).map(function (s) {",
   "      var k = s.trim().toLowerCase();",
   "      return k === 'gateio' ? 'Gate.io' : k === 'okx' ? 'OKX' : k === 'bitget' ? 'Bitget' : s.trim();",
@@ -1341,7 +1341,7 @@ const SANDBOX_PREVIEW_JS = [
   "    setAll('[data-sandbox-total]', q.total + ' Pi');",
   "    setAll('[data-exact-amount-value]', q.total);",
   "    var src = formatSource(source);",
-  "    setAll('[data-sandbox-rate]', 'Live Pi rate' + (src ? ' \\u00b7 ' + src : '') + ' \\u00b7 Live median rate');",
+  "    setAll('[data-sandbox-rate]', 'Live Pi rate' + (src ? ' \\u00b7 ' + src : ''));",
   "    if (note) note.hidden = true;",
   "    if (heroShim) heroShim.hidden = true;",
   "    if (heroExp) heroExp.hidden = true;",
@@ -1429,7 +1429,7 @@ const SANDBOX_PREVIEW_JS = [
   "      out.hidden = false;",
   "      var total = btn.getAttribute('data-total');",
   "      out.textContent = total",
-  "        ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to ' + MERCHANT + '. No payment was created and no Pi was sent.'",
+  "        ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + total + ' Pi to ' + MERCHANT + (String(MERCHANT).slice(-1) === '.' ? '' : '.') + ' No payment was created and no Pi was sent.'",
   "        : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.';",
   "    });",
   "  }",
@@ -1501,13 +1501,13 @@ function spaRouteTitle(pathname) {
     if (/^\/subscribe\/[^/]+$/.test(p)) return 'Subscribe with Pi — PegPay';
     if (/^\/invoice\/[^/]+$/.test(p)) return 'Invoice — PegPay';
     if (/^\/receipt\/[^/]+$/.test(p)) return 'Payment Receipt — PegPay';
-    return 'PegPay — Dollar-Pegged Pi Payments';
+    return 'PegPay — Stable-Price Pi Payments';
 }
 /** Route-specific description + social meta for the SPA routes /pos and /support. */
 const SPA_ROUTE_SEO = {
   '/docs': { description: 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
   '/playground': { description: 'PegPay Playground: build a live Pi checkout link and printable POS QR card, copy a Drop-in SDK embed snippet, and simulate and verify PegPay webhook HMAC signatures — no sign-in required.' },
-  '/pos': { description: 'PegPay Point of Sale: sign in with Pi to take counter payments with a live dollar-locked Pi QR code and check offline receipts for your shop.' },
+  '/pos': { description: 'PegPay Point of Sale: sign in with Pi to take counter payments with a live price-locked Pi QR code and check offline receipts for your shop.' },
   '/support': { description: 'PegPay Help & Support: open a support ticket about a Pi payment, report a bug, track your tickets, or suggest and upvote features on the feature board.' },
 };
 
@@ -1532,7 +1532,7 @@ function withSpaRouteSeo(html, pathname) {
   return out;
 }
 
-const DEFAULT_SPA_TITLE = '<title>PegPay — Dollar-Pegged Pi Payments</title>';
+const DEFAULT_SPA_TITLE = '<title>PegPay — Stable-Price Pi Payments</title>';
 /** Replace the SPA shell's default <title> with the route-specific title. */
 function withSpaRouteTitle(html, pathname) {
     const title = spaRouteTitle(pathname);
