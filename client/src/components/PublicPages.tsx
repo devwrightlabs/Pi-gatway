@@ -23,19 +23,15 @@ import { ErrorState, LoadingSkeleton, SuccessToast } from './States';
 import { BottomSheet } from './BottomSheet';
 import { QrCodeSvg } from './QrCode';
 import { ensureBuyerPiAuthenticated, isPiSandbox } from '../utils/piPayments';
-import { formatPi2, reconcilePiDisplay } from '../utils/piDisplay';
+import { formatExactPi, exactPiDifference, formatLivePiRateLine, merchantSentenceEnd } from '../utils/piFormat';
 import { ExactAmountRow } from './ExactAmountRow';
 import { PaymentTimeline } from './PaymentTimeline';
 import {
-  reconcileStroopsSummary,
   comparePaymentStroops,
   getRateLockPhase,
   getRateLockBadgeText,
 } from '../utils/stroops';
 
-function fmtPi(n: number): string {
-  return n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4).replace(/\.?0+$/, '') : n.toFixed(6).replace(/\.?0+$/, '');
-}
 
 // ── High-Trust Hosted Payment Checkout (/pay/:slug) ──────────────────────────
 
@@ -367,11 +363,16 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
 
   if (buyerCancelled) return <BuyerCancelled what="Checkout" />;
   const isFixedPiTopUp = Boolean(data?.quotePreview.fixedPiTopUp);
-  const rawReconciled = reconcileStroopsSummary(data?.quotePreview.basePi ?? 0, lockedQuotePi ?? data?.quotePreview.totalPi ?? 0);
-  const exactTopUpPi = isFixedPiTopUp && data?.quotePreview.exactPi ? data.quotePreview.exactPi : rawReconciled.total;
+  const totalPiValue = lockedQuotePi ?? data?.quotePreview.totalPi ?? 0;
+  const basePiValue = data?.quotePreview.basePi ?? 0;
+  const exactTopUpPi = isFixedPiTopUp && data?.quotePreview.exactPi ? formatExactPi(data.quotePreview.exactPi) : formatExactPi(totalPiValue);
   const reconciled = isFixedPiTopUp
     ? { base: exactTopUpPi, protection: '0', total: exactTopUpPi }
-    : rawReconciled;
+    : {
+        base: formatExactPi(basePiValue),
+        protection: exactPiDifference(totalPiValue, basePiValue),
+        total: formatExactPi(totalPiValue),
+      };
   const lockPhase = getRateLockPhase(lockSeconds, quoteExpired);
   const lockBadgeText = getRateLockBadgeText(lockSeconds, quoteExpired);
 
@@ -385,7 +386,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
         if (navigator.share) {
           await navigator.share({
             title: `Receipt — ${confirmedReceipt.merchantName}`,
-            text: `Paid ${formatPi2(confirmedReceipt.piAmount)} Pi (≈ $${confirmedReceipt.usdAmount.toFixed(2)}) for ${confirmedReceipt.itemTitle}`,
+            text: `Paid ${formatExactPi(confirmedReceipt.piAmount)} Pi for ${confirmedReceipt.itemTitle}`,
             url: targetUrl,
           });
           return;
@@ -408,10 +409,10 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
               </div>
               <h1 className="text-[24px] font-bold text-[var(--pp-ink-primary)]">Payment confirmed</h1>
               <p className="text-[28px] font-bold text-[var(--pp-ink-primary)] tabular-nums">
-                {formatPi2(confirmedReceipt.piAmount)} Pi
+                {formatExactPi(confirmedReceipt.piAmount)} Pi
               </p>
               <p className="text-[14px] text-[var(--pp-ink-secondary)] tabular-nums">
-                ≈ ${confirmedReceipt.usdAmount.toFixed(2)} USD · Paid directly to {confirmedReceipt.merchantName}
+                Paid directly to {confirmedReceipt.merchantName}
               </p>
             </div>
 
@@ -452,7 +453,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                     'PegPay Payment Proof',
                     `Merchant: ${confirmedReceipt.merchantName}`,
                     `Item: ${confirmedReceipt.itemTitle}`,
-                    `Amount: ${formatPi2(confirmedReceipt.piAmount)} Pi (≈ ${confirmedReceipt.usdAmount.toFixed(2)} USD)`,
+                    `Amount: ${formatExactPi(confirmedReceipt.piAmount)} Pi`,
                     confirmedReceipt.paymentId ? `Reference: ${confirmedReceipt.paymentId}` : '',
                     `Time: ${new Date(confirmedReceipt.paidAt).toISOString()}`,
                   ].filter(Boolean).join('\n');
@@ -663,11 +664,6 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                       <p className="text-[32px] leading-[38px] font-bold tracking-tight text-[#14181F] tabular-nums">
                         {reconciled.total} Pi
                       </p>
-                      {!isFixedPiTopUp && (
-                        <p className="text-[15px] font-medium text-[#475569] tabular-nums">
-                          ≈ ${data.checkout.usdAmount.toFixed(2)} USD
-                        </p>
-                      )}
                       <p className="text-[15px] font-semibold text-[#14181F] pt-1">
                         {data.checkout.title}
                       </p>
@@ -717,7 +713,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                         ) : (
                           <>
                             <div className="flex justify-between gap-2 tabular-nums">
-                              <dt className="text-[#475569]">Item price (${data.checkout.usdAmount.toFixed(2)} USD)</dt>
+                              <dt className="text-[#475569]">Item price</dt>
                               <dd className="font-medium text-[#14181F]">{reconciled.base} Pi</dd>
                             </div>
                             <div className="flex justify-between gap-2 tabular-nums">
@@ -746,8 +742,8 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
 
                       <p className="text-[12px] text-[#475569] tabular-nums">
                         {isFixedPiTopUp
-                          ? 'Fixed Pi top-up derived from your original payment. No USD conversion or extra buffer.'
-                          : `1 Pi = ${data.quotePreview.piUsdRate.toFixed(4)} · median of Gate.io, OKX, Bitget · includes 2% protection so the price stays valid while you pay`}
+                          ? 'Fixed Pi top-up derived from your original payment. No extra buffer.'
+                          : `${formatLivePiRateLine(data.quotePreview.source)} · includes 2% protection so the price stays valid while you pay`}
                       </p>
                     </>
                   )}
@@ -886,7 +882,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
       const { quote, charge, clientToken } = await lockPublicInvoiceQuote(id);
       const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
       if (!piSdk) {
-        setInvStepMsg(`Quote locked (${fmtPi(quote.piAmount)} Pi). Open this invoice in the Pi Browser to confirm in your Pi Wallet.`);
+        setInvStepMsg(`Quote locked (${formatExactPi(quote.piAmount)} Pi). Open this invoice in the Pi Browser to confirm in your Pi Wallet.`);
         setInvPaying(false);
         return;
       }
@@ -981,12 +977,12 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <div className="h-px bg-[#E6DAC8]" />
                   <dl className="space-y-2 text-[14px]">
                     <div className="flex justify-between">
-                      <dt className="text-[#475569]">Amount (${data.invoice.usdAmount.toFixed(2)} USD)</dt>
-                      <dd className="font-medium text-[#0F172A]">{reconcilePiDisplay(data.quotePreview.basePi, data.quotePreview.totalPi).base} Pi</dd>
+                      <dt className="text-[#475569]">Amount</dt>
+                      <dd className="font-medium text-[#0F172A]">{formatExactPi(data.quotePreview.basePi)} Pi</dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Price protection ({data.quotePreview.bufferPercent}%)</dt>
-                      <dd className="font-medium text-[#0F172A]">+{reconcilePiDisplay(data.quotePreview.basePi, data.quotePreview.totalPi).protection} Pi</dd>
+                      <dd className="font-medium text-[#0F172A]">+{exactPiDifference(data.quotePreview.totalPi, data.quotePreview.basePi)} Pi</dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-[#475569]">Status</dt>
@@ -996,13 +992,13 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                   <div className="h-px bg-[#E6DAC8]" />
                   <div className="flex items-baseline justify-between">
                     <span className="text-[15px] font-semibold text-[#0F172A]">Total due</span>
-                    <span className="text-[24px] font-bold text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</span>
+                    <span className="text-[24px] font-bold text-[#0F172A]">{formatExactPi(data.quotePreview.totalPi)} Pi</span>
                   </div>
                 </section>
 
                 <p className="text-[14px] text-[#475569] leading-relaxed px-1">
-                  You&apos;re sending <strong className="text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</strong> to{' '}
-                  <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>{data.invoice.merchantName.endsWith('.') ? '' : '.'} You&apos;ll confirm it in your Pi Wallet.
+                  {data.invoice.status === 'paid' ? 'You sent' : <>You&apos;re sending</>} <strong className="text-[#0F172A]">{formatExactPi(data.quotePreview.totalPi)} Pi</strong> to{' '}
+                  <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>{merchantSentenceEnd(data.invoice.merchantName)} {data.invoice.status === 'paid' ? 'This invoice is paid.' : <>You&apos;ll confirm it in your Pi Wallet.</>}
                 </p>
 
                 {(invStepMsg || statusMsg) && (
@@ -1030,7 +1026,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
                     onClick={() => handlePayInvoice(data.invoice.title)}
                     className="w-full min-h-[52px] px-4 py-3.5 rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] text-white text-[16px] font-semibold transition"
                   >
-                    Send {formatPi2(data.quotePreview.totalPi)} Pi
+                    Send {formatExactPi(data.quotePreview.totalPi)} Pi
                   </button>
                 )}
               </div>
@@ -1124,9 +1120,9 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                   <div>
                     <p className="text-[13px] text-[#475569]">{data.receipt.merchantName}</p>
                     <h1 className="text-[22px] font-bold text-[#0F172A] mt-0.5">
-                      {fmtPi(data.receipt.piAmountPaid ?? data.receipt.piAmountQuoted)} Pi
+                      {formatExactPi(data.receipt.piAmountPaid ?? data.receipt.piAmountQuoted)} Pi
                     </h1>
-                    <p className="text-[13px] text-[#475569]">${data.receipt.usdAmount.toFixed(2)} USD pegged</p>
+                    <p className="text-[13px] text-[#475569]">Pi payment</p>
                   </div>
                   {data.receipt.status === 'completed' ? (
                     <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-semibold bg-[#ECFDF5] border border-[#10B981]/30 text-[#047857]">
@@ -1161,7 +1157,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                   </div>
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Rate locked</dt>
-                    <dd className="font-medium text-[#0F172A]">1 Pi = ${data.receipt.piUsdRate.toFixed(4)}</dd>
+                    <dd className="font-medium text-[#0F172A]">Pi rate recorded at checkout</dd>
                   </div>
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Entitlement</dt>
@@ -1210,7 +1206,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                     <div key={rf.id} className="border-t border-[#F1F5F9] pt-3 first:border-0 first:pt-0 space-y-1">
                       <div className="flex justify-between text-[14px]">
                         <span className="font-semibold text-[#0F172A]">
-                          -${rf.usdAmount.toFixed(2)} ({fmtPi(rf.piAmount)} Pi)
+                          -{formatExactPi(rf.piAmount)} Pi
                         </span>
                         <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] capitalize">
                           {rf.status}
@@ -1248,7 +1244,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                         `Status: ${data.receipt.status}`,
                         `Merchant: ${data.receipt.merchantName}`,
                         `Item: ${(data.receipt as { itemTitle?: string }).itemTitle || data.receipt.productRef}`,
-                        `Amount: ${fmtPi(data.receipt.piAmountPaid ?? data.receipt.piAmountQuoted)} Pi (${data.receipt.usdAmount.toFixed(2)} USD)`,
+                        `Amount: ${formatExactPi(data.receipt.piAmountPaid ?? data.receipt.piAmountQuoted)} Pi`,
                         `Receipt ID: ${data.receipt.id}`,
                       ].join('\n');
                       const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -1325,7 +1321,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     try {
       const piSdk = (window as unknown as { Pi?: { init: (o: { version: string }) => Promise<void>; createPayment: (p: unknown, c: unknown) => void } }).Pi;
       if (!piSdk) {
-        setStepMsg(`Open this page in the Pi Browser to pay ${formatPi2(pos.piAmount)} Pi to ${pos.merchantName}.`);
+        setStepMsg(`Open this page in the Pi Browser to pay ${formatExactPi(pos.piAmount)} Pi to ${pos.merchantName}.`);
         setPaying(false);
         return;
       }
@@ -1376,6 +1372,8 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
     }
   };
 
+  const posExpired = Boolean(pos && pos.status !== 'completed' && (pos.status === 'expired' || (pos.expiresAt > 0 && pos.expiresAt <= Date.now())));
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
       <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom py-6 flex-1 flex flex-col justify-between">
@@ -1393,8 +1391,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
             <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4">
               <div className="space-y-1">
                 <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">{pos.merchantName}</p>
-                <p className="text-[28px] font-bold text-[#0F172A]">${pos.usdAmount.toFixed(2)} USD</p>
-                <p className="text-[16px] font-semibold text-[#0F6B70]">{formatPi2(pos.piAmount)} Pi</p>
+                <p className="text-[28px] font-bold text-[#0F172A]">{formatExactPi(pos.piAmount)} Pi</p>
                 {pos.note && <p className="text-[13px] text-[#475569]">{pos.note}</p>}
               </div>
               <div className="h-px bg-[#E6DAC8]" />
@@ -1404,7 +1401,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
               </div>
               <div className="flex items-center justify-between text-[13px]">
                 <span className="text-[#475569]">Quoted rate</span>
-                <span className="font-semibold text-[#0F172A]">${pos.piUsdRate.toFixed(4)} / Pi</span>
+                <span className="font-semibold text-[#0F172A]">Pi rate at checkout</span>
               </div>
               {stepMsg && <p className="text-[13px] text-[#0F6B70] font-medium">{stepMsg}</p>}
               {pos.status === 'completed' ? (
@@ -1414,14 +1411,35 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                 >
                   Paid ✓ — View Receipt
                 </a>
+              ) : posExpired ? (
+                <div className="space-y-2" data-pos-expired>
+                  <button
+                    type="button"
+                    disabled
+                    data-pos-pay-cta
+                    className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
+                  >
+                    Pay {formatExactPi(pos.piAmount)} Pi with Pi Wallet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void load()}
+                    data-refresh-quote-cta
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[#D97706] text-[#92400E] text-[16px] font-semibold"
+                  >
+                    Refresh quote
+                  </button>
+                  <p className="text-[13px] text-[#475569] text-center">This quote expired. Ask the merchant for a new payment QR.</p>
+                </div>
               ) : (
                 <button
                   type="button"
                   disabled={paying}
                   onClick={handlePayPos}
+                  data-pos-pay-cta
                   className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
                 >
-                  {paying ? 'Processing...' : `Pay ${formatPi2(pos.piAmount)} Pi with Pi Wallet`}
+                  {paying ? 'Processing...' : `Pay ${formatExactPi(pos.piAmount)} Pi with Pi Wallet`}
                 </button>
               )}
               <p className="text-[12px] text-[#475569] text-center">

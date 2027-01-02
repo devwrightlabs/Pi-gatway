@@ -393,11 +393,11 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
           return !!b && !b.disabled;
         });
         await page.click('[data-copy-exact-amount]');
-        expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.40']);
+        expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.4']);
 
         await page.evaluate('window.__now = 1180001');
         await page.click('[data-copy-exact-amount]');
-        expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.40']);
+        expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.4']);
         await page.waitForFunction(() => (globalThis as any).document.querySelector('[data-copy-exact-amount]')?.textContent === 'Quote expired');
       });
     }, 60000);

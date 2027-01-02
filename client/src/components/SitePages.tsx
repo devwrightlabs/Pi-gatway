@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { getPrice, getProPlanPricing, PRO_PLAN_FALLBACK_LABEL, PRO_PLAN_SUBTITLE } from '../api';
 import { ExactAmountRow } from './ExactAmountRow';
 import {
-  reconcileStroopsSummary,
   getRateLockPhase,
   getRateLockBadgeText,
 } from '../utils/stroops';
 import { PiMarkIcon } from './Icons';
+import { formatExactPi, exactPiDifference, formatLivePiRateLine, merchantSentenceEnd } from '../utils/piFormat';
 import { DocsDropInBuilder } from './DocsDropInBuilder';
 
 // Public marketing / legal pages and the styled 404 view rendered by the SPA.
@@ -241,16 +241,6 @@ function ceilMicroPiQuote(usd: number, rate: number, buffer: number): number {
   return Math.ceil(Math.round(micro * 1e6) / 1e6) / 1_000_000;
 }
 
-function formatQuoteSource(source: string): string {
-  const m = source.match(/^median\((.+)\)$/);
-  return (m ? m[1].split(',') : [source])
-    .map((s) => {
-      const k = s.trim().toLowerCase();
-      return k === 'gateio' ? 'Gate.io' : k === 'okx' ? 'OKX' : k === 'bitget' ? 'Bitget' : s.trim();
-    })
-    .join(' · ');
-}
-
 export const SandboxCheckoutPreviewPage: React.FC = () => {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [rate, setRate] = useState<number | null>(null);
@@ -365,7 +355,9 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
 
   const quote = useMemo(() => {
     if (state !== 'live' || !rate) return null;
-    return reconcileStroopsSummary(ceilMicroPiQuote(preview.usd, rate, 0), ceilMicroPiQuote(preview.usd, rate, 0.02));
+    const basePi = ceilMicroPiQuote(preview.usd, rate, 0);
+    const totalPi = ceilMicroPiQuote(preview.usd, rate, 0.02);
+    return { base: formatExactPi(basePi), protection: exactPiDifference(totalPi, basePi), total: formatExactPi(totalPi) };
   }, [state, rate]);
 
   const lockPhase = state === 'live' ? getRateLockPhase(lockSeconds, expired) : 'idle';
@@ -376,7 +368,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
   const total = quote ? quote.total + ' Pi' : '— Pi';
   const rateLine =
     quote && rate
-      ? 'Live Pi rate' + (source ? ' · ' + formatQuoteSource(source) : '')
+      ? formatLivePiRateLine(source)
       : state === 'unavailable'
         ? 'Live Pi rate temporarily unavailable'
         : 'Fetching live Pi rate…';
@@ -490,7 +482,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       {/* PG-1: Exact-Amount Match row directly under itemized card */}
       <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || refreshing} expired={lockPhase === 'expired'} deadlineMs={() => deadlineRef.current || null} onExpire={() => { checkDeadline(); }} />
 
-      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total className={lockPhase === 'expired' ? 'line-through' : undefined}>{total}</span> to {preview.merchant}{preview.merchant.endsWith('.') ? '' : '.'} You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total className={lockPhase === 'expired' ? 'line-through' : undefined}>{total}</span> to {preview.merchant}{merchantSentenceEnd(preview.merchant)} You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
         Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
       </p>
@@ -529,7 +521,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
               if (checkDeadline()) return;
               setFeedback(
                 quote
-                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to ' + preview.merchant + (preview.merchant.endsWith('.') ? '' : '.') + ' No payment was created and no Pi was sent.'
+                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to ' + preview.merchant + (merchantSentenceEnd(preview.merchant)) + ' No payment was created and no Pi was sent.'
                   : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
               );
             }}
