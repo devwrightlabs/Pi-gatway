@@ -2554,7 +2554,7 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
     return {
       error: errJson(
         "REFUND_EXCEEDS_REMAINING",
-        `Requested refund ($${refundUsd}) exceeds remaining refundable amount ($${remaining})`,
+        "Requested refund exceeds remaining refundable amount",
         422
       ),
     };
@@ -2770,7 +2770,7 @@ async function createWorkerPublicCharge(env, { merchantId, usdAmount, productId 
     source = "fixed_pi_topup";
   } else {
     const price = await getPiUsdPrice(env);
-    if (!price) return { error: errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503) };
+    if (!price) return { error: errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable; quoting paused.", 503) };
     piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
     piUsdRate = price.piUsdRate;
     buffer = DEFAULT_BUFFER;
@@ -2940,7 +2940,7 @@ async function executeWorkerSimulatedRenewal(env, sub) {
   await ensureV2Tables(env);
   await ensureV3WorkerTables(env);
   const price = await getPiUsdPrice(env);
-  if (!price) throw new Error("PRICE_FEED_UNAVAILABLE: Live Pi/USD price feeds unavailable; renewal paused.");
+  if (!price) throw new Error("PRICE_FEED_UNAVAILABLE: Live Pi price feeds unavailable; renewal paused.");
   const now = Date.now();
   const piAmount = computePiAmountStroops(sub.usd_amount, price.piUsdRate, DEFAULT_BUFFER);
   const quoteId = crypto.randomUUID();
@@ -3584,7 +3584,7 @@ export default {
       const rawUsd = (url.searchParams.get("usd") || "").trim();
       const usdAmount = Number(rawUsd);
       if (!rawUsd || !isFinite(usdAmount) || usdAmount <= 0 || usdAmount > 1_000_000) {
-        return errJson("INVALID_AMOUNT", "Enter a valid USD amount greater than 0.", 400);
+        return errJson("INVALID_AMOUNT", "Enter a valid amount greater than 0.", 400);
       }
       const p = await getPiUsdPrice(env);
       if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feed is temporarily unavailable.", 503);
@@ -3860,7 +3860,7 @@ export default {
         return json({ success: false, message: "Already on " + (requestedPlan === "studio" ? "Studio" : "Pro") + " tier" });
       }
       const p = await getPiUsdPrice(env);
-      if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable.", 503);
+      if (!p) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds are currently unavailable.", 503);
       const planUsd = requestedPlan === "studio" ? WORKER_STUDIO_PLAN_USD_VALUE : PRO_PLAN_USD_VALUE;
       const planLabel = requestedPlan === "studio" ? "Studio" : "Pro";
       const quoted = quoteUsdInPi(planUsd, p.piUsdRate, 0);
@@ -3973,7 +3973,7 @@ export default {
       const productRef = body?.productRef ? String(body.productRef) : "demo-item";
       const price = await getPiUsdPrice(env);
       if (!price) {
-        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable. Refusing to quote.", 503);
+        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds are currently unavailable. Refusing to quote.", 503);
       }
       const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
       const now = Date.now();
@@ -4098,7 +4098,7 @@ export default {
 
       const price = await getPiUsdPrice(env);
       if (!price) {
-        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds are currently unavailable. Refusing to quote.", 503);
+        return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds are currently unavailable. Refusing to quote.", 503);
       }
       const buffer = auth.merchant.buffer_override ?? DEFAULT_BUFFER;
       const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, buffer);
@@ -4675,7 +4675,7 @@ export default {
         });
       }
       const price = await getPiUsdPrice(env);
-      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable; quoting paused.", 503);
       const buf = typeof link.buffer_override === "number" ? link.buffer_override : DEFAULT_BUFFER;
       const basePi = computePiAmountStroops(link.usd_amount, price.piUsdRate, 0);
       const totalPi = computePiAmountStroops(link.usd_amount, price.piUsdRate, buf);
@@ -4823,7 +4823,7 @@ export default {
       ).bind(pubInvMatch[1]).first();
       if (!inv) return errJson("NOT_FOUND", "Invoice not found", 404);
       const price = await getPiUsdPrice(env);
-      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable; quoting paused.", 503);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable; quoting paused.", 503);
       const buf = typeof inv.buffer_override === "number" ? inv.buffer_override : DEFAULT_BUFFER;
       const basePi = computePiAmountStroops(inv.usd_amount, price.piUsdRate, 0);
       const totalPi = computePiAmountStroops(inv.usd_amount, price.piUsdRate, buf);
@@ -5324,7 +5324,7 @@ export default {
         return errJson("SANDBOX_TEST_MODE_ONLY", "Sandbox payment simulation is strictly restricted to Test Mode and never runs on live charges.", 403);
       }
       const price = await getPiUsdPrice(env);
-      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi/USD price feeds unavailable.", 503);
+      if (!price) return errJson("PRICE_FEED_UNAVAILABLE", "Live Pi price feeds unavailable.", 503);
       const usdAmount = Math.min(Math.max(Number(body?.usdAmount) || 10, 0.5), 10000);
       const piAmount = computePiAmountStroops(usdAmount, price.piUsdRate, DEFAULT_BUFFER);
       const now = Date.now();
