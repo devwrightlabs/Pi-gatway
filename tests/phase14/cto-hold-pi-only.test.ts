@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import request from 'supertest';
-import { chromium, Browser } from 'playwright-core';
+import { CdpPage, launchChrome, serveCheckout } from './cdp-chrome';
 import { createApp } from '../../src/api/app';
 import { parseSandboxPreviewQuery, SANDBOX_PREVIEW_JS, SANDBOX_INVALID_AMOUNT_NOTICE } from '../../src/api/routes/public-pages';
 
@@ -29,7 +29,7 @@ const PG = '/checkout?merchant=Demo+Coffee+Co.&item=Iced+Latte&usd=8.50&preview=
 const INVALID = '/checkout?merchant=Demo+Coffee+Co.&item=Iced+Latte&usd=abc&preview=playground';
 
 /** Visible text + accessible names/titles, so aria-labels and title attributes are covered too. */
-async function auditText(page: import('playwright-core').Page): Promise<string> {
+async function auditText(page: CdpPage): Promise<string> {
   return page.evaluate(() => {
     const document = (globalThis as any).document;
     const attrs: string[] = [];
@@ -71,112 +71,82 @@ describe('CTO HOLD · /checkout is Pi-only, wall-clock deadline, invalid Playgro
     });
 
     describe('rendered states in a browser', () => {
-      let browser: Browser;
-      beforeAll(async () => {
-        browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
-      }, 60000);
-      afterAll(async () => { await browser.close(); });
-
-      async function render(server: 'express' | 'worker', route: string, price: 'live' | 'fail') {
+      async function render(server: 'express' | 'worker', route: string, price: 'live' | 'fail', initScript?: string) {
         const html = server === 'express' ? (await request(app).get(route)).text : workerGet([route])[route].body;
         const js = server === 'express' ? (await request(app).get('/sandbox-preview.js')).text : workerGet(['/sandbox-preview.js'])['/sandbox-preview.js'].body;
-        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-        await page.route('**/*', (r) => {
-          const u = new URL(r.request().url());
-          if (u.pathname === '/sandbox-preview.js') return r.fulfill({ status: 200, contentType: 'application/javascript', body: js });
-          if (u.pathname === '/v1/dashboard/price') {
-            return price === 'live'
-              ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ piUsdRate: 0.5, source: 'median(gateio,okx)' }) })
-              : r.fulfill({ status: 503, contentType: 'text/plain', body: 'unavailable' });
-          }
-          if (u.pathname === '/checkout') return r.fulfill({ status: 200, contentType: 'text/html', body: html });
-          return r.fulfill({ status: 404, body: '' });
-        });
-        await page.goto('https://pegpay.test' + route, { waitUntil: 'load' });
-        return page;
+        const srv = await serveCheckout({ html, js, price });
+        const page = await launchChrome({ width: 390, height: 844 });
+        if (initScript) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
+        await page.goto(srv.url + route);
+        const close = async () => { await page.close(); await srv.close(); };
+        return { page, close };
       }
 
       for (const server of ['express', 'worker'] as const) {
         it(server + ': live, refreshed, expired, unavailable and invalid-amount states show no $, USD or π', async () => {
-          // live
-          let page = await render(server, PG, 'live');
-          await page.waitForSelector('[data-sandbox-quote][data-state="live"]');
-          let text = await auditText(page);
+          let ctx = await render(server, PG, 'live');
+          await ctx.page.waitForSelector('[data-sandbox-quote][data-state="live"]');
+          let text = await auditText(ctx.page);
           expect(text).toContain('Demo Coffee Co. · Iced Latte');
           expect(text).toContain('Live Pi rate');
           expect(text).not.toContain('$');
           expect(text).not.toMatch(/USD/);
           expect(text).not.toContain('π');
-          await page.close();
+          await ctx.close();
 
-          // expired then refreshed
-          page = await render(server, PG + '&lock=2', 'live');
-          await page.waitForSelector('[data-sandbox-quote][data-state="live"]');
-          await page.waitForSelector('[data-checkout-price-hero][data-lock-phase="expired"]', { timeout: 6000 });
-          text = await auditText(page);
+          ctx = await render(server, PG + '&lock=2', 'live');
+          await ctx.page.waitForSelector('[data-sandbox-quote][data-state="live"]');
+          await ctx.page.waitForSelector('[data-checkout-price-hero][data-lock-phase="expired"]', 6000);
+          text = await auditText(ctx.page);
           expect(text).not.toContain('$');
           expect(text).not.toMatch(/USD/);
-          await page.click('#sandbox-refresh-cta');
-          await page.waitForSelector('[data-sandbox-quote][data-state="live"]');
-          await page.waitForFunction(() => (globalThis as any).document.querySelector('[data-checkout-price-hero]')?.getAttribute('data-lock-phase') !== 'expired');
-          text = await auditText(page);
+          await ctx.page.click('#sandbox-refresh-cta');
+          await ctx.page.waitForSelector('[data-sandbox-quote][data-state="live"]');
+          await ctx.page.waitForFunction(() => (globalThis as any).document.querySelector('[data-checkout-price-hero]')?.getAttribute('data-lock-phase') !== 'expired');
+          text = await auditText(ctx.page);
           expect(text).not.toContain('$');
           expect(text).not.toMatch(/USD/);
           expect(text).not.toContain('π');
-          // pay confirmation feedback
-          await page.click('#sandbox-send');
-          text = await auditText(page);
+          await ctx.page.click('#sandbox-send');
+          text = await auditText(ctx.page);
           expect(text).toContain('Sandbox Preview: this is where Pi Wallet would open');
           expect(text).not.toContain('$');
-          await page.close();
+          await ctx.close();
 
-          // unavailable
-          page = await render(server, PG, 'fail');
-          await page.waitForSelector('[data-sandbox-quote][data-state="unavailable"]');
-          text = await auditText(page);
+          ctx = await render(server, PG, 'fail');
+          await ctx.page.waitForSelector('[data-sandbox-quote][data-state="unavailable"]');
+          text = await auditText(ctx.page);
           expect(text).toContain('Quote unavailable');
           expect(text).not.toContain('$');
           expect(text).not.toMatch(/USD/);
-          await page.close();
+          await ctx.close();
 
-          // invalid amount notice
-          page = await render(server, INVALID, 'live');
-          await page.waitForSelector('[data-sandbox-quote][data-state="live"]');
-          text = await auditText(page);
+          ctx = await render(server, INVALID, 'live');
+          await ctx.page.waitForSelector('[data-sandbox-quote][data-state="live"]');
+          text = await auditText(ctx.page);
           expect(text).toContain(SANDBOX_INVALID_AMOUNT_NOTICE);
           expect(text).not.toContain('$');
           expect(text).not.toMatch(/USD/);
-          await page.close();
+          await ctx.close();
         }, 90000);
       }
 
       it('blocks Pay when the wall-clock deadline passed even if the interval timer never fired', async () => {
-        const html = (await request(app).get(PG)).text;
-        const js = (await request(app).get('/sandbox-preview.js')).text;
-        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-        await page.addInitScript(() => {
-          const w = globalThis as any;
+        const init = `(() => {
           const realNow = Date.now.bind(Date);
-          w.__shift = 0;
-          Date.now = () => realNow() + w.__shift;
-          // Throttled background tab: the countdown interval never fires.
-          w.setInterval = () => 0;
-        });
-        await page.route('**/*', (r) => {
-          const u = new URL(r.request().url());
-          if (u.pathname === '/sandbox-preview.js') return r.fulfill({ status: 200, contentType: 'application/javascript', body: js });
-          if (u.pathname === '/v1/dashboard/price') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ piUsdRate: 0.5, source: 'median(gateio,okx)' }) });
-          if (u.pathname === '/checkout') return r.fulfill({ status: 200, contentType: 'text/html', body: html });
-          return r.fulfill({ status: 404, body: '' });
-        });
-        await page.goto('https://pegpay.test' + PG, { waitUntil: 'load' });
-        await page.waitForSelector('[data-sandbox-quote][data-state="live"]');
-        await page.evaluate(() => { (globalThis as any).__shift = 120000; });
-        await page.click('#sandbox-send');
-        const phase = await page.getAttribute('[data-checkout-price-hero]', 'data-lock-phase');
+          window.__shift = 0;
+          Date.now = () => realNow() + window.__shift;
+          window.setInterval = () => 0;
+        })();`;
+        const ctx = await render('express', PG, 'live', init);
+        await ctx.page.waitForSelector('[data-sandbox-quote][data-state="live"]');
+        await ctx.page.evaluate('window.__shift = 120000');
+        await ctx.page.click('#sandbox-send');
+        const phase = await ctx.page.evaluate<string>("document.querySelector('[data-checkout-price-hero]').getAttribute('data-lock-phase')");
         expect(phase).toBe('expired');
-        expect(await page.locator('#sandbox-feedback').isVisible()).toBe(false);
-        await page.close();
+        const visible = await ctx.page.evaluate<boolean>("(() => { const el = document.getElementById('sandbox-feedback'); return !!el && !el.hidden && getComputedStyle(el).display !== 'none'; })()");
+        expect(visible).toBe(false);
+        await ctx.close();
       }, 60000);
     });
   });
