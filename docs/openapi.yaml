@@ -83,7 +83,21 @@ paths:
                   description: Optional product slug to associate with this quote
       responses:
         '201':
-          description: Quote created
+          description: Quote created. The usdAmount and piUsdRate response fields are deprecated; they stay for one minor version and will be removed in the next major version. The Pi fields, including piAmount, are the source of truth.
+          headers:
+            Deprecation:
+              description: Indicates that the quote response contains deprecated fields since 2027-01-02 00:00 UTC (RFC 9745).
+              schema:
+                type: string
+                example: '@1798848000'
+            Link:
+              description: Link to the deprecation documentation.
+              schema:
+                type: string
+            Warning:
+              description: Warns that the Pi fields are the source of truth.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -582,13 +596,15 @@ components:
           format: uuid
         usdAmount:
           type: number
-          description: USD amount requested
+          deprecated: true
+          description: USD amount requested. Deprecated; stays for one minor version and will be removed in the next major version. The Pi fields, including piAmount, are the source of truth.
         piAmount:
           type: number
           description: Pi amount to collect (ceiling-rounded to 6dp, includes buffer)
         piUsdRate:
           type: number
-          description: Pi/USD rate used at quote time
+          deprecated: true
+          description: Pi/USD rate used at quote time. Deprecated; stays for one minor version and will be removed in the next major version. The Pi fields, including piAmount, are the source of truth.
         buffer:
           type: number
           description: Buffer factor applied (e.g. 0.04 = 4%)
