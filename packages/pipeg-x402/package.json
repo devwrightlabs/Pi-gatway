@@ -1,6 +1,6 @@
 {
   "name": "@devwrightlabs/pipeg-x402",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "HTTP 402 Payment Required middleware for programmatic & AI-agent Pi micro-payments via PegPay",
   "type": "module",
   "main": "./src/index.ts",

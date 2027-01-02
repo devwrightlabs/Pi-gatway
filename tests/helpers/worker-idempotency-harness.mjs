@@ -84,7 +84,7 @@ for (const [name, raw] of Object.entries(invalid)) {
 }
 out.invalidNewKey = await call('POST', '/v1/charges', '{}', { 'Idempotency-Key': 'key-invalid' });
 
-out.nonStringConflict = await charge('key-1', [out.quotes.first]);
+out.nonStringConflict = await charge('key-1', 12345);
 
 db.prepare("UPDATE quotes SET expires_at = ? WHERE id = ?").run(Date.now() - 1000, out.quotes.first);
 out.retryAfterExpiry = await charge('key-1', out.quotes.first);
@@ -92,5 +92,16 @@ out.retryAfterExpiry = await charge('key-1', out.quotes.first);
 out.newKey = await charge('key-2', out.quotes.second);
 out.otherMerchant = await charge('key-1', out.quotes.otherMerchant, 'm2');
 out.charges = db.prepare('SELECT id, merchant_id, quote_id, idempotency_key FROM charges ORDER BY rowid').all();
+// Worker lookup converts quoteId to a string, so a numeric ID can create a charge.
+for (const id of ['12345', '67890']) {
+  db.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES (?, 'm1', 10, 20.4, 0.5, 0.02, 'median-test', 'pending', ?, ?)")
+    .run(id, Date.now() + 60000, Date.now());
+}
+out.numericCreated = await charge('numeric-key', 12345);
+out.numericRetry = await charge('numeric-key', 12345);
+out.numericStringRetry = await charge('numeric-key', '12345');
+out.numericConflict = await charge('numeric-key', 67890);
+out.numericConflictQuoteStatus = db.prepare("SELECT status FROM quotes WHERE id = '67890'").get().status;
+
 db.close();
 process.stdout.write(JSON.stringify(out) + '\n');

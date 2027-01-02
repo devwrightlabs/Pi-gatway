@@ -4,6 +4,9 @@ import request from 'supertest';
 import { setupTestDb, teardownTestDb } from '../helpers/setup';
 import { createTestMerchant, createMockPriceProvider } from '../helpers/factories';
 import { createApp } from '../../src/api/app';
+import { createCharge, type CreateChargeInput } from '../../src/payment/service';
+import { DuplicateChargeError } from '../../src/payment/types';
+import { getDb } from '../../src/db';
 
 interface Result {
   status: number;
@@ -25,6 +28,11 @@ interface WorkerResults {
   invalid: Record<string, Result>;
   invalidNewKey: Result;
   nonStringConflict: Result;
+  numericCreated: Result;
+  numericRetry: Result;
+  numericStringRetry: Result;
+  numericConflict: Result;
+  numericConflictQuoteStatus: string;
   retryAfterExpiry: Result;
   newKey: Result;
   otherMerchant: Result;
@@ -77,6 +85,24 @@ describe('Worker POST /v1/charges idempotency', () => {
       status: 422,
       data: { error: { code: 'VALIDATION_ERROR', message: 'quoteId is required' } },
     });
+  });
+
+  test('numeric quoteId retries return the existing charge and a different numeric quoteId conflicts', () => {
+    expect(w.numericCreated.status).toBe(201);
+    expect(w.numericCreated.data.quoteId).toBe('12345');
+    expect(w.numericRetry).toEqual({ status: 200, data: w.numericCreated.data });
+    expect(w.numericStringRetry).toEqual({ status: 200, data: w.numericCreated.data });
+    expect(w.numericConflict).toEqual({
+      status: 409,
+      data: {
+        error: {
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: 'Charge already exists: ' + w.numericCreated.data.id,
+          details: { existingChargeId: w.numericCreated.data.id },
+        },
+      },
+    });
+    expect(w.numericConflictQuoteStatus).toBe('pending');
   });
 
   test('a new key creates a charge', () => {
@@ -145,5 +171,22 @@ describe('POST /v1/charges idempotency parity with Node', () => {
     const newKey = await charge('parity-2', { quoteId: q2 });
     expect(newKey.status).toBe(201);
     expect(newKey.body.quoteId).toBe(q2);
+  });
+  test('Node service treats an equivalent numeric quoteId as a retry', async () => {
+    const db = getDb();
+    const { merchant } = createTestMerchant();
+    const now = Date.now();
+    db.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) VALUES ('12345', ?, 10, 20.4, 0.5, 0.02, 'median-test', 'pending', ?, ?)")
+      .run(merchant.id, now + 60000, now);
+
+    const created = await createCharge({ merchantId: merchant.id, quoteId: '12345', idempotencyKey: 'node-numeric' });
+    const retry: CreateChargeInput = { merchantId: merchant.id, quoteId: '12345', idempotencyKey: 'node-numeric' };
+    Object.assign(retry, { quoteId: 12345 });
+    const repeated = await createCharge(retry);
+    expect(repeated.id).toBe(created.id);
+
+    const conflict: CreateChargeInput = { ...retry };
+    Object.assign(conflict, { quoteId: 67890 });
+    await expect(createCharge(conflict)).rejects.toBeInstanceOf(DuplicateChargeError);
   });
 });

@@ -80,7 +80,6 @@ export function pipegX402(config: PipegX402Config) {
 
     const challenge = {
       protocol: 'PiPeg-x402',
-      amountUsd: config.priceUsd,
       amountPi: quote.piAmount,
       quoteId: quote.id,
       chargeId,

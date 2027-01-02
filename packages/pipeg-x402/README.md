@@ -15,3 +15,24 @@ app.get('/api/premium-insight', pipegX402({
   res.json({ ok: true, insight: 'Unlocked via settled Pi micro-payment' });
 });
 ```
+
+## 402 challenge
+
+An unpaid request returns HTTP 402. The `paymentRequired` object in the response body and the `X-Payment-Required` header contain the same challenge. Read `amountPi` for the amount to pay, then retry with `X-Payment-Proof` set to the charge ID after payment.
+
+```json
+{
+  "error": {
+    "code": "PAYMENT_REQUIRED",
+    "message": "Settle the PegPay charge and retry with X-Payment-Proof: <chargeId>."
+  },
+  "paymentRequired": {
+    "protocol": "PiPeg-x402",
+    "amountPi": 0.51,
+    "quoteId": "QUOTE_ID",
+    "chargeId": "CHARGE_ID",
+    "payUrl": "/pay/pos/CHARGE_ID",
+    "expiresAt": 1800000000000
+  }
+}
+```

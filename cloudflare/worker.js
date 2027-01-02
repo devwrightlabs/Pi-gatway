@@ -1022,6 +1022,9 @@ const DOCS_BODY = [
   'const ok = crypto.timingSafeEqual(',
   '  Buffer.from(v1Part),',
   '  Buffer.from(expected));</pre>',
+  "  <h2 id=\"x402-docs\">6. x402 micro-payments</h2>",
+  "  <p>An unpaid x402 request returns HTTP 402. The <code>paymentRequired</code> object in the response body and the <code>X-Payment-Required</code> header contain the same challenge. Read <code>amountPi</code> for the exact amount to pay, then retry with <code>X-Payment-Proof</code> set to the charge ID after payment.</p>",
+  "  <pre>{\n  \"protocol\": \"PiPeg-x402\",\n  \"amountPi\": 0.51,\n  \"quoteId\": \"QUOTE_ID\",\n  \"chargeId\": \"CHARGE_ID\",\n  \"payUrl\": \"/pay/pos/CHARGE_ID\",\n  \"expiresAt\": 1800000000000\n}</pre>",
   '  <p>See <a href="/pricing">pricing</a> for Pure SaaS tiers (Starter Free, Pro paid in Pi, Studio paid in Pi — 0% PegPay transaction fee) and the +2% 90s quote buffer.</p>',
   '</section>',
 ].join('\n');
@@ -4143,7 +4146,7 @@ export default {
       }
 
       if (existing) {
-        if (existing.quote_id === body.quoteId) {
+        if (String(existing.quote_id) === String(body.quoteId)) {
           return json(serializeCharge(existing, 0), 200);
         }
         return errJson(
@@ -5478,7 +5481,7 @@ export default {
       if (auth.error) return auth.error;
       const proof = (request.headers.get("X-Payment-Proof") || "").trim();
       if (proof) {
-        const ch = await env.DB.prepare("SELECT id, status, entitlement_granted, usd_amount, pi_amount_paid FROM charges WHERE id = ? AND merchant_id = ?").bind(proof, auth.merchant.id).first();
+        const ch = await env.DB.prepare("SELECT id, status, entitlement_granted FROM charges WHERE id = ? AND merchant_id = ?").bind(proof, auth.merchant.id).first();
         if (ch && ch.status === "completed" && Number(ch.entitlement_granted) === 1) {
           return json({ ok: true, protocol: "PiPeg-x402", message: "Payment verified! Resource unlocked.", chargeId: ch.id }, 200, { "X-Payment-Settled": "true" });
         }
@@ -5495,7 +5498,7 @@ export default {
         env.DB.prepare("INSERT INTO charges (id, merchant_id, quote_id, idempotency_key, product_ref, usd_amount, pi_amount_quoted, pi_usd_rate, status, created_at) VALUES (?,?,?,?,'x402',?,?,?,'pending',?)")
           .bind(chargeId, auth.merchant.id, quoteId, "x402-" + chargeId, 0.25, piAmount, price.piUsdRate, now),
       ]);
-      const challenge = { protocol: "PiPeg-x402", amountUsd: 0.25, amountPi: piAmount, quoteId, chargeId, payUrl: `/pay/pos/${chargeId}`, expiresAt: now + QUOTE_TTL_MS };
+      const challenge = { protocol: "PiPeg-x402", amountPi: piAmount, quoteId, chargeId, payUrl: `/pay/pos/${chargeId}`, expiresAt: now + QUOTE_TTL_MS };
       return json({ error: { code: "PAYMENT_REQUIRED", message: "Pay and retry with X-Payment-Proof: <chargeId>" }, paymentRequired: challenge }, 402, {
         "WWW-Authenticate": "PiPeg-x402",
         "X-Payment-Required": JSON.stringify(challenge),

@@ -23,15 +23,12 @@ export interface X402VerificationResult {
   settled: boolean;
   reason?: string;
   chargeId?: string;
-  usdAmount?: number;
   piAmountPaid?: number;
 }
 
 export interface X402Challenge {
   protocol: 'PiPeg-x402';
-  amountUsd: number;
   amountPi: number;
-  piUsdRate: number;
   quoteId: string;
   chargeId: string;
   payUrl: string;
@@ -43,7 +40,7 @@ function verifyChargeInDb(chargeId: string, merchantId: string): X402Verificatio
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT id, merchant_id, status, entitlement_granted, usd_amount, pi_amount_paid
+      `SELECT id, merchant_id, status, entitlement_granted, pi_amount_paid
          FROM charges
         WHERE id=? AND merchant_id=?`,
     )
@@ -53,7 +50,6 @@ function verifyChargeInDb(chargeId: string, merchantId: string): X402Verificatio
         merchant_id: string;
         status: string;
         entitlement_granted: number;
-        usd_amount: number;
         pi_amount_paid: number | null;
       }
     | undefined;
@@ -67,7 +63,6 @@ function verifyChargeInDb(chargeId: string, merchantId: string): X402Verificatio
   return {
     settled: true,
     chargeId: row.id,
-    usdAmount: row.usd_amount,
     piAmountPaid: row.pi_amount_paid ?? 0,
   };
 }
@@ -122,9 +117,7 @@ export async function createX402Challenge(params: {
   const payUrl = `${(params.apiBase ?? '').replace(/\/+$/, '')}/pay/pos/${chargeId}`;
   return {
     protocol: 'PiPeg-x402',
-    amountUsd: params.priceUsd,
     amountPi: piAmount,
-    piUsdRate: price.piUsdRate,
     quoteId,
     chargeId,
     payUrl,

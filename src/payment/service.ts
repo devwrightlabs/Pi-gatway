@@ -47,7 +47,7 @@ export async function createCharge(input: CreateChargeInput): Promise<Charge> {
     .get(input.merchantId, input.idempotencyKey) as DbCharge | undefined;
 
   if (existing) {
-    if (existing.quote_id === input.quoteId) {
+    if (String(existing.quote_id) === String(input.quoteId)) {
       // True retry of identical request — return existing charge idempotently
       return rowToCharge(existing);
     }
