@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
-import { chromium } from 'playwright-core';
+import { launchChrome, serveCheckout } from './cdp-chrome';
 import { createApp } from '../../src/api/app';
 import { checkoutPreviewBody, SANDBOX_PREVIEW_JS } from '../../src/api/routes/public-pages';
 
@@ -64,42 +64,32 @@ describe('PegPay craft polish (pinned checkout pay bar, docs copy)', () => {
 
   it('shows the Pay confirmation inside the pinned bar, fully in the 390x844 viewport and not covered', async () => {
     const app = createApp();
-    const html = (await request(app).get('/checkout?merchant=Demo+Coffee+Co.&item=Iced+Latte&usd=8.50')).text;
+    const route = '/checkout?merchant=Demo+Coffee+Co.&item=Iced+Latte&usd=8.50';
+    const html = (await request(app).get(route)).text;
     const js = (await request(app).get('/sandbox-preview.js')).text;
     expect(html).toContain('id="sandbox-feedback"');
     expect(html.indexOf('data-checkout-paybar')).toBeLessThan(html.indexOf('id="sandbox-feedback"'));
     expect(html).toContain('aria-live="polite"');
-    const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
+    const srv = await serveCheckout({ html, js, price: 'live' });
+    const page = await launchChrome({ width: 390, height: 844 });
     try {
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-      await page.route('**/*', (r) => {
-        const u = new URL(r.request().url());
-        if (u.pathname === '/sandbox-preview.js') return r.fulfill({ status: 200, contentType: 'application/javascript', body: js });
-        if (u.pathname === '/v1/dashboard/price') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ piUsdRate: 0.5, source: 'median(gateio,okx)' }) });
-        if (u.pathname === '/checkout') return r.fulfill({ status: 200, contentType: 'text/html', body: html });
-        return r.fulfill({ status: 404, body: '' });
-      });
-      await page.goto('https://pegpay.test/checkout?merchant=Demo+Coffee+Co.&item=Iced+Latte&usd=8.50', { waitUntil: 'load' });
+      await page.goto(srv.url + route);
       await page.waitForSelector('[data-sandbox-quote][data-state="live"]');
       await page.click('#sandbox-send');
-      const feedback = page.locator('#sandbox-feedback');
-      await feedback.waitFor({ state: 'visible' });
-      expect(await feedback.getAttribute('aria-live')).toBe('polite');
-      const box = await feedback.boundingBox();
-      const bar = await page.locator('[data-checkout-paybar]').boundingBox();
-      expect(box).not.toBeNull();
-      expect(bar).not.toBeNull();
-      expect(box!.x).toBeGreaterThanOrEqual(0);
-      expect(box!.y).toBeGreaterThanOrEqual(0);
-      expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-      expect(box!.y + box!.height).toBeLessThanOrEqual(844);
-      const insideBar = box!.y >= bar!.y - 0.5 && box!.y + box!.height <= bar!.y + bar!.height + 0.5;
-      const aboveBar = box!.y + box!.height <= bar!.y + 0.5;
-      expect(insideBar || aboveBar).toBe(true);
-      const covered = await page.evaluate(() => {
+      await page.waitForFunction(() => {
         const el = (globalThis as any).document.getElementById('sandbox-feedback');
+        return !!el && !el.hidden && (globalThis as any).getComputedStyle(el).display !== 'none';
+      });
+      const result = await page.evaluate<{
+        ariaLive: string | null;
+        box: { x: number; y: number; width: number; height: number };
+        bar: { x: number; y: number; width: number; height: number };
+        covered: boolean;
+      }>(`(() => {
+        const el = document.getElementById('sandbox-feedback');
+        const bar = document.querySelector('[data-checkout-paybar]');
         const r = el.getBoundingClientRect();
-        // Inset past the rounded corners; a corner sample can hit the bar behind the radius.
+        const b = bar.getBoundingClientRect();
         const pts = [
           [r.left + 16, r.top + 12],
           [r.right - 16, r.top + 12],
@@ -107,14 +97,29 @@ describe('PegPay craft polish (pinned checkout pay bar, docs copy)', () => {
           [r.right - 16, r.bottom - 12],
           [r.left + r.width / 2, r.top + r.height / 2],
         ];
-        return pts.some(([x, y]) => {
-          const hit = (globalThis as any).document.elementFromPoint(x, y);
+        const covered = pts.some(([x, y]) => {
+          const hit = document.elementFromPoint(x, y);
           return !hit || !(hit === el || el.contains(hit));
         });
-      });
-      expect(covered).toBe(false);
+        return {
+          ariaLive: el.getAttribute('aria-live'),
+          box: { x: r.x, y: r.y, width: r.width, height: r.height },
+          bar: { x: b.x, y: b.y, width: b.width, height: b.height },
+          covered,
+        };
+      })()`);
+      expect(result.ariaLive).toBe('polite');
+      expect(result.box.x).toBeGreaterThanOrEqual(0);
+      expect(result.box.y).toBeGreaterThanOrEqual(0);
+      expect(result.box.x + result.box.width).toBeLessThanOrEqual(390);
+      expect(result.box.y + result.box.height).toBeLessThanOrEqual(844);
+      const insideBar = result.box.y >= result.bar.y - 0.5 && result.box.y + result.box.height <= result.bar.y + result.bar.height + 0.5;
+      const aboveBar = result.box.y + result.box.height <= result.bar.y + 0.5;
+      expect(insideBar || aboveBar).toBe(true);
+      expect(result.covered).toBe(false);
     } finally {
-      await browser.close();
+      await page.close();
+      await srv.close();
     }
   }, 60000);
 });
