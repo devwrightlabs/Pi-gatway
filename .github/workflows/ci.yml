@@ -38,4 +38,4 @@ jobs:
         run: npm test
 
       - name: Syntax-check Cloudflare Worker sources
-        run: node --check cloudflare/worker.js && node --check cloudflare/assets.js
+        run: node --check cloudflare/worker.js && node --check cloudflare/assets.js && node --check cloudflare/pages/shared.mjs && node --check cloudflare/pages/proxy.mjs && node --check cloudflare/pages/build.mjs
