@@ -130,7 +130,8 @@ export function buildPages(mode, output, { prebuilt = false } = {}) {
   const lines = [
     '/*',
     '  Cache-Control: no-store',
-    '  X-Content-Type-Options: nosniff'
+    '  X-Content-Type-Options: nosniff',
+    "  Content-Security-Policy: frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com"
   ];
   if (mode === 'maintenance') {
     lines.push('  X-PegPay-Maintenance: 1', '  X-Robots-Tag: noindex', '  Retry-After: 60');

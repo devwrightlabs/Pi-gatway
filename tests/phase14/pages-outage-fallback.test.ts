@@ -22,6 +22,8 @@ interface Data {
     maintenanceError: string;
     maintenanceRedirects: string;
     maintenanceHeaders: string;
+    restoreHeaders: string;
+    frameOptionsFiles: string[];
     restoreRedirects: string;
     restoreRoutes: unknown;
     currentAssets: string[];
@@ -140,4 +142,24 @@ test('restore package contains the proxy and the exact current client build', ()
   expect(p.restore.join('\n')).not.toContain('LyTei6wB');
   expect(p.restoreRoutes).toEqual({ version: 1, include: ['/*'], exclude: [] });
   expect(p.refused).toBe(true);
+});
+
+test.each(['maintenance', 'restore'] as const)('%s package restricts framing to PegPay and Pi hosts', (mode) => {
+  const headers = data.packages[mode === 'maintenance' ? 'maintenanceHeaders' : 'restoreHeaders'];
+  const globalBlock = headers.split('\n\n')[0].split('\n');
+  expect(globalBlock[0]).toBe('/*');
+  expect(globalBlock).toContain("  Content-Security-Policy: frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com");
+  expect(globalBlock).toContain('  Cache-Control: no-store');
+  expect(globalBlock).toContain('  X-Content-Type-Options: nosniff');
+  expect(headers.toLowerCase()).not.toContain('x-frame-options');
+  expect(data.packages.frameOptionsFiles).toEqual([]);
+  if (mode === 'restore') {
+    expect(headers).toContain('/assets/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable');
+  }
+});
+
+test('proxy maintenance pages use the same framing restrictions', () => {
+  const entry = data.results['500']!.entries.find((item) => item.route === '/')!;
+  expect(entry.headers['content-security-policy']).toContain("frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com");
+  expect(entry.headers['x-frame-options']).toBeUndefined();
 });

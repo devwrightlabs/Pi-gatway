@@ -132,6 +132,11 @@ try {
       maintenanceError: read(maintenance, 'maintenance-error.json'),
       maintenanceRedirects: read(maintenance, '_redirects'),
       maintenanceHeaders: read(maintenance, '_headers'),
+      restoreHeaders: read(restore, '_headers'),
+      frameOptionsFiles: [
+        ...maintenanceBuild.files.filter(f => read(maintenance, f).toLowerCase().includes('x-frame-options')).map(f => 'maintenance/' + f),
+        ...restoreBuild.files.filter(f => f === '_headers' && read(restore, f).toLowerCase().includes('x-frame-options')).map(f => 'restore/' + f)
+      ],
       restoreRedirects: read(restore, '_redirects'),
       restoreRoutes: JSON.parse(read(restore, '_routes.json')),
       currentAssets: Object.keys(ASSETS).map(x => x.slice(1)),

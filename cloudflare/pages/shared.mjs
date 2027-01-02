@@ -5,7 +5,7 @@ export const UNAVAILABLE_BODY = JSON.stringify({
   }
 });
 
-export const MAINTENANCE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+export const MAINTENANCE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://*.pinet.com https://*.minepi.com https://*.piappengine.com https://*.staging.piappengine.com";
 
 export const MAINTENANCE_HTML = [
   '<!doctype html>',
