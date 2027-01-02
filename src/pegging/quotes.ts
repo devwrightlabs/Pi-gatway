@@ -18,6 +18,7 @@ export interface CreateQuoteInput {
   piAmount?: number;
   productId?: string;
   bufferOverride?: number;
+  assertOwnership?: () => void;
 }
 
 export async function createQuote(input: CreateQuoteInput): Promise<Quote> {
@@ -51,6 +52,7 @@ export async function createQuote(input: CreateQuoteInput): Promise<Quote> {
   };
 
   const db = getDb();
+  input.assertOwnership?.();
   db.prepare(
     `INSERT INTO quotes
        (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate,
