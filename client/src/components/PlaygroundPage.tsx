@@ -169,7 +169,7 @@ async function renderPosCard(opts: { merchant: string; item: string; usd: number
   ctx.font = '700 52px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
   ctx.fillText('PegPay', W / 2, 78);
   ctx.font = '500 24px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('Stable-price Pi checkout', W / 2, 118);
+  ctx.fillText('Pi quotes locked at checkout', W / 2, 118);
 
   ctx.fillStyle = '#0F172A';
   ctx.font = '700 44px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';

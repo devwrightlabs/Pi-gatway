@@ -845,9 +845,9 @@ const SITE_ORIGIN = 'https://pi-gateway-app.pages.dev';
 
 /** Per-page SEO descriptions for the static shell pages (keyed by the shell title). */
 const PUBLIC_PAGE_SEO = {
-  'Pricing': { path: '/pricing', description: 'PegPay pricing for Pi Network merchants: lock a stable price in Pi, with a 0% PegPay transaction fee and payments that settle directly to the merchant app wallet.' },
-  'Docs & Quickstart': { path: '/docs', description: 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
-  'Sandbox Checkout Preview': { path: '/checkout', description: 'Preview the PegPay sandbox checkout: see how a stable price is locked in Pi with a 0% PegPay transaction fee before going live.' },
+  'Pricing': { path: '/pricing', description: 'PegPay pricing for Pi Network merchants: Pi quotes locked at checkout, with a 0% PegPay transaction fee and payments that settle directly to the merchant app wallet.' },
+  'Docs & Quickstart': { path: '/docs', description: 'PegPay docs and quickstart: Pi quotes locked at checkout, with integration through the REST API, SDK drop-in, webhooks, and sandbox preview.' },
+  'Sandbox Checkout Preview': { path: '/checkout', description: 'Preview the PegPay sandbox checkout: see Pi quotes locked at checkout with a 0% PegPay transaction fee before going live.' },
   'Refund Policy': { path: '/refund', description: 'PegPay refund policy for Pi Network merchant payments.' },
   'Terms of Service': { path: '/terms', description: 'PegPay terms of service for merchants using dollar-pegged Pi checkout.' },
   'Privacy Policy': { path: '/privacy', description: 'PegPay privacy policy for merchants and customers using dollar-pegged Pi checkout.' },
@@ -856,7 +856,7 @@ const PUBLIC_PAGE_SEO = {
 
 /** Description, Open Graph, Twitter card, canonical, and manifest tags for a static shell page. */
 function publicPageSeoTags(title) {
-  const seo = PUBLIC_PAGE_SEO[title] ?? { path: null, description: 'PegPay is a pure SaaS checkout and SDK for Pi Network merchants: lock a dollar price in Pi, with a 0% PegPay transaction fee.' };
+  const seo = PUBLIC_PAGE_SEO[title] ?? { path: null, description: '' };
   const fullTitle = escapeHtml(title + ' — PegPay (DevWright Labs)');
   const desc = escapeHtml(seo.description);
   const image = SITE_ORIGIN + '/og-pegpay-v2.png';
@@ -983,7 +983,7 @@ const PRICING_BODY = [
 ].join('\n');
 const DOCS_BODY = [
   '<h1>Quickstart &amp; SDK docs</h1>',
-  '<p class="lead">Accept stable-price Pi payments from your site or app in a few steps.</p>',
+  '<p class="lead">Pi quotes locked at checkout: accept payments from your site or app in a few steps.</p>',
   '<p><a href="/playground">Open the PegPay Playground</a> — build a live checkout link and printable POS QR, copy an embed snippet, and test webhook signatures without signing in.</p>',
   DOCS_DROPIN_HTML,
   '<section class="card">',
@@ -1501,11 +1501,11 @@ function spaRouteTitle(pathname) {
     if (/^\/subscribe\/[^/]+$/.test(p)) return 'Subscribe with Pi — PegPay';
     if (/^\/invoice\/[^/]+$/.test(p)) return 'Invoice — PegPay';
     if (/^\/receipt\/[^/]+$/.test(p)) return 'Payment Receipt — PegPay';
-    return 'PegPay — Stable-Price Pi Payments';
+    return 'PegPay — Pi quotes locked at checkout';
 }
 /** Route-specific description + social meta for the SPA routes /pos and /support. */
 const SPA_ROUTE_SEO = {
-  '/docs': { description: 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.' },
+  '/docs': { description: 'PegPay docs and quickstart: Pi quotes locked at checkout, with integration through the REST API, SDK drop-in, webhooks, and sandbox preview.' },
   '/playground': { description: 'PegPay Playground: build a live Pi checkout link and printable POS QR card, copy a Drop-in SDK embed snippet, and simulate and verify PegPay webhook HMAC signatures — no sign-in required.' },
   '/pos': { description: 'PegPay Point of Sale: sign in with Pi to take counter payments with a live price-locked Pi QR code and check offline receipts for your shop.' },
   '/support': { description: 'PegPay Help & Support: open a support ticket about a Pi payment, report a bug, track your tickets, or suggest and upvote features on the feature board.' },
@@ -1532,7 +1532,7 @@ function withSpaRouteSeo(html, pathname) {
   return out;
 }
 
-const DEFAULT_SPA_TITLE = '<title>PegPay — Stable-Price Pi Payments</title>';
+const DEFAULT_SPA_TITLE = '<title>PegPay — Pi quotes locked at checkout</title>';
 /** Replace the SPA shell's default <title> with the route-specific title. */
 function withSpaRouteTitle(html, pathname) {
     const title = spaRouteTitle(pathname);
