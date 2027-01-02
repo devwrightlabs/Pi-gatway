@@ -912,7 +912,7 @@ router.post(
     const origin = req.headers.host ? `${req.protocol}://${req.headers.host}` : 'https://pi-gateway-app.pages.dev';
     const shareUrl = `${origin}${sharePath}`;
     const dueLabel = new Date(existing.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const shareText = `Hi ${existing.customer_handle} — quick reminder for "${existing.title}" (${Number(existing.usd_amount).toFixed(2)} USD, due ${dueLabel}). Pay securely in Pi with a 90s locked rate: ${shareUrl}`;
+    const shareText = `Hi ${existing.customer_handle} — quick reminder for "${existing.title}" (due ${dueLabel}). Pay securely in Pi with a 90s locked rate: ${shareUrl}`;
 
     res.json({
       invoice: { ...updated, last_reminded_at: now },

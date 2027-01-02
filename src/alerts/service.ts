@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { formatExactPi } from '../../cloudflare/pi-format.js';
 import { getDb, nowMs } from '../db';
 import { validateWebhookUrl } from '../webhooks/ssrf';
 import { alertChannelVaultAad, decryptVaultSecret, isEncryptedVaultValue } from '../merchants/pi-vault';
@@ -44,8 +45,8 @@ export function formatTelegramPaymentAlert(event: MerchantAlertInput, chatId = '
     `*PegPay [${badge}] — ${event.title}*`,
     event.message,
   ];
-  if (typeof event.usdAmount === 'number') {
-    lines.push(`Amount: *$${event.usdAmount.toFixed(2)} USD*` + (typeof event.piAmount === 'number' ? ` (${event.piAmount.toFixed(4)} π)` : ''));
+  if (typeof event.piAmount === 'number') {
+    lines.push(`Amount: *${formatExactPi(event.piAmount)} Pi*`);
   }
   if (event.customerHandle) lines.push('Customer: `' + event.customerHandle + '`');
   if (event.chargeId) lines.push('Charge: `' + event.chargeId + '`');
@@ -65,11 +66,8 @@ export function formatDiscordPaymentAlert(event: MerchantAlertInput): DiscordPay
         ? 0x0f6b70
         : 0x047857;
   const fields: Array<{ name: string; value: string; inline: boolean }> = [];
-  if (typeof event.usdAmount === 'number') {
-    fields.push({ name: 'USD Amount', value: `$${event.usdAmount.toFixed(2)}`, inline: true });
-  }
   if (typeof event.piAmount === 'number') {
-    fields.push({ name: 'Pi Amount', value: `${event.piAmount.toFixed(4)} π`, inline: true });
+    fields.push({ name: 'Pi Amount', value: `${formatExactPi(event.piAmount)} Pi`, inline: true });
   }
   fields.push({ name: 'Mode', value: (event.mode ?? 'test').toUpperCase(), inline: true });
   if (event.customerHandle) {

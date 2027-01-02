@@ -295,11 +295,11 @@ describe('Phase 7 — Pi Gateway (PiPeg) v3 Platform Features & P0 Audit Fixes',
       const tg = formatTelegramPaymentAlert({ eventType: 'charge.completed', title: 'Paid', message: 'Order #42', usdAmount: 20, piAmount: 363.64, mode: 'test' }, '99999');
       expect(tg.parse_mode).toBe('Markdown');
       expect(tg.chat_id).toBe('99999');
-      expect(tg.text).toContain('$20.00 USD');
+      expect(tg.text).toContain('Amount: *363.64 Pi*');
 
       const dc = formatDiscordPaymentAlert({ eventType: 'charge.completed', title: 'Paid', message: 'Order #42', usdAmount: 20, piAmount: 363.64, mode: 'test' });
       expect(dc.embeds[0].title).toBe('Paid');
-      expect(dc.embeds[0].fields.some((f) => f.name === 'USD Amount')).toBe(true);
+      expect(dc.embeds[0].fields.some((f) => f.name === 'Pi Amount' && f.value === '363.64 Pi')).toBe(true);
 
       // SSRF blocked for Discord channel
       const badCh = await request(app)
