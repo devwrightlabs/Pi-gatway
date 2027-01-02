@@ -1002,7 +1002,7 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
 
                 <p className="text-[14px] text-[#475569] leading-relaxed px-1">
                   You&apos;re sending <strong className="text-[#0F172A]">{formatPi2(data.quotePreview.totalPi)} Pi</strong> to{' '}
-                  <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>. You&apos;ll confirm it in your Pi Wallet.
+                  <strong className="text-[#0F172A]">{data.invoice.merchantName}</strong>{data.invoice.merchantName.endsWith('.') ? '' : '.'} You&apos;ll confirm it in your Pi Wallet.
                 </p>
 
                 {(invStepMsg || statusMsg) && (

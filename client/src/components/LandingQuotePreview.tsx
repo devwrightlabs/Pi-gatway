@@ -16,16 +16,16 @@ export type QuoteAmountState =
   | { kind: 'empty' }
   | { kind: 'invalid'; note: string };
 
-/** Parse the custom USD input safely: never yields NaN, clamps to [$0.01, $10,000]. */
+/** Parse the custom price input safely: never yields NaN, clamps to [0.01, 10,000]. */
 export function parseQuoteAmount(raw: string): QuoteAmountState {
   const cleaned = raw.replace(/[$,\s]/g, '');
   if (!cleaned) return { kind: 'empty' };
-  if (!/^\d*\.?\d*$/.test(cleaned) || cleaned === '.') return { kind: 'invalid', note: 'Enter a USD amount like 25 or 42.50.' };
+  if (!/^\d*\.?\d*$/.test(cleaned) || cleaned === '.') return { kind: 'invalid', note: 'Enter a price like 25 or 42.50.' };
   const n = Number(cleaned);
-  if (!isFinite(n)) return { kind: 'invalid', note: 'Enter a USD amount like 25 or 42.50.' };
-  if (n <= 0) return { kind: 'invalid', note: 'Enter an amount of at least $0.01.' };
-  if (n < QUOTE_PREVIEW_MIN_USD) return { kind: 'ok', usd: QUOTE_PREVIEW_MIN_USD, note: 'Minimum $0.01 — showing $0.01.' };
-  if (n > QUOTE_PREVIEW_MAX_USD) return { kind: 'ok', usd: QUOTE_PREVIEW_MAX_USD, note: 'Maximum $10,000 — showing $10,000.00.' };
+  if (!isFinite(n)) return { kind: 'invalid', note: 'Enter a price like 25 or 42.50.' };
+  if (n <= 0) return { kind: 'invalid', note: 'Enter a price of at least 0.01.' };
+  if (n < QUOTE_PREVIEW_MIN_USD) return { kind: 'ok', usd: QUOTE_PREVIEW_MIN_USD, note: 'Minimum price is 0.01 — showing 0.01.' };
+  if (n > QUOTE_PREVIEW_MAX_USD) return { kind: 'ok', usd: QUOTE_PREVIEW_MAX_USD, note: 'Maximum price is 10,000 — showing 10,000.00.' };
   return { kind: 'ok', usd: Math.round(n * 100) / 100, note: null };
 }
 
@@ -87,12 +87,11 @@ export const LandingQuotePreview: React.FC = () => {
   // CTO two-way door: the default $10.00 sample keeps its "Artisan Coffee Box" title;
   // any other amount (or an empty/invalid entry) shows the neutral "Sample Checkout" title.
   const itemTitle = usd !== null && Math.abs(usd - 10) < 0.0001 ? 'Artisan Coffee Box' : 'Sample Checkout';
-  const usdLabel = usd !== null ? '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
   const inputInvalid = parsed.kind !== 'ok';
   const activePreset = usd !== null ? PRESETS.find((p) => Math.abs(p - usd) < 0.0001) : undefined;
   const hint =
     parsed.kind === 'empty'
-      ? 'Enter a USD amount ($0.01 – $10,000) to preview a quote.'
+      ? 'Enter a price from 0.01 to 10,000 to preview a Pi quote.'
       : parsed.kind === 'invalid'
         ? parsed.note
         : parsed.note;
@@ -101,11 +100,10 @@ export const LandingQuotePreview: React.FC = () => {
     <section aria-label="Live quote preview" data-quote-preview className="rounded-2xl bg-[var(--pp-bg-warm)] border border-[var(--pp-bg-warm-border)] p-4 space-y-3">
       <div>
         <label htmlFor="landing-quote-usd" className="block text-[13px] font-semibold text-[var(--pp-ink-secondary)] mb-1.5">
-          Try a USD amount
+          Try a sample price
         </label>
         <div className="flex items-stretch gap-2">
           <div className="relative flex-1 min-w-0">
-            <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-[16px] font-semibold text-[var(--pp-ink-secondary)]">$</span>
             <input
               id="landing-quote-usd"
               data-quote-amount-input
@@ -119,7 +117,7 @@ export const LandingQuotePreview: React.FC = () => {
               aria-describedby="landing-quote-hint"
               aria-invalid={inputInvalid || undefined}
               className={
-                'w-full min-h-[44px] h-11 pl-7 pr-3 rounded-xl border text-[16px] font-semibold text-[var(--pp-ink-primary)] tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-offset-1 ' +
+                'w-full min-h-[44px] h-11 pl-3 pr-3 rounded-xl border text-[16px] font-semibold text-[var(--pp-ink-primary)] tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-offset-1 ' +
                 (inputInvalid
                   ? 'bg-[#FEF2F2] border-[#DC2626] focus:border-[#DC2626] focus-visible:ring-[#FECACA]'
                   : 'bg-white border-[var(--pp-bg-warm-border)] focus:border-[var(--pp-accent-teal)] focus-visible:ring-[var(--pp-accent-teal)]')
@@ -133,7 +131,7 @@ export const LandingQuotePreview: React.FC = () => {
                 type="button"
                 data-quote-preset={p}
                 aria-pressed={activePreset === p}
-                aria-label={'Preview $' + p}
+                aria-label={'Preview price ' + p}
                 onClick={() => setRaw(p.toFixed(2))}
                 className={
                   'min-h-[44px] min-w-[48px] px-2 rounded-xl border text-[14px] font-semibold tabular-nums transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pp-accent-teal)] focus-visible:ring-offset-1 ' +
@@ -142,24 +140,24 @@ export const LandingQuotePreview: React.FC = () => {
                     : 'bg-white border-[var(--pp-bg-warm-border)] text-[var(--pp-ink-primary)]')
                 }
               >
-                {'$' + p}
+                {p}
               </button>
             ))}
           </div>
         </div>
         <p id="landing-quote-hint" data-quote-hint aria-live="polite" className={'text-[12px] mt-1 ' + (hint ? (inputInvalid ? 'text-[#B91C1C] font-medium' : 'text-[var(--pp-ink-secondary)]') : 'sr-only')}>
-          {hint || 'Amounts from $0.01 to $10,000.'}
+          {hint || 'Prices from 0.01 to 10,000.'}
         </p>
       </div>
 
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]" data-quote-item-label>{itemTitle} · {usdLabel} USD</p>
+          <p className="text-[12px] font-semibold text-[var(--pp-ink-secondary)]" data-quote-item-label>{itemTitle}</p>
           <p className="text-[24px] font-bold text-[var(--pp-ink-primary)] tabular-nums mt-0.5" data-quote-headline>
             {quote ? quote.total + ' Pi' : rateFailed ? 'Rate unavailable' : usd === null ? '— Pi' : 'Loading live rate…'}
           </p>
           <p className="text-[12px] text-[var(--pp-ink-secondary)] tabular-nums">
-            {rate ? '1 Pi = $' + rate.toFixed(4) + (source ? ' · ' + formatSource(source) : '') : rateFailed ? 'Live Pi rate temporarily unavailable' : 'Fetching live Pi rate…'}
+            {rate ? 'Live Pi rate' + (source ? ' · ' + formatSource(source) : '') : rateFailed ? 'Live Pi rate temporarily unavailable' : 'Fetching live Pi rate…'}
           </p>
         </div>
         {/* The lock pill only claims a locked rate when a valid amount has a live quote. */}
@@ -172,7 +170,7 @@ export const LandingQuotePreview: React.FC = () => {
       <div className="h-px bg-[var(--pp-bg-warm-border)]" />
       <div className="space-y-1.5 text-[13px] text-[var(--pp-ink-secondary)]">
         <div className="flex justify-between gap-3">
-          <span>Item price ({usdLabel} USD)</span>
+          <span>Item price</span>
           <span className="font-semibold text-[var(--pp-ink-primary)] tabular-nums" data-quote-base>{quote ? quote.base + ' Pi' : '— Pi'}</span>
         </div>
         <div className="flex justify-between gap-3">

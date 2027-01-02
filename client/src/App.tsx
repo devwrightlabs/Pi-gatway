@@ -85,7 +85,7 @@ function resolvePublicRoute(): PublicRoute {
 
 // Unique document titles per route (the SPA shell ships one default <title>).
 const ROUTE_TITLES: Record<PublicRoute['type'], string> = {
-  home: 'PegPay — Dollar-Pegged Pi Payments',
+  home: 'PegPay — Pi quotes locked at checkout',
   pricing: 'Pricing — PegPay (DevWright Labs)',
   docs: 'Docs & Quickstart — PegPay (DevWright Labs)',
   playground: 'PegPay Playground — Checkout QR & Webhook Verifier',
@@ -109,7 +109,7 @@ export default function App() {
     document.title = ROUTE_TITLES[publicRoute.type];
     if (publicRoute.type === 'docs' || publicRoute.type === 'playground') {
       const description = publicRoute.type === 'docs'
-        ? 'PegPay docs and quickstart: integrate stable-price Pi checkout with the REST API, SDK drop-in, webhooks, and sandbox preview.'
+        ? 'PegPay docs and quickstart: Pi quotes locked at checkout, with integration through the REST API, SDK drop-in, webhooks, and sandbox preview.'
         : 'PegPay Playground: build a live Pi checkout link and printable POS QR card, copy a Drop-in SDK embed snippet, and simulate and verify PegPay webhook HMAC signatures — no sign-in required.';
       document.querySelectorAll<HTMLMetaElement>('meta[name="description"], meta[property="og:description"], meta[name="twitter:description"]').forEach((el) => { el.content = description; });
       document.querySelectorAll<HTMLMetaElement>('meta[property="og:title"], meta[name="twitter:title"]').forEach((el) => { el.content = ROUTE_TITLES[publicRoute.type]; });
@@ -314,7 +314,7 @@ const MerchantShell: React.FC = () => {
                 Stop losing margin to Pi price swings or chasing payment screenshots.
               </h1>
               <p className="text-[15px] leading-relaxed text-[var(--pp-ink-secondary)]">
-                Lock your exact dollar price in Pi and get verified proof the second your customer pays.
+                Lock your item price in Pi and get verified proof the second your customer pays.
               </p>
             </div>
 

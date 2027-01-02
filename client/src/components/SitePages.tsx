@@ -154,7 +154,7 @@ export const PricingPage: React.FC = () => {
       <h2 className={h2Cls}>Pro Plan — {proLabel}</h2>
       <p>An optional monthly plan priced and billed in Pi. {PRO_PLAN_SUBTITLE}. The Pi amount follows the live median exchange rate.</p>
       <h2 className={h2Cls}>Quote Protection — +2% volatility buffer</h2>
-      <p>Each quote converts USD to Pi at the live median exchange rate and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet.</p>
+      <p>Each quote converts the item price to Pi at the live median exchange rate and adds a +2% volatility buffer so the locked Pi amount holds while the customer confirms in Pi Wallet.</p>
     </section>
     <a href="/" className="mt-2 flex items-center justify-center w-full min-h-[52px] rounded-2xl bg-[#0F6B70] text-white text-[16px] font-semibold">Sign in with Pi</a>
   </Shell>
@@ -376,7 +376,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
   const total = quote ? quote.total + ' Pi' : '— Pi';
   const rateLine =
     quote && rate
-      ? 'Live Pi rate' + (source ? ' · ' + formatQuoteSource(source) : '') + ' · Live median rate'
+      ? 'Live Pi rate' + (source ? ' · ' + formatQuoteSource(source) : '')
       : state === 'unavailable'
         ? 'Live Pi rate temporarily unavailable'
         : 'Fetching live Pi rate…';
@@ -490,7 +490,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       {/* PG-1: Exact-Amount Match row directly under itemized card */}
       <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || refreshing} expired={lockPhase === 'expired'} deadlineMs={() => deadlineRef.current || null} onExpire={() => { checkDeadline(); }} />
 
-      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total className={lockPhase === 'expired' ? 'line-through' : undefined}>{total}</span> to {preview.merchant}. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
+      <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total className={lockPhase === 'expired' ? 'line-through' : undefined}>{total}</span> to {preview.merchant}{preview.merchant.endsWith('.') ? '' : '.'} You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
         Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
       </p>
@@ -529,7 +529,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
               if (checkDeadline()) return;
               setFeedback(
                 quote
-                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to ' + preview.merchant + '. No payment was created and no Pi was sent.'
+                  ? 'Sandbox Preview: this is where Pi Wallet would open to confirm ' + quote.total + ' Pi to ' + preview.merchant + (preview.merchant.endsWith('.') ? '' : '.') + ' No payment was created and no Pi was sent.'
                   : 'Sandbox Preview: the live Pi quote is unavailable right now, so no Pi amount is shown. No payment was created and no Pi was sent.',
               );
             }}
