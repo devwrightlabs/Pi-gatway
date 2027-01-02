@@ -127,7 +127,7 @@ export const PosTab: React.FC<{
   const handleCreatePos = async () => {
     const usd = parseFloat(amountStr);
     if (!Number.isFinite(usd) || usd <= 0) {
-      setAmountError('Enter an amount greater than $0.00 using the keypad.');
+      setAmountError('Enter an amount greater than zero using the keypad.');
       return;
     }
     setAmountError(null);
@@ -192,7 +192,7 @@ export const PosTab: React.FC<{
               </div>
               <p className="text-[20px] font-bold text-[#0F172A]">Paid ✓</p>
               <p className="text-[15px] font-semibold text-[#047857]">
-                ${(activePos.pos.usdAmount ?? activePos.pos.usd_amount ?? 0).toFixed(2)} USD · {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
+                {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
               </p>
               {activePos.pos.note && <p className="text-[13px] text-[#475569]">{activePos.pos.note}</p>}
               <div className="flex flex-col gap-2 pt-2">
@@ -216,9 +216,6 @@ export const PosTab: React.FC<{
               <div>
                 <p className="text-[12px] font-medium uppercase tracking-wider text-[#475569]">Customer scans to pay</p>
                 <p className="text-[28px] font-bold text-[#0F172A] mt-0.5">
-                  ${(activePos.pos.usdAmount ?? activePos.pos.usd_amount ?? 0).toFixed(2)}
-                </p>
-                <p className="text-[15px] font-semibold text-[#0F6B70]">
                   {fmtPi(activePos.pos.piAmount ?? activePos.pos.pi_amount ?? 0)} Pi
                 </p>
                 {activePos.pos.note && <p className="text-[13px] text-[#475569] mt-1">{activePos.pos.note}</p>}
@@ -279,9 +276,9 @@ export const PosTab: React.FC<{
       ) : (
         <section className="rounded-2xl bg-white border border-[#E2E8F0] p-4 space-y-4">
           <div className="rounded-xl bg-[#F5EFE6] border border-[#E6DAC8] px-4 py-4 text-center">
-            <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">Charge amount (USD)</p>
+            <p className="text-[12px] font-semibold uppercase tracking-wider text-[#475569]">Price (set in your currency; buyers see and pay Pi)</p>
             <p className="text-[36px] font-bold text-[#0F172A] tracking-tight tabular-nums mt-0.5">
-              ${amountStr || '0'}
+              {amountStr || '0'}
             </p>
           </div>
 
@@ -314,7 +311,7 @@ export const PosTab: React.FC<{
             onClick={handleCreatePos}
             className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] hover:bg-[#0D5C63] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm transition"
           >
-            {creating ? 'Locking live Pi quote...' : `Generate Pi QR ($${(parseFloat(amountStr) || 0).toFixed(2)})`}
+            {creating ? 'Locking live Pi quote...' : `Generate Pi QR`}
           </button>
         </section>
       )}
@@ -333,13 +330,12 @@ export const PosTab: React.FC<{
         ) : (
           <div className="space-y-2">
             {recent.slice(0, 6).map((p) => {
-              const usd = p.usdAmount ?? p.usd_amount ?? 0;
               const pi = p.piAmount ?? p.pi_amount ?? 0;
               return (
                 <div key={p.id} className="rounded-xl bg-white border border-[#E2E8F0] px-3.5 py-3 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[14px] font-semibold text-[#0F172A] truncate">
-                      ${usd.toFixed(2)} · {fmtPi(pi)} Pi
+                      {fmtPi(pi)} Pi
                     </p>
                     <p className="text-[12px] text-[#475569] truncate">{p.note || 'POS Counter Sale'}</p>
                   </div>

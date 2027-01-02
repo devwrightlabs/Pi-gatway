@@ -305,7 +305,7 @@ export const OfflineVerifier: React.FC<{ onToast: (msg: string) => void }> = ({ 
             {result.ok ? 'Paid ✓ Receipt verified' : 'Not accepted'}
           </p>
           {result.receipt && (
-            <p className="text-[22px] font-bold text-[#0F172A] tabular-nums">{result.receipt.amount_pi.replace(/\.?0+$/, '')} π</p>
+            <p className="text-[22px] font-bold text-[#0F172A] tabular-nums">{result.receipt.amount_pi.replace(/\.?0+$/, '')} Pi</p>
           )}
           <p className={`text-[13px] ${result.ok ? 'text-[#065F46]' : 'text-[#991B1B]'}`}>{result.message}</p>
           {result.ok && result.shortCode && (
@@ -342,7 +342,7 @@ export const OfflineVerifier: React.FC<{ onToast: (msg: string) => void }> = ({ 
             {log.slice().reverse().slice(0, 8).map((e) => (
               <li key={e.payment_id} className="rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[13px] font-semibold text-[#0F172A]">{e.amount_pi.replace(/\.?0+$/, '')} π · <span className="font-mono">{e.short_code}</span></p>
+                  <p className="text-[13px] font-semibold text-[#0F172A]">{e.amount_pi.replace(/\.?0+$/, '')} Pi · <span className="font-mono">{e.short_code}</span></p>
                   <p className="text-[12px] text-[#475569]">{new Date(e.verified_at * 1000).toLocaleTimeString()}</p>
                 </div>
                 <span className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${e.sync_status === 'synced' ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#FEF3C7] text-[#92400E]'}`}>

@@ -112,7 +112,6 @@ export const ReceiptPass: React.FC<{ id: string; completed: boolean }> = ({ id, 
 
       <div className="text-center">
         <p className="text-[40px] leading-none font-extrabold tabular-nums">{pi} <span className="text-[24px]">Pi</span></p>
-        <p className="text-[15px] font-semibold text-[#CBD5E1] mt-1">{'$' + Number(pass.usdAmount).toFixed(2)} USD</p>
         <p className="text-[12px] text-[#94A3B8] mt-1 tabular-nums" data-signed-amount>{'Signed amount: ' + piExact + ' Pi'}</p>
       </div>
 
