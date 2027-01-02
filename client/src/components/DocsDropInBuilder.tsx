@@ -8,7 +8,7 @@ import { parseQuoteAmount, QUOTE_PREVIEW_DEFAULT_USD } from './LandingQuotePrevi
 // cloudflare/worker.js); this React component keeps the SPA DocsPage in parity.
 
 export const PEGPAY_SDK_URL = 'https://pi-gateway-app.pages.dev/sdk/v1/pegpay.js';
-export const DROPIN_DEFAULT_SHOP = 'Acme Pi Goods';
+export const DROPIN_DEFAULT_SHOP = 'Your Shop';
 export const DROPIN_DEFAULT_ITEM = 'Artisan Coffee Box';
 
 /** Escape merchant text for a JavaScript string literal embedded in an HTML <script> block. */

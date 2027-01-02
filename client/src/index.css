@@ -97,6 +97,14 @@ body,
   padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
 
+.safe-bottom.checkout-spa-content {
+  padding-bottom: calc(var(--checkout-paybar-height, 320px) + 16px + env(safe-area-inset-bottom));
+}
+
+html.checkout-paybar-page {
+  scroll-padding-bottom: calc(var(--checkout-paybar-height, 320px) + 16px + env(safe-area-inset-bottom));
+}
+
 /* Layout-matching skeleton shimmer (zero spinners) */
 @keyframes pp-shimmer {
   0% { background-position: -200% 0; }
