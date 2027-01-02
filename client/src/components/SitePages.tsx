@@ -53,8 +53,8 @@ export const SiteFooter: React.FC<{ checkout?: boolean }> = ({ checkout }) => (
 
 const Shell: React.FC<{ children: React.ReactNode; checkoutHeader?: boolean; pricingHeader?: boolean; checkoutMerchant?: string }> = ({ children, checkoutHeader, pricingHeader, checkoutMerchant }) => (
   <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
-    <div className="w-full max-w-[430px] mx-auto px-4 safe-top safe-bottom flex-1 flex flex-col">
-      <header className="flex items-center justify-between min-h-[48px]">
+    <div className={"w-full max-w-[430px] mx-auto px-4 safe-bottom flex-1 flex flex-col " + (checkoutHeader ? "pb-[calc(170px+env(safe-area-inset-bottom))]" : "safe-top")}>
+      <header className={"flex items-center justify-between min-h-[48px]" + (checkoutHeader ? " sticky top-0 z-30 bg-[#F8FAFC] -mx-4 px-4 pt-[max(4px,env(safe-area-inset-top))] pb-1 border-b border-[#E2E8F0]" : "")}>
         {checkoutHeader ? (
           <>
             <a href="/" className="inline-flex items-center min-h-[44px] text-[16px] font-semibold text-[#0F172A]">{'‹ Pay ' + (checkoutMerchant || 'Demo Merchant')}</a>
@@ -494,7 +494,23 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">
         Tip: Turn on Face ID or Fingerprint in Pi Wallet → Settings for one-tap approval without typing your passphrase.
       </p>
-      <div className="sticky bottom-0 bg-[#FAF8F5] py-2 space-y-2">
+      {(lockPhase === 'expired' || refreshError) && (
+              <div data-already-approved-guard className="rounded-2xl bg-[#FFFFFF] border border-[#D6CFC4] p-3 space-y-2">
+                <p className="text-[13px] text-[#475569]">If you already approved in Pi Wallet, don&apos;t pay again — check status</p>
+                <button
+                  type="button"
+                  data-check-status-btn
+                  onClick={() => setStatusNote('Sandbox Preview: no live Pi Wallet payment was sent. In a live checkout, this checks your existing payment status without charging twice.')}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#FAF8F5] border border-[#D6CFC4] text-[14px] font-semibold text-[#0D6E6E]"
+                >
+                  Check status
+                </button>
+                {statusNote && <p role="status" className="text-[12px] text-[#475569]">{statusNote}</p>}
+              </div>
+      )} 
+      <div data-checkout-paybar className="fixed inset-x-0 bottom-0 z-40 bg-[#FAF8F5] border-t border-[#D6CFC4] shadow-[0_-6px_18px_rgba(20,24,31,0.08)] px-4 pt-2 pb-[max(8px,env(safe-area-inset-bottom))]"><div className="max-w-[398px] mx-auto space-y-2">
+        {feedback && <p id="sandbox-feedback" role="status" aria-live="polite" className="p-3 rounded-xl bg-white border border-[#D6CFC4] text-[14px] text-[#14181F]">{feedback}</p>}
+        <p className="flex items-baseline justify-between gap-2 text-[13px] font-semibold text-[#475569]"><span>Pi total</span><strong data-sandbox-total data-paybar-total className={"text-[18px] text-[#14181F] tabular-nums " + (lockPhase === "expired" ? "line-through text-[#475569]" : "")}>{state === "live" && !refreshing ? total : "— Pi"}</strong></p>
         {lockPhase === 'expired' ? (
           <>
             <button
@@ -506,18 +522,6 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
             >
               {refreshing ? 'Refreshing quote…' : 'Refresh quote'}
             </button>
-            <div data-already-approved-guard className="rounded-2xl bg-[#FFFFFF] border border-[#D6CFC4] p-3 space-y-2">
-              <p className="text-[13px] text-[#475569]">If you already approved in Pi Wallet, don&apos;t pay again — check status</p>
-              <button
-                type="button"
-                data-check-status-btn
-                onClick={() => setStatusNote('Sandbox Preview: no live Pi Wallet payment was sent. In a live checkout, this checks your existing payment status without charging twice.')}
-                className="w-full min-h-[44px] px-4 rounded-xl bg-[#FAF8F5] border border-[#D6CFC4] text-[14px] font-semibold text-[#0D6E6E]"
-              >
-                Check status
-              </button>
-              {statusNote && <p role="status" className="text-[12px] text-[#475569]">{statusNote}</p>}
-            </div>
           </>
         ) : (
           <button
@@ -546,8 +550,8 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
           </button>
         )}
         <a href="/" className="flex items-center justify-center w-full min-h-[44px] text-[15px] font-medium text-[#475569]">Cancel</a>
-      </div>
-      {feedback && <p role="status" aria-live="polite" className="mt-3 p-3 rounded-xl bg-white border border-[#D6CFC4] text-[14px] text-[#14181F]">{feedback}</p>}
+      </div></div>
+      
     </Shell>
   );
 };
