@@ -80,10 +80,11 @@ async function bundleClient(): Promise<string> {
     'import { PlaygroundPage } from ' + JSON.stringify(path.join(root, 'client/src/components/PlaygroundPage')) + ';',
     'import { ExactAmountRow } from ' + JSON.stringify(path.join(root, 'client/src/components/ExactAmountRow')) + ';',
     'import App from ' + JSON.stringify(path.join(root, 'client/src/App')) + ';',
+    'import { PublicCheckoutPage } from ' + JSON.stringify(path.join(root, 'client/src/components/PublicPages')) + ';',
     'let root: any;',
     '(window as any).renderTest = (name: string, props: any = {}) => {',
     "  if (!root) root = createRoot(document.getElementById('root')!);",
-    '  const components: any = { app: App, docs: DocsPage, playground: PlaygroundPage, copy: ExactAmountRow, checkout: SandboxCheckoutPreviewPage };',
+    '  const components: any = { app: App, docs: DocsPage, playground: PlaygroundPage, copy: ExactAmountRow, checkout: SandboxCheckoutPreviewPage, publicCheckout: PublicCheckoutPage };',
     '  flushSync(() => root.render(React.createElement(components[name], props)));',
     '};',
     '(window as any).unmountTest = () => { if (root) { flushSync(() => root.unmount()); root = null; } };',
@@ -366,6 +367,38 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         await page.click('[data-copy-exact-amount]');
         expect((await page.evaluate<string[]>("window.__copied")).length).toBe(1);
         expect(await page.evaluate<string>("document.querySelector('[data-copy-exact-amount]').textContent")).toBe('Quote expired');
+      });
+    }, 60000);
+
+    it('hosted public checkout blocks copying at or after the wall-clock deadline and allows a refreshed quote', async () => {
+      current = '<!doctype html><html><head><title>Public checkout</title></head><body><div id="root"></div><script src="/client.js"></script></body></html>';
+      await withChrome(async (page) => {
+        const initialize = "(() => {  window.__now = 1000000;  Date.now = () => window.__now;  window.setInterval = () => 0;  window.__copied = [];  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {    writeText: async (text) => { window.__copied.push(text); }  }});  const originalFetch = window.fetch.bind(window);  window.fetch = async (input, options) => {    const url = typeof input === 'string' ? input : input.url;    if (url.includes('/v1/public/checkout/demo-public')) {      if (options && options.method === 'POST') throw new Error('Unexpected payment or quote write');      return new Response(JSON.stringify({        checkout: { id: 'c1', slug: 'demo-public', title: 'Iced Latte', description: null, displayName: 'Demo Coffee Co.', payeeUsername: 'demo', brandColor: '#084C4E', usdAmount: 10, mode: 'live' },        quotePreview: { basePi: 20, bufferPercent: 2, bufferPi: 0.4, networkFeePi: 0.01, totalPi: 20.4, piUsdRate: 0.5, source: 'median(gateio,okx)', fetchedAt: Date.now() }      }), { status: 200, headers: { 'content-type': 'application/json' } });    }    return originalFetch(input, options);  };})()";
+        await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initialize });
+        await page.goto(base + '/page');
+        await page.waitForFunction(() => typeof (globalThis as any).renderTest === 'function');
+        await page.evaluate("window.renderTest('publicCheckout', { slug: 'demo-public' })");
+        await page.waitForSelector('[data-copy-exact-amount]');
+
+        // The loaded quote expires at 1,090,000 ms. Advance the clock without firing timers.
+        await page.evaluate('window.__now = 1090000');
+        await page.click('[data-copy-exact-amount]');
+        expect(await page.evaluate<string[]>("window.__copied")).toEqual([]);
+        await page.waitForFunction(() => (globalThis as any).document.querySelector('[data-copy-exact-amount]')?.textContent === 'Quote expired');
+        expect(await page.evaluate<boolean>("document.querySelector('[data-copy-exact-amount]').disabled")).toBe(true);
+
+        await page.evaluate("(() => { const b = [...document.querySelectorAll('button')].find(x => /refresh/i.test(x.textContent || '')); if (!b) throw new Error('Refresh quote button not found'); b.click(); })()");
+        await page.waitForFunction(() => {
+          const b = (globalThis as any).document.querySelector('[data-copy-exact-amount]');
+          return !!b && !b.disabled;
+        });
+        await page.click('[data-copy-exact-amount]');
+        expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.40']);
+
+        await page.evaluate('window.__now = 1180001');
+        await page.click('[data-copy-exact-amount]');
+        expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.40']);
+        await page.waitForFunction(() => (globalThis as any).document.querySelector('[data-copy-exact-amount]')?.textContent === 'Quote expired');
       });
     }, 60000);
   });
