@@ -245,7 +245,7 @@ export const DOCS_BODY = [
   '  });',
   '&lt;/script&gt;</pre>',
   "  <p class=\"muted\"><code>PegPay.mountButton('#pay', { usdAmount: 10 })</code> renders a ready-made Pay with Pi button. <code>/sdk/v1/pipeg.js</code> and <code>window.PiPeg</code> remain supported as backward-compatible aliases.</p>",
-  '  <h2>3. Lock a quote — <code>POST /v1/quotes</code></h2>',
+  '  <h2 id="quotes">3. Lock a quote — <code>POST /v1/quotes</code></h2>',
   '  <pre>curl -X POST https://pi-gateway-app.pages.dev/v1/quotes \\',
   '  -H "Authorization: Bearer sk_test_..." \\',
   '  -H "Content-Type: application/json" \\',

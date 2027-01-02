@@ -7,6 +7,7 @@ import { merchantRateLimit } from '../middleware/rate-limit';
 import { idempotency } from '../middleware/idempotency';
 import { createQuote } from '../../pegging/quotes';
 import { getProduct } from '../../merchants/service';
+import { CORS_EXPOSED_HEADERS, QUOTE_DEPRECATION_HEADERS, mergeExposedHeaders } from '../quote-deprecation';
 
 const router = Router();
 
@@ -33,8 +34,13 @@ const markDeprecatedQuoteFields: RequestHandler = (_req, res, next) => {
       body !== null && typeof body === 'object' &&
       ('usdAmount' in body || 'piUsdRate' in body)
     ) {
-      res.setHeader('Deprecation', 'true');
-      res.setHeader('Warning', '299 - "usdAmount and piUsdRate are deprecated; piAmount is the source of truth."');
+      for (const [name, value] of Object.entries(QUOTE_DEPRECATION_HEADERS)) {
+        res.setHeader(name, value);
+      }
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        mergeExposedHeaders(res.getHeader('Access-Control-Expose-Headers'), CORS_EXPOSED_HEADERS),
+      );
     }
     return originalJson(body);
   };

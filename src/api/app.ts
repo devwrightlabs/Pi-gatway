@@ -4,6 +4,7 @@ import fs from 'fs';
 import { requestIdMiddleware } from './middleware/request-id';
 import { healthRouter } from './routes/health';
 import { quotesRouter } from './routes/quotes';
+import { CORS_EXPOSED_HEADERS, mergeExposedHeaders } from './quote-deprecation';
 import { chargesRouter } from './routes/charges';
 import { catalogRouter } from './routes/catalog';
 import { webhooksRouter } from './routes/webhooks';
@@ -65,6 +66,13 @@ export function createApp() {
 
   // CORS preflight — always answer cleanly (never 404/500).
   app.use((req, res, next) => {
+    const exposedHeaders = CORS_EXPOSED_HEADERS;
+    if (req.method === 'OPTIONS' || req.path === '/v1/quotes' || req.path === '/v1/quotes/') {
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        mergeExposedHeaders(res.getHeader('Access-Control-Expose-Headers'), exposedHeaders),
+      );
+    }
     if (req.method === 'OPTIONS') {
       const origin = req.headers.origin;
       res.setHeader('Access-Control-Allow-Origin', origin && (origin.startsWith('https://') || origin.startsWith('http://localhost')) ? origin : '*');

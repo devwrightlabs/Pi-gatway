@@ -86,7 +86,12 @@ paths:
           description: Quote created. The usdAmount and piUsdRate response fields are deprecated; they stay for one minor version and will be removed in the next major version. The Pi fields, including piAmount, are the source of truth.
           headers:
             Deprecation:
-              description: Indicates that the quote response contains deprecated fields.
+              description: Indicates that the quote response contains deprecated fields since 2027-01-02 00:00 UTC (RFC 9745).
+              schema:
+                type: string
+                example: '@1798848000'
+            Link:
+              description: Link to the deprecation documentation.
               schema:
                 type: string
             Warning:
