@@ -1,0 +1,132 @@
+[
+  {
+    "name": "rejects a Studio upgrade when the locked quote is missing",
+    "plan": "studio",
+    "quote": "missing",
+    "usd": null,
+    "paid": 30,
+    "status": 422,
+    "code": "TIER_MISMATCH",
+    "tier": null
+  },
+  {
+    "name": "rejects a Studio upgrade when no locked quote matches",
+    "plan": "studio",
+    "quote": "none",
+    "usd": null,
+    "paid": 12,
+    "status": 422,
+    "code": "TIER_MISMATCH",
+    "tier": null
+  },
+  {
+    "name": "rejects a locked quote that matches no plan",
+    "plan": "pro",
+    "quote": "own",
+    "usd": 20,
+    "paid": 30,
+    "status": 422,
+    "code": "TIER_MISMATCH",
+    "tier": null
+  },
+  {
+    "name": "rejects a Pro quote claiming Studio",
+    "plan": "studio",
+    "quote": "own",
+    "usd": 14.99,
+    "paid": 30,
+    "status": 422,
+    "code": "TIER_MISMATCH",
+    "tier": null
+  },
+  {
+    "name": "rejects a matched Pro payment claiming Studio",
+    "plan": "studio",
+    "quote": "fallback",
+    "usd": 14.99,
+    "paid": 30,
+    "status": 422,
+    "code": "TIER_MISMATCH",
+    "tier": null
+  },
+  {
+    "name": "rejects a quote outside the plan price tolerance",
+    "plan": "studio",
+    "quote": "own",
+    "usd": 49.01,
+    "paid": 30,
+    "status": 422,
+    "code": "TIER_MISMATCH",
+    "tier": null
+  },
+  {
+    "name": "accepts a quote within the plan price tolerance",
+    "plan": "studio",
+    "quote": "own",
+    "usd": 49.004,
+    "paid": 30,
+    "status": 200,
+    "code": null,
+    "tier": "studio"
+  },
+  {
+    "name": "rejects an underpaid Studio upgrade",
+    "plan": "studio",
+    "quote": "own",
+    "usd": 49,
+    "paid": 29.99,
+    "status": 422,
+    "code": "UNDERPAYMENT",
+    "tier": null
+  },
+  {
+    "name": "accepts a Studio payment within the payment tolerance",
+    "plan": "studio",
+    "quote": "own",
+    "usd": 49,
+    "paid": 29.998,
+    "status": 200,
+    "code": null,
+    "tier": "studio"
+  },
+  {
+    "name": "rejects a plan quote belonging to another merchant",
+    "plan": "studio",
+    "quote": "other",
+    "usd": 49,
+    "paid": 30,
+    "status": 403,
+    "code": "PAYMENT_VERIFICATION_FAILED",
+    "tier": null
+  },
+  {
+    "name": "accepts a fully paid Studio upgrade",
+    "plan": "studio",
+    "quote": "own",
+    "usd": 49,
+    "paid": 30,
+    "status": 200,
+    "code": null,
+    "tier": "studio"
+  },
+  {
+    "name": "accepts a fully paid Pro upgrade",
+    "plan": "pro",
+    "quote": "own",
+    "usd": 14.99,
+    "paid": 30,
+    "status": 200,
+    "code": null,
+    "tier": "pro"
+  },
+  {
+    "name": "accepts a Pro upgrade without a locked quote",
+    "plan": "pro",
+    "quote": "none",
+    "usd": null,
+    "paid": 12,
+    "status": 200,
+    "code": null,
+    "tier": "pro"
+  }
+]

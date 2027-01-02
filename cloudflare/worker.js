@@ -3064,7 +3064,7 @@ async function workerResolveUpgradeTierFromQuote(env, session, quoteId, requeste
   }
   if (!q) {
     if (requestedTier === "studio") {
-      return { error: errJson("TIER_MISMATCH", "Studio upgrades require a server-locked $49.00 Studio quote matching the Pi amount paid.", 422) };
+      return { error: errJson("TIER_MISMATCH", "Studio upgrades require a server-locked Studio quote matching the Pi amount paid.", 422) };
     }
     return { tier: "pro" };
   }
@@ -3074,10 +3074,10 @@ async function workerResolveUpgradeTierFromQuote(env, session, quoteId, requeste
   const usd = Number(q.usd_amount);
   const quoteTier = Math.abs(usd - WORKER_STUDIO_PLAN_USD_VALUE) < 0.005 ? "studio" : Math.abs(usd - PRO_PLAN_USD_VALUE) < 0.005 ? "pro" : null;
   if (!quoteTier) {
-    return { error: errJson("TIER_MISMATCH", "Locked quote ($" + usd.toFixed(2) + ") does not match a PegPay Pro or Studio plan.", 422) };
+    return { error: errJson("TIER_MISMATCH", "The amount paid doesn't match the plan price.", 422) };
   }
   if (requestedTier === "studio" && quoteTier !== "studio") {
-    return { error: errJson("TIER_MISMATCH", "This Pi payment is locked to the $" + usd.toFixed(2) + " Pro quote and cannot claim Studio ($49.00).", 422) };
+    return { error: errJson("TIER_MISMATCH", "The amount paid doesn't match the plan price. A Pro payment cannot claim Studio.", 422) };
   }
   const expectedPi = Number(q.pi_amount);
   if (Number.isFinite(expectedPi) && expectedPi > 0 && Number(paidPi) < expectedPi * 0.9999) {
