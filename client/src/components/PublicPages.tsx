@@ -107,6 +107,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [lockSeconds, setLockSeconds] = useState<number | null>(null);
   const [lockedQuotePi, setLockedQuotePi] = useState<number | null>(null);
   const [quoteExpired, setQuoteExpired] = useState(false);
+  const copyDeadlineRef = React.useRef<number | null>(null);
   const [refreshingQuote, setRefreshingQuote] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -152,6 +153,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
       setQuoteExpired(false);
       setRefreshError(null);
       setStatusCheckMsg(null);
+      copyDeadlineRef.current = Date.now() + initialLockSec(res.checkout.mode) * 1000;
       setLockSeconds(initialLockSec(res.checkout.mode));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load checkout details.');
@@ -188,6 +190,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
       setLockedQuotePi(null);
       setQuoteExpired(false);
       setProgressStep(0);
+      copyDeadlineRef.current = Date.now() + initialLockSec(res.checkout.mode) * 1000;
       setLockSeconds(initialLockSec(res.checkout.mode));
     } catch {
       setRefreshError("Couldn't refresh the rate. Your previous amount is no longer valid.");
@@ -282,6 +285,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
       // Exact wallet charge match: immediately update displayed total to quote.piAmount
       setLockedQuotePi(quote.piAmount);
       const ttlSec = quote.expiresAt ? Math.max(1, Math.round((quote.expiresAt - Date.now()) / 1000)) : 90;
+      copyDeadlineRef.current = quote.expiresAt || Date.now() + ttlSec * 1000;
       setLockSeconds(ttlSec);
 
       if (!piSdk) {
@@ -750,7 +754,7 @@ export const PublicCheckoutPage: React.FC<{ slug: string }> = ({ slug }) => {
                 </section>
 
                 {/* PG-1: Exact-Amount Match Row directly under itemized card */}
-                <ExactAmountRow piAmount={reconciled.total} disabled={refreshingQuote} expired={lockPhase === 'expired'} />
+                <ExactAmountRow piAmount={reconciled.total} disabled={refreshingQuote} expired={lockPhase === 'expired'} deadlineMs={() => copyDeadlineRef.current} onExpire={() => { setLockSeconds(0); setQuoteExpired(true); }} />
 
                 {/* Plain-English Pi Wallet Reassurance */}
                 <p className="text-[13px] text-[var(--pp-ink-secondary)] leading-relaxed px-0.5">

@@ -488,7 +488,7 @@ export const SandboxCheckoutPreviewPage: React.FC = () => {
       </section>
 
       {/* PG-1: Exact-Amount Match row directly under itemized card */}
-      <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || refreshing} expired={lockPhase === 'expired'} />
+      <ExactAmountRow piAmount={quote ? quote.total : ''} disabled={state !== 'live' || refreshing} expired={lockPhase === 'expired'} deadlineMs={() => deadlineRef.current || null} onExpire={() => { checkDeadline(); }} />
 
       <p className="text-[15px] text-[#475569] mt-3">You're sending <span data-sandbox-total className={lockPhase === 'expired' ? 'line-through' : undefined}>{total}</span> to {preview.merchant}. You'll confirm it in your Pi Wallet. PegPay never asks for your wallet passphrase.</p>
       <p data-biometrics-tip className="text-[13px] text-[#475569] mt-1.5 mb-2 leading-relaxed">

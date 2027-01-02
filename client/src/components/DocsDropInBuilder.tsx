@@ -88,12 +88,15 @@ export const DocsDropInBuilder: React.FC = () => {
   const usd = parsed.kind === 'ok' ? parsed.usd : null;
   const snippetUsd = usd ?? 10;
   const snippet = useMemo(() => buildDropInSnippet(shop, item, snippetUsd), [shop, item, snippetUsd]);
-  const hint =
-    parsed.kind === 'empty'
-      ? 'Enter a USD price ($0.01 – $10,000). The snippet keeps $10.00 until then.'
-      : parsed.kind === 'invalid'
-        ? parsed.note
-        : parsed.note;
+  let hint: string | null = null;
+  if (parsed.kind === 'empty') hint = 'Enter a price from 0.01 to 10,000. The snippet keeps 10.00 until then.';
+  else if (parsed.kind === 'invalid') {
+    const cleaned = rawUsd.replace(/[$,\s]/g, '');
+    hint = cleaned && /^\d*\.?\d*$/.test(cleaned) && Number(cleaned) <= 0
+      ? 'Enter a price of at least 0.01.'
+      : 'Enter a price like 25 or 42.50.';
+  } else if (parsed.usd === 0.01 && parsed.note) hint = 'Minimum price is 0.01 — showing 0.01.';
+  else if (parsed.note) hint = 'Maximum price is 10,000 — showing 10,000.00.';
 
   useEffect(() => () => {
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
@@ -140,7 +143,6 @@ export const DocsDropInBuilder: React.FC = () => {
     copyTimer.current = window.setTimeout(() => setCopied('idle'), 2000);
   };
 
-  const usdLabel = usd !== null ? '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
   const shopLabel = shop.trim() || DROPIN_DEFAULT_SHOP;
   const itemLabel = item.trim() || DROPIN_DEFAULT_ITEM;
   const pending = rateFailed ? 'Rate unavailable' : 'Loading live rate…';
@@ -160,9 +162,8 @@ export const DocsDropInBuilder: React.FC = () => {
         <input id="dropin-item" data-dropin-item type="text" maxLength={60} value={item} onChange={(e) => setItem(e.target.value)} className={inputCls} />
       </div>
       <div>
-        <label htmlFor="dropin-usd" className={labelCls}>USD price</label>
+        <label htmlFor="dropin-usd" className={labelCls}>Price (set in your currency; buyers see and pay Pi)</label>
         <div className="relative">
-          <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-[16px] font-semibold text-[#475569]">$</span>
           <input
             id="dropin-usd"
             data-dropin-usd
@@ -173,11 +174,11 @@ export const DocsDropInBuilder: React.FC = () => {
             onChange={(e) => setRawUsd(e.target.value.slice(0, 12))}
             aria-describedby="dropin-usd-hint"
             aria-invalid={parsed.kind !== 'ok' || undefined}
-            className={inputCls + ' pl-7 tabular-nums font-semibold' + (parsed.kind !== 'ok' ? ' ' + inputInvalidCls : '')}
+            className={inputCls + ' tabular-nums font-semibold' + (parsed.kind !== 'ok' ? ' ' + inputInvalidCls : '')}
           />
         </div>
         <p id="dropin-usd-hint" data-dropin-hint aria-live="polite" className={'text-[12px] mt-1 ' + (hint ? (parsed.kind === 'invalid' ? 'text-[#B91C1C] font-medium' : 'text-[#475569]') : 'sr-only')}>
-          {hint || 'Prices from $0.01 to $10,000.'}
+          {hint || 'Prices from 0.01 to 10,000.'}
         </p>
       </div>
       <div>
@@ -242,7 +243,7 @@ export const DocsDropInBuilder: React.FC = () => {
                 )}
               </div>
               <div className="flex justify-between gap-3 py-2 text-[14px] text-[#475569] border-t border-[#E6DAC8]">
-                <span>Item price ({usdLabel} USD)</span>
+                <span>Item price</span>
                 <span className="font-semibold text-[#0F172A] tabular-nums whitespace-nowrap" data-dropin-modal-base>{quote ? quote.base + ' Pi' : usd === null ? '— Pi' : pending}</span>
               </div>
               <div className="flex justify-between gap-3 py-2 text-[14px] text-[#475569] border-t border-[#E6DAC8]">
