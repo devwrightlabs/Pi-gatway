@@ -903,7 +903,6 @@ v3Router.post(
         unlockedPayload: {
           ok: true,
           message: 'x402 proof verified — resource unlocked.',
-          usdAmount: row.usd_amount,
           piAmountPaid: row.pi_amount_quoted,
         },
       });

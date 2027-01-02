@@ -61,6 +61,7 @@ async function x402(proof, merchant = 'm1') {
     status: res.status,
     data: await res.json(),
     settled: res.headers.get('X-Payment-Settled'),
+    headers: Object.fromEntries(res.headers.entries()),
     lookups: [...proofLookups],
   };
 }
