@@ -5483,7 +5483,7 @@ export default {
     if (path === "/v1/x402/demo" && method === "GET") {
       const auth = await requireMerchantApiKey(request, env, { requireSecret: true });
       if (auth.error) return auth.error;
-      const proof = (request.headers.get("X-Payment-Proof, X-Support-Admin-Token") || "").trim();
+      const proof = (request.headers.get("X-Payment-Proof") || "").trim();
       if (proof) {
         const ch = await env.DB.prepare("SELECT id, status, entitlement_granted, usd_amount, pi_amount_paid FROM charges WHERE id = ? AND merchant_id = ?").bind(proof, auth.merchant.id).first();
         if (ch && ch.status === "completed" && Number(ch.entitlement_granted) === 1) {
