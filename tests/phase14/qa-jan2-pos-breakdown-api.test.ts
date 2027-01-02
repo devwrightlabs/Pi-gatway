@@ -99,3 +99,45 @@ describe('QA Jan 2 #3: public POS fee breakdown on Express', () => {
     expect(res.body.pos.piAmount).toBe(pos.piAmount);
   });
 });
+
+describe('CTO follow-up: POS receipt item titles', () => {
+  test('Worker returns the merchant note, or Counter order when the POS charge has no note', () => {
+    const root = path.resolve(__dirname, '../..');
+    const raw = execFileSync(process.execPath, [path.join(root, 'tests/helpers/worker-pos-breakdown-harness.mjs')], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const result = JSON.parse(raw.trim().split('\n').pop() as string) as { receiptTitles: Record<string, unknown> };
+    expect(result.receiptTitles).toEqual({
+      withNote: { status: 200, itemTitle: 'Latte', productRef: 'pos' },
+      withoutNote: { status: 200, itemTitle: 'Counter order', productRef: 'pos' },
+      blankNote: { status: 200, itemTitle: 'Counter order', productRef: 'pos' },
+      nonPos: { status: 200, itemTitle: 'Tea', productRef: 'Tea' },
+    });
+  });
+
+  test('Express returns the merchant note, or Counter order when the POS charge has no note', async () => {
+    const app = createApp();
+    resetDb();
+    resetPriceService();
+    setPriceService(new PriceService(new MockPriceProvider()));
+    const created = createMerchant({ name: 'POS Shop', piPayeeUsername: 'posshop' });
+    const token = createSession('pi-uid-pos', 'posshop', created.merchant.id, 'free').id;
+    for (const [note, expected] of [['Latte', 'Latte'], [undefined, 'Counter order'], ['   ', 'Counter order']] as const) {
+      const pos = await request(app)
+        .post('/v1/dashboard/pos/charges')
+        .set('Authorization', 'Bearer ' + token)
+        .send({ usdAmount: 3.2, note, mode: 'test' });
+      expect(pos.status).toBe(201);
+      const id = pos.body.posCharge.chargeId as string;
+      if (note === '   ') {
+        getDb().prepare('UPDATE charges SET metadata = ? WHERE id = ?').run(JSON.stringify({ note }), id);
+      }
+      const res = await request(app).get('/v1/public/receipts/' + id);
+      expect(res.status).toBe(200);
+      expect(res.body.receipt.itemTitle).toBe(expected);
+      expect(res.body.receipt.productRef).toBe('pos');
+    }
+  });
+});

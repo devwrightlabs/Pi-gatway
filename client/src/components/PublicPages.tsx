@@ -1048,6 +1048,16 @@ export const PublicInvoicePage: React.FC<{ id: string }> = ({ id }) => {
 
 // ── Public Shareable Customer Receipt (/receipt/:id) ─────────────────────────
 
+/** Receipt item name; POS payments never show the internal "pos" identifier. */
+function receiptItemTitle(receipt: PublicReceiptData['receipt']): string {
+  const title = (receipt as { itemTitle?: string }).itemTitle;
+  if (receipt.productRef === 'pos') {
+    const t = typeof title === 'string' ? title.trim() : '';
+    return t && t !== 'pos' ? t : 'Counter order';
+  }
+  return title || receipt.productRef;
+}
+
 export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
   const [data, setData] = useState<PublicReceiptData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1157,22 +1167,20 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                 <dl className="space-y-2 text-[14px]">
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Item</dt>
-                    <dd className="font-medium text-[#0F172A] text-right">{(data.receipt as { itemTitle?: string }).itemTitle || data.receipt.productRef}</dd>
+                    <dd className="font-medium text-[#0F172A] text-right">{receiptItemTitle(data.receipt)}</dd>
                   </div>
                   <div className="flex justify-between gap-2">
                     <dt className="text-[#475569]">Customer</dt>
                     <dd className="font-medium text-[#0F172A] text-right">{data.receipt.customerHandle}</dd>
                   </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-[#475569]">Rate locked</dt>
-                    <dd className="font-medium text-[#0F172A]">Pi rate recorded at checkout</dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-[#475569]">Entitlement</dt>
-                    <dd className="font-medium text-[#0F172A]">
-                      {data.receipt.entitlementGranted ? 'Active' : 'Revoked / Inactive'}
-                    </dd>
-                  </div>
+                  {data.receipt.productRef !== 'pos' && (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-[#475569]">Entitlement</dt>
+                      <dd className="font-medium text-[#0F172A]">
+                        {data.receipt.entitlementGranted ? 'Active' : 'Revoked / Inactive'}
+                      </dd>
+                    </div>
+                  )}
                   {data.receipt.piAmountPaid !== null && (() => {
                     const match = comparePaymentStroops(data.receipt.piAmountQuoted, data.receipt.piAmountPaid);
                     const cls =
@@ -1251,7 +1259,7 @@ export const PublicReceiptPage: React.FC<{ id: string }> = ({ id }) => {
                         'PegPay Payment Receipt',
                         `Status: ${data.receipt.status}`,
                         `Merchant: ${data.receipt.merchantName}`,
-                        `Item: ${(data.receipt as { itemTitle?: string }).itemTitle || data.receipt.productRef}`,
+                        `Item: ${receiptItemTitle(data.receipt)}`,
                         `Amount: ${formatExactPi(data.receipt.piAmountPaid ?? data.receipt.piAmountQuoted)} Pi`,
                         `Receipt ID: ${data.receipt.id}`,
                       ].join('\n');
@@ -1457,20 +1465,12 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                       <dd className="font-medium text-[#0F172A]">+{exactPiDifference(pos.piAmount, posBreakdown.basePi)} Pi</dd>
                     </div>
                   </dl>
-                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                    <span className="text-[15px] font-semibold text-[#0F172A]">Total</span>
-                    <span className="text-[20px] font-bold text-[#0F172A]">{formatExactPi(pos.piAmount)} Pi</span>
-                  </div>
                 </>
               )}
               <div className="h-px bg-[#E6DAC8]" />
               <div className="flex items-center justify-between text-[13px]">
                 <span className="text-[#475569]">Status</span>
                 <span className="font-semibold text-[#0F172A] capitalize" data-pos-status>{posExpired ? 'Expired' : pos.status}</span>
-              </div>
-              <div className="flex items-center justify-between text-[13px]">
-                <span className="text-[#475569]">Quoted rate</span>
-                <span className="font-semibold text-[#0F172A]">Pi rate at checkout</span>
               </div>
               {stepMsg && <p className="text-[13px] text-[#0F6B70] font-medium">{stepMsg}</p>}
               {pos.status === 'completed' ? (
@@ -1481,23 +1481,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   Paid ✓ — View Receipt
                 </a>
               ) : posExpired ? (
-                <div className="space-y-2" data-pos-expired>
-                  <button
-                    type="button"
-                    disabled
-                    data-pos-pay-cta
-                    className="w-full min-h-[52px] rounded-2xl bg-[#0F6B70] disabled:opacity-60 text-white text-[16px] font-semibold shadow-sm"
-                  >
-                    Pay {formatExactPi(pos.piAmount)} Pi with Pi Wallet
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void load()}
-                    data-refresh-quote-cta
-                    className="w-full min-h-[48px] px-4 rounded-xl bg-white border border-[#D97706] text-[#92400E] text-[16px] font-semibold"
-                  >
-                    Refresh quote
-                  </button>
+                <div className="space-y-2" data-pos-expired role="status">
                   <p className="text-[13px] text-[#475569] text-center">This quote expired. Ask the merchant for a new payment QR.</p>
                 </div>
               ) : (
@@ -1511,7 +1495,7 @@ export const PublicPosPage: React.FC<{ id: string }> = ({ id }) => {
                   {paying ? 'Processing...' : `Pay ${formatExactPi(pos.piAmount)} Pi with Pi Wallet`}
                 </button>
               )}
-              {posBreakdown && (
+              {posBreakdown && !posExpired && (
                 <ExactAmountRow piAmount={formatExactPi(pos.piAmount)} expired={posExpired} deadlineMs={pos.expiresAt > 0 ? pos.expiresAt : undefined} />
               )}
               {pos.status !== 'completed' && (

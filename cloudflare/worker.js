@@ -2312,6 +2312,20 @@ function workerComputeEffectiveStatus(status, createdAt, quoteExpiresAt) {
   return status;
 }
 
+// Display-only title for a POS receipt: the merchant's item note, otherwise the POS default title.
+function workerPosReceiptItemTitle(metadataJson) {
+  if (metadataJson) {
+    try {
+      const m = JSON.parse(metadataJson);
+      for (const key of ["note", "title", "itemTitle", "memo", "description"]) {
+        const v = m?.[key];
+        if (typeof v === "string" && v.trim()) return v.trim();
+      }
+    } catch {}
+  }
+  return "Counter order";
+}
+
 function workerResolveItemTitle(productRef, linkTitle, metadataJson) {
   if (linkTitle && String(linkTitle).trim()) return String(linkTitle).trim();
   if (metadataJson) {
@@ -5348,7 +5362,7 @@ function posQuoteBreakdown(row, totalPi) {
       const rfs = (await env.DB.prepare("SELECT id, usd_amount, pi_amount, reason, status, created_at FROM refunds WHERE charge_id = ? ORDER BY created_at DESC").bind(row.id).all()).results || [];
       return json({
         receipt: {
-          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, branding: (await workerGetMerchantBrandingIfEntitled(env, row.merchant_id)).branding, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", itemTitle: workerResolveItemTitle(row.product_ref, row.link_title, row.metadata), usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: workerComputeEffectiveStatus(row.status, row.created_at, row.quote_expires_at), mode: row.mode, merchantPiKeyConnected: Boolean(row.mode === "test" ? row.pi_api_key_test_enc : row.pi_api_key_live_enc), entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
+          id: row.id, merchantName: row.merchant_name, payeeUsername: row.pi_payee_username, branding: (await workerGetMerchantBrandingIfEntitled(env, row.merchant_id)).branding, customerHandle: extractCustomerHandle(row.metadata), productRef: row.product_ref || "Pi Checkout Payment", itemTitle: row.product_ref === "pos" ? workerPosReceiptItemTitle(row.metadata) : workerResolveItemTitle(row.product_ref, row.link_title, row.metadata), usdAmount: row.usd_amount, piAmountQuoted: row.pi_amount_quoted, piAmountPaid: row.pi_amount_paid, piUsdRate: row.pi_usd_rate, status: workerComputeEffectiveStatus(row.status, row.created_at, row.quote_expires_at), mode: row.mode, merchantPiKeyConnected: Boolean(row.mode === "test" ? row.pi_api_key_test_enc : row.pi_api_key_live_enc), entitlementGranted: row.entitlement_granted === 1, createdAt: row.created_at, completedAt: row.completed_at,
           refundedUsd: round2(rfs.reduce((a, b) => a + Number(b.usd_amount), 0)), refundedPi: round6(rfs.reduce((a, b) => a + Number(b.pi_amount), 0)),
           refunds: rfs.map((r) => ({ id: r.id, usdAmount: r.usd_amount, piAmount: r.pi_amount, reason: r.reason, status: r.status, payoutNote: "Recorded — manual Pi payout required", createdAt: r.created_at })),
         },

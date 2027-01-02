@@ -59,4 +59,14 @@ db.prepare('DELETE FROM pos_charges WHERE id = ?').run(created.data.posCharge.id
 out.chargeBranch = await call('GET', '/v1/public/pos/' + created.data.posCharge.chargeId, undefined, false);
 const stored = db.prepare('SELECT pi_amount_quoted AS pi_amount FROM charges WHERE id = ?').get(created.data.posCharge.chargeId);
 out.storedPi = stored.pi_amount;
+// Receipt display titles for POS charges with and without a merchant note.
+out.receiptTitles = {};
+for (const [name, note] of [["withNote", "Latte"], ["withoutNote", undefined], ["blankNote", "   "]]) {
+  const c = await call("POST", "/v1/dashboard/pos/charges", { usdAmount: 3.2, note, mode: "test" });
+  const r = await call("GET", "/v1/public/receipts/" + c.data.posCharge.chargeId, undefined, false);
+  out.receiptTitles[name] = { status: r.status, itemTitle: r.data?.receipt?.itemTitle, productRef: r.data?.receipt?.productRef };
+}
+db.prepare("UPDATE charges SET product_ref = 'Tea' WHERE id = ?").run(created.data.posCharge.chargeId);
+const other = await call("GET", "/v1/public/receipts/" + created.data.posCharge.chargeId, undefined, false);
+out.receiptTitles.nonPos = { status: other.status, itemTitle: other.data?.receipt?.itemTitle, productRef: other.data?.receipt?.productRef };
 console.log(JSON.stringify(out));
