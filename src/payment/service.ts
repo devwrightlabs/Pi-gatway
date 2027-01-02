@@ -546,7 +546,7 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
 
     if (usdToCents(refundUsd) > usdToCents(remainingUsd)) {
       throw new RefundAmountError(
-        `Refund amount ($${refundUsd.toFixed(2)}) exceeds remaining refundable balance ($${remainingUsd.toFixed(2)})`,
+        'Refund amount exceeds remaining refundable balance',
       );
     }
 

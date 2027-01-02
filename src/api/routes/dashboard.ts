@@ -854,7 +854,7 @@ router.post(
     let grantedPlan: 'pro' | 'studio';
     if (!quote) {
       if (requestedPlan === 'studio') {
-        res.status(422).json({ error: { code: 'TIER_MISMATCH', message: 'Studio upgrades require the server-locked $49.00 Studio quote.' } });
+        res.status(422).json({ error: { code: 'TIER_MISMATCH', message: 'Studio upgrades require the server-locked Studio quote.' } });
         return;
       }
       grantedPlan = 'pro';
@@ -866,7 +866,7 @@ router.post(
       const usd = Number(quote.usd_amount);
       const quoteTier = Math.abs(usd - STUDIO_PLAN_USD_VALUE) < 0.005 ? 'studio' : Math.abs(usd - PRO_PLAN_USD_VALUE) < 0.005 ? 'pro' : null;
       if (!quoteTier || (requestedPlan === 'studio' && quoteTier !== 'studio')) {
-        res.status(422).json({ error: { code: 'TIER_MISMATCH', message: `Locked quote ($${usd.toFixed(2)}) does not match the requested plan; a Pro payment cannot claim Studio.` } });
+        res.status(422).json({ error: { code: 'TIER_MISMATCH', message: "The amount paid doesn't match the plan price; a Pro payment cannot claim Studio." } });
         return;
       }
       const paidPi = Number(payment.amount);

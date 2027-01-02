@@ -121,7 +121,7 @@ export class MedianPriceProvider implements PriceProvider {
     }
 
     throw new PriceUnavailableError(
-      'All live Pi/USD price feeds failed (Gate.io, OKX, Bitget, and CoinGecko fallback). Refusing to quote.',
+      'All live Pi price feeds failed (Gate.io, OKX, Bitget, and CoinGecko fallback). Refusing to quote.',
     );
   }
 }
