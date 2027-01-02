@@ -169,6 +169,7 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
     let base = '';
     let current = '';
     let priceFails = false;
+    let dropinDelayMs = 0;
 
     beforeAll(async () => {
       server = http.createServer((req, res) => {
@@ -181,7 +182,9 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
           res.end(bundle);
         } else if (u.pathname === '/docs-dropin.js') {
           res.writeHead(200, { 'content-type': 'application/javascript' });
-          res.end(u.searchParams.get('server') === 'worker' ? worker[u.pathname].body : (dropinExpress || worker[u.pathname].body));
+          const script = u.searchParams.get('server') === 'worker' ? worker[u.pathname].body : (dropinExpress || worker[u.pathname].body);
+          if (dropinDelayMs > 0) setTimeout(() => res.end(script), dropinDelayMs);
+          else res.end(script);
         } else if (u.pathname === '/v1/rate' || u.pathname === '/v1/dashboard/price') {
           res.writeHead(priceFails ? 503 : 200, { 'content-type': 'application/json' });
           res.end(JSON.stringify(priceFails ? {} : { piUsdRate: 0.5, source: 'median(gateio,okx)' }));
@@ -222,6 +225,14 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         await page.waitForFunction(() => typeof (globalThis as any).renderTest === 'function');
         await page.evaluate('(() => { history.replaceState(null, "", ' + JSON.stringify(route) + '); window.renderTest("app"); })()');
       }
+      if (source !== 'spa' && route === '/docs') {
+        // The server-rendered controls exist before the deferred drop-in script attaches its handlers.
+        await page.waitForFunction(() => {
+          const g = globalThis as any;
+          const nav = g.performance.getEntriesByType('navigation')[0];
+          return g.document.readyState === 'complete' || (!!nav && nav.domContentLoadedEventEnd > 0);
+        });
+      }
       await page.waitForSelector(route === '/docs' ? '#dropin-usd' : '[data-playground-link]');
     }
 
@@ -240,7 +251,19 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
       await new Promise((r) => setTimeout(r, 40));
     };
 
-    afterEach(() => { priceFails = false; });
+    afterEach(() => { priceFails = false; dropinDelayMs = 0; });
+
+    for (const source of ['express', 'worker'] as const) {
+      it(source + ': /docs waits for the deferred drop-in script before interacting', async () => {
+        dropinDelayMs = 700;
+        priceFails = true;
+        await withChrome(async (page) => {
+          await open(page, source, '/docs');
+          await page.click('[data-dropin-preview]');
+          await page.waitForFunction(() => ((globalThis as any).document.querySelector('[data-dropin-modal]')?.textContent || '').includes('Rate unavailable'), 3000);
+        });
+      }, 60000);
+    }
 
     for (const source of ['express', 'worker', 'spa'] as const) {
       it(source + ': /docs validation messages and preview modal are Pi-only', async () => {
