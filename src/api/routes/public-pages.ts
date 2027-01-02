@@ -277,6 +277,8 @@ export interface SandboxPreviewDetails {
   item: string;
   usd: number;
   usdText: string;
+  /** True when the link carried a usd param that is not a valid Playground amount. */
+  usdInvalid: boolean;
 }
 
 /** Trim, drop control/bidi characters, collapse whitespace, clamp length. Empty -> fallback. */
@@ -305,14 +307,21 @@ export function parseSandboxPreviewQuery(query: Record<string, unknown> | URLSea
   const merchant = cleanSandboxPreviewText(get('merchant'), 60, SANDBOX_DEFAULT_MERCHANT);
   const item = cleanSandboxPreviewText(get('item'), 80, SANDBOX_DEFAULT_ITEM);
   let usd = SANDBOX_DEFAULT_USD;
+  let usdInvalid = false;
   const rawUsd = get('usd');
-  const usdStr = Array.isArray(rawUsd) ? rawUsd[0] : rawUsd;
-  if (typeof usdStr === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(usdStr)) {
-    const n = Number(usdStr.trim());
-    if (Number.isFinite(n) && n >= 0.01 && n <= 10000) usd = Math.round(n * 100) / 100;
+  if (rawUsd !== undefined && rawUsd !== null) {
+    const usdStr = Array.isArray(rawUsd) ? rawUsd[0] : rawUsd;
+    let valid = false;
+    if (typeof usdStr === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(usdStr)) {
+      const n = Number(usdStr.trim());
+      if (Number.isFinite(n) && n >= 0.01 && n <= 10000) { usd = Math.round(n * 100) / 100; valid = true; }
+    }
+    usdInvalid = !valid;
   }
-  return { merchant, item, usd, usdText: usd.toFixed(2) };
+  return { merchant, item, usd, usdText: usd.toFixed(2), usdInvalid };
 }
+
+export const SANDBOX_INVALID_AMOUNT_NOTICE = 'This link\'s amount was invalid, so a demo amount is shown.';
 
 // Sandbox preview: $10.00 USD demo checkout. The Pi amounts are filled in on the client by
 // SANDBOX_PREVIEW_JS from the live /v1/dashboard/price feed (same math as the homepage quote
@@ -322,15 +331,15 @@ export function parseSandboxPreviewQuery(query: Record<string, unknown> | URLSea
 export function checkoutPreviewBody(details: SandboxPreviewDetails = parseSandboxPreviewQuery(null)): string {
   const merchant = escapeHtml(details.merchant);
   const item = escapeHtml(details.item);
-  const usdText = escapeHtml(details.usdText);
   return [
     '<ol class="steps" aria-label="Checkout steps" data-checkout-steps><li class="step active" aria-current="step"><span class="n">1.</span> Review</li><li class="step"><span class="n">2.</span> Pi Wallet</li><li class="step"><span class="n">3.</span> Receipt</li></ol>',
     '<h1 style="font-size:22px">Checkout preview</h1>',
     '<p class="lead"><span class="pill">Sandbox Preview</span> &nbsp;Demo only — no Pi is sent and no live funds move.</p>',
+    ...(details.usdInvalid ? ['<p id="sandbox-amount-notice" data-amount-invalid-notice role="status" style="margin:8px 0 0;padding:8px 10px;border-radius:10px;background:#FEF3C7;color:#92400E;font-size:13px;font-weight:600">' + SANDBOX_INVALID_AMOUNT_NOTICE + '</p>'] : []),
     '<section data-checkout-price-hero data-lock-phase="idle" style="min-height:118px;display:flex;flex-direction:column;justify-content:center;margin:12px 0 10px">',
     '  <div id="sandbox-hero-live">',
     '    <p style="margin:0;font-size:30px;line-height:1.15;font-weight:700;color:#14181F;font-variant-numeric:tabular-nums" data-sandbox-total>— Pi</p>',
-    '    <p style="margin:4px 0 6px;font-size:13px;font-weight:600;color:#475569">' + merchant + ' · ' + item + ' · $' + usdText + ' USD</p>',
+    '    <p style="margin:4px 0 6px;font-size:13px;font-weight:600;color:#475569">' + merchant + ' · ' + item + '</p>',
     '    <span data-sandbox-lock data-lock-countdown data-lock-phase="locked" hidden style="display:none;padding:4px 10px;border-radius:999px;background:#ECFDF5;color:#0D6E6E;font-size:12px;font-weight:600;border:1px solid #D6CFC4;white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums">Rate locked 1:30</span>',
     '  </div>',
     '  <div id="sandbox-hero-expired" data-expired-lock-card role="status" hidden style="border-radius:16px;background:#FEF3C7;border:1px solid #D97706;padding:14px">',
@@ -352,7 +361,7 @@ export function checkoutPreviewBody(details: SandboxPreviewDetails = parseSandbo
     '  <p class="muted" data-sandbox-rate style="margin:0 0 8px">Fetching live Pi rate…</p>',
     '  <button type="button" id="sandbox-retry-initial" data-retry-quote hidden style="display:none;width:100%;min-height:44px;margin:0 0 10px;padding:0 16px;border-radius:12px;background:#FFFFFF;border:1px solid #0D6E6E;color:#0D6E6E;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit">Try again</button>',
     '  <p id="sandbox-fallback" data-sandbox-fallback role="status" hidden style="margin:0 0 8px;padding:8px 10px;border-radius:10px;background:#FEF3C7;color:#92400E;font-size:13px;font-weight:600">Live Pi feed unavailable · Pi quote not shown. No estimated rate is substituted — please refresh in a moment.</p>',
-    '  <div class="row"><span class="k" data-sandbox-item-label>Item price ($' + usdText + ' USD)</span><span class="v" data-sandbox-base>— Pi</span></div>',
+    '  <div class="row"><span class="k" data-sandbox-item-label>Item price</span><span class="v" data-sandbox-base>— Pi</span></div>',
     '  <div class="row"><span class="k">Price protection (2%)<br /><span class="muted">Locks the Pi rate during checkout</span></span><span class="v" data-sandbox-protection>— Pi</span></div>',
     '  <div class="row"><span class="k">PegPay transaction fee<br /><span class="muted">Pure SaaS pricing — 0% per-transaction cut</span></span><span class="v">0%</span></div>',
     '  <div class="row total"><span class="k">Total</span><span class="v" data-sandbox-total>— Pi</span></div>',
@@ -430,11 +439,9 @@ export const SANDBOX_PREVIEW_JS = [
   "        if (isFinite(n) && n >= 0.01 && n <= 10000) USD = Math.round(n * 100) / 100;",
   "      }",
   "    } catch (e) {}",
-  "    var usdText = USD.toFixed(2);",
   "    var heroLine = heroLive ? heroLive.querySelectorAll('p')[1] : null;",
-  "    if (heroLine) heroLine.textContent = MERCHANT + ' \\u00b7 ' + item + ' \\u00b7 $' + usdText + ' USD';",
+  "    if (heroLine) heroLine.textContent = MERCHANT + ' \\u00b7 ' + item;",
   "    var itemLabel = document.querySelector('[data-sandbox-item-label]');",
-  "    if (itemLabel) itemLabel.textContent = 'Item price ($' + usdText + ' USD)';",
   "    var back = document.querySelector('header.top a.back');",
   "    if (back) back.textContent = '\\u2039 Pay ' + MERCHANT;",
   "    var sentence = document.querySelector('p > [data-sandbox-total]');",
@@ -562,14 +569,22 @@ export const SANDBOX_PREVIEW_JS = [
   "    setCopyLocked(true, true);",
   "    setStaleAmounts(true);",
   "  }",
+  "  var deadlineMs = 0;",
+  "  function deadlinePassed() { return deadlineMs > 0 && Date.now() >= deadlineMs; }",
+  "  function tickLock() {",
+  "    if (!deadlineMs || expired) return;",
+  "    lockSec = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));",
+  "    if (deadlinePassed()) { lockSec = 0; enterExpired(); } else { updateBadge(); }",
+  "  }",
   "  function startCountdown() {",
   "    if (lockTimer) clearInterval(lockTimer);",
-  "    lockSec = getInitialLock();",
+  "    var secs = getInitialLock();",
+  "    deadlineMs = Date.now() + secs * 1000;",
+  "    lockSec = secs;",
   "    expired = false;",
   "    updateBadge();",
   "    lockTimer = setInterval(function () {",
-  "      lockSec -= 1;",
-  "      if (lockSec <= 0) { lockSec = 0; enterExpired(); } else { updateBadge(); }",
+  "      tickLock();",
   "    }, 1000);",
   "  }",
   "  function showQuote(rate, source) {",
@@ -581,7 +596,7 @@ export const SANDBOX_PREVIEW_JS = [
   "    setAll('[data-sandbox-total]', q.total + ' Pi');",
   "    setAll('[data-exact-amount-value]', q.total);",
   "    var src = formatSource(source);",
-  "    setAll('[data-sandbox-rate]', '1 Pi = $' + Number(rate).toFixed(4) + (src ? ' \u00b7 ' + src : '') + ' \u00b7 Live median rate');",
+  "    setAll('[data-sandbox-rate]', 'Live Pi rate' + (src ? ' \\u00b7 ' + src : '') + ' \\u00b7 Live median rate');",
   "    if (note) note.hidden = true;",
   "    if (heroShim) heroShim.hidden = true;",
   "    if (heroExp) heroExp.hidden = true;",
@@ -644,6 +659,7 @@ export const SANDBOX_PREVIEW_JS = [
   "  if (copyExactBtn) {",
   "    copyExactBtn.addEventListener('click', function () {",
   "      if (copyExactBtn.disabled || expired || !currentTotal) return;",
+  "      if (deadlinePassed()) { lockSec = 0; enterExpired(); return; }",
   "      if (navigator.clipboard && navigator.clipboard.writeText) {",
   "        navigator.clipboard.writeText(currentTotal).then(function () {",
   "          copyExactBtn.textContent = 'Copied';",
@@ -664,6 +680,7 @@ export const SANDBOX_PREVIEW_JS = [
   "  if (btn && out) {",
   "    btn.addEventListener('click', function () {",
   "      if (btn.disabled || expired || root.getAttribute('data-state') !== 'live') return;",
+  "      if (deadlinePassed()) { lockSec = 0; enterExpired(); return; }",
   "      out.hidden = false;",
   "      var total = btn.getAttribute('data-total');",
   "      out.textContent = total",
@@ -672,6 +689,7 @@ export const SANDBOX_PREVIEW_JS = [
   "    });",
   "  }",
   "  if (btn && root.getAttribute('data-state') === 'loading') { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Loading quote\u2026'; }",
+  "  if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', function () { if (!document.hidden) tickLock(); });",
   "  applyPreviewParams();",
   "  fetchLive(false);",
   "}());",

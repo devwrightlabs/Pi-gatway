@@ -78,12 +78,12 @@ function useCopied(): [string | null, (key: string, text: string) => Promise<voi
 
 function parseUsd(raw: string): { ok: true; usd: number } | { ok: false; note: string } {
   const cleaned = raw.replace(/[$,\s]/g, '');
-  if (!cleaned) return { ok: false, note: 'Enter an amount in USD, like 8.50.' };
-  if (!/^\d*\.?\d*$/.test(cleaned) || cleaned === '.') return { ok: false, note: 'Enter a USD amount like 8.50.' };
+  if (!cleaned) return { ok: false, note: 'Enter an amount, like 8.50.' };
+  if (!/^\d*\.?\d*$/.test(cleaned) || cleaned === '.') return { ok: false, note: 'Enter an amount like 8.50.' };
   const n = Number(cleaned);
-  if (!isFinite(n) || n <= 0) return { ok: false, note: 'Amount must be greater than $0.' };
-  if (n < 0.01) return { ok: false, note: 'Minimum amount is $0.01.' };
-  if (n > 10000) return { ok: false, note: 'Maximum amount is $10,000.' };
+  if (!isFinite(n) || n <= 0) return { ok: false, note: 'Amount must be greater than 0.' };
+  if (n < 0.01) return { ok: false, note: 'Minimum amount is 0.01.' };
+  if (n > 10000) return { ok: false, note: 'Maximum amount is 10,000.' };
   return { ok: true, usd: Math.round(n * 100) / 100 };
 }
 
@@ -293,7 +293,7 @@ const CheckoutPlayground: React.FC = () => {
         <div>
           <label htmlFor="pg-usd" className={labelCls}>Amount in USD</label>
           <input id="pg-usd" className={inputCls} value={usdRaw} inputMode="decimal" placeholder="8.50" aria-invalid={!parsed.ok} aria-describedby="pg-usd-hint" onChange={(e) => setUsdRaw(e.target.value)} />
-          <p id="pg-usd-hint" className={'mt-1 text-[12px] ' + (parsed.ok ? 'text-[#475569]' : 'text-[#B91C1C] font-medium')}>
+          <p id="pg-usd-hint" role="status" aria-live="polite" className={'mt-1 text-[12px] ' + (parsed.ok ? 'text-[#475569]' : 'text-[#B91C1C] font-medium')}>
             {parsed.ok ? 'Dollar price locked in Pi at the live rate, plus the 2% quote buffer.' : parsed.note}
           </p>
         </div>

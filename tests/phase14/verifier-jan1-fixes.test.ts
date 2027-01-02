@@ -17,13 +17,13 @@ describe('PegPay Jan 1 verifier fixes (PG-1 params, PG-2 unavailable, PG-3 expir
   describe('PG-1 · Playground checkout link params', () => {
     it('reads and validates merchant, item and usd from the query', () => {
       expect(parseSandboxPreviewQuery({ merchant: 'Demo Coffee Co.', item: 'Iced Latte + Pastry', usd: '8.50' }))
-        .toEqual({ merchant: 'Demo Coffee Co.', item: 'Iced Latte + Pastry', usd: 8.5, usdText: '8.50' });
+        .toEqual({ merchant: 'Demo Coffee Co.', item: 'Iced Latte + Pastry', usd: 8.5, usdText: '8.50', usdInvalid: false });
       const sp = new URLSearchParams('merchant=Demo+Coffee+Co.&item=Iced+Latte+%2B+Pastry&usd=8.50&preview=playground');
       expect(parseSandboxPreviewQuery(sp).usd).toBe(8.5);
     });
 
     it('falls back to the demo defaults when params are absent or invalid', () => {
-      const defaults = { merchant: 'Demo Merchant', item: 'Handwoven straw bag', usd: 10, usdText: '10.00' };
+      const defaults = { merchant: 'Demo Merchant', item: 'Handwoven straw bag', usd: 10, usdText: '10.00', usdInvalid: false };
       expect(parseSandboxPreviewQuery({})).toEqual(defaults);
       expect(parseSandboxPreviewQuery(null)).toEqual(defaults);
       for (const usd of ['abc', '-3', '0', '0.001', '1e3', 'Infinity', 'NaN', '10000.01', '', '0x10']) {
@@ -41,29 +41,29 @@ describe('PegPay Jan 1 verifier fixes (PG-1 params, PG-2 unavailable, PG-3 expir
       expect(cleanSandboxPreviewText('b'.repeat(100), 80, 'x')).toHaveLength(80);
     });
 
-    it('renders the requested merchant/item/USD escaped in the HTML (no injection)', () => {
+    it('renders the requested merchant/item escaped in the HTML (no injection) with no USD text', () => {
       const html = checkoutPreviewBody(parseSandboxPreviewQuery({ merchant: '<img src=x onerror=alert(1)>', item: '"><script>', usd: '8.5' }));
-      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt; · &quot;&gt;&lt;script&gt; · $8.50 USD');
+      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt; · &quot;&gt;&lt;script&gt;</p>');
       expect(html).not.toContain('<img src=x');
       expect(html).not.toContain('<script>');
-      expect(html).toContain('Item price ($8.50 USD)');
+      expect(html).toContain('>Item price</span>');
       expect(html).toContain('to &lt;img src=x onerror=alert(1)&gt;. You');
       const def = checkoutPreviewBody();
-      expect(def).toContain('Demo Merchant · Handwoven straw bag · $10.00 USD');
+      expect(def).toContain('Demo Merchant · Handwoven straw bag</p>');
     });
 
     it('Express /checkout serves the Playground values and escapes the header', async () => {
       const app = createApp();
       const res = await request(app).get('/checkout?merchant=Demo+Coffee+Co.&item=Iced+Latte+%2B+Pastry&usd=8.50&preview=playground');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('Demo Coffee Co. · Iced Latte + Pastry · $8.50 USD');
+      expect(res.text).toContain('Demo Coffee Co. · Iced Latte + Pastry</p>');
       expect(res.text).toContain('‹ Pay Demo Coffee Co.');
       const xss = await request(app).get('/checkout?merchant=%3Cscript%3Ealert(1)%3C%2Fscript%3E&usd=-5');
       expect(xss.text).not.toContain('<script>alert(1)<\/script>');
       expect(xss.text).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
-      expect(xss.text).toContain('$10.00 USD');
+      expect(xss.text).toContain('data-amount-invalid-notice');
       const plain = await request(app).get('/checkout');
-      expect(plain.text).toContain('Demo Merchant · Handwoven straw bag · $10.00 USD');
+      expect(plain.text).toContain('Demo Merchant · Handwoven straw bag</p>');
     });
 
     it('Worker and SPA read the same params (parity)', () => {
@@ -72,7 +72,7 @@ describe('PegPay Jan 1 verifier fixes (PG-1 params, PG-2 unavailable, PG-3 expir
       expect(worker).toContain('checkoutPreviewBody(d)');
       expect(worker).toContain('"\\u2039 Pay " + escapeHtml(d.merchant)');
       expect(spa).toContain('readSandboxPreviewParams');
-      expect(spa).toContain('{preview.merchant} · {preview.item} · $' + '{usdText} USD');
+      expect(spa).toContain('{preview.merchant} · {preview.item}</p>');
       expect(SANDBOX_PREVIEW_JS).toContain('function applyPreviewParams()');
     });
   });
