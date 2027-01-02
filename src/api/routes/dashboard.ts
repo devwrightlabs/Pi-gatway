@@ -358,8 +358,7 @@ router.get(
         fetchedAt: price.fetchedAt,
         proPlan,
         examples: {
-          '10 USD in Pi': computePiDenomination(10, price.piUsdRate, 0.02).piAmount,
-          '1 Pi in USD': price.piUsdRate,
+          'Example price in Pi': computePiDenomination(10, price.piUsdRate, 0.02).piAmount,
         },
       });
     } catch {

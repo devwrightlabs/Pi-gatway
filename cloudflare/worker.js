@@ -4,6 +4,7 @@ import { ASSETS } from "./assets.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
 import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from "./docs-dropin.js";
 import { handleFeatureFlagRoutes } from "./feature-flags.js";
+import { formatExactPi } from "./pi-format.js";
 import { handlePirc2Routes } from "./pirc2.js";
 
 const EFFECTIVE_DATE = "December 18, 2026";
@@ -2624,8 +2625,8 @@ async function processRefund(env, merchantId, chargeId, { usdAmount, reason }) {
 function formatWorkerTelegramAlert(event, chatId = "") {
   const badge = event.mode === "live" ? "LIVE" : "TEST";
   const lines = ["*PegPay [" + badge + "] — " + event.title + "*", event.message];
-  if (typeof event.usdAmount === "number") {
-    lines.push("Amount: *$" + event.usdAmount.toFixed(2) + " USD*" + (typeof event.piAmount === "number" ? " (" + event.piAmount.toFixed(4) + " π)" : ""));
+  if (typeof event.piAmount === "number") {
+    lines.push("Amount: *" + formatExactPi(event.piAmount) + " Pi*");
   }
   if (event.customerHandle) lines.push("Customer: \`" + event.customerHandle + "\`");
   if (event.chargeId) lines.push("Charge: \`" + event.chargeId + "\`");
@@ -2635,8 +2636,7 @@ function formatWorkerTelegramAlert(event, chatId = "") {
 function formatWorkerDiscordAlert(event) {
   const color = event.eventType === "refund.recorded" ? 0xd97706 : event.eventType === "subscription.renewed" ? 0x0f6b70 : 0x047857;
   const fields = [];
-  if (typeof event.usdAmount === "number") fields.push({ name: "USD Amount", value: "$" + event.usdAmount.toFixed(2), inline: true });
-  if (typeof event.piAmount === "number") fields.push({ name: "Pi Amount", value: event.piAmount.toFixed(4) + " π", inline: true });
+  if (typeof event.piAmount === "number") fields.push({ name: "Pi Amount", value: formatExactPi(event.piAmount) + " Pi", inline: true });
   fields.push({ name: "Mode", value: (event.mode ?? "test").toUpperCase(), inline: true });
   if (event.customerHandle) fields.push({ name: "Customer", value: event.customerHandle, inline: true });
   if (event.chargeId) fields.push({ name: "Charge ID", value: event.chargeId, inline: false });
@@ -3650,8 +3650,7 @@ export default {
         fetchedAt: p.fetchedAt,
         proPlan: proPlanPayload(p.piUsdRate, p.source),
         examples: {
-          "10 USD in Pi": computePiAmountStroops(10, p.piUsdRate, DEFAULT_BUFFER),
-          "1 Pi in USD": round6(p.piUsdRate),
+          "Example price in Pi": computePiAmountStroops(10, p.piUsdRate, DEFAULT_BUFFER),
         },
       });
     }
@@ -4838,7 +4837,7 @@ export default {
       const sharePath = "/invoice/" + existing.id;
       const shareUrl = url.origin + sharePath;
       const dueLabel = new Date(existing.due_date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-      const shareText = "Hi " + existing.customer_handle + ' — quick reminder for "' + existing.title + '" ($' + Number(existing.usd_amount).toFixed(2) + " USD, due " + dueLabel + "). Pay securely in Pi with a 90s locked rate: " + shareUrl;
+      const shareText = "Hi " + existing.customer_handle + ' — quick reminder for "' + existing.title + '" (due ' + dueLabel + "). Pay securely in Pi with a 90s locked rate: " + shareUrl;
       return json({ invoice: { ...updated, last_reminded_at: now }, reminderRecorded: true, reminderCount: Number(existing.reminder_count || 0) + 1, lastRemindedAt: now, sharePath, shareUrl, shareText });
     }
 
