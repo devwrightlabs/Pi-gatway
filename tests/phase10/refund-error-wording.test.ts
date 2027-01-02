@@ -42,7 +42,13 @@ function assertRefund(s: Step, r: Result, backend: 'express' | 'worker'): void {
     status: s.status, code: backend === 'express' ? s.expressCode : s.workerCode,
     total: s.total, count: s.count, chargeStatus: s.chargeStatus,
   });
+  if (isOverRefund(s)) {
+    expect(r.message).toBe('Refund exceeds the remaining refundable balance of ' + (s.count === 0 ? '37.1234567' : '22.2740737') + ' Pi.');
+  }
   assertMessage(r);
+}
+function isOverRefund(s: Step): boolean {
+  return s.name === 'initial over-refund' || s.name === 'over-refund after partial';
 }
 
 describe('Express refund and price error wording', () => {
@@ -59,10 +65,10 @@ describe('Express refund and price error wording', () => {
     const merchant = signup.body.merchant.id as string;
     const now = Date.now();
     db.prepare('INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run('rq', merchant, 25, 50, 0.5, 0, 'test', now + 3600000, now);
+      .run('rq', merchant, 25, 40, 0.625, 0, 'test', now + 3600000, now);
     for (const [id, status] of [['charge_refund', 'completed'], ['charge_pending', 'pending']]) {
       db.prepare('INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .run(id, 'rq', merchant, 25, 50, 50, 0.5, status, id, now);
+        .run(id, 'rq', merchant, 25, 40, 37.1234567, 0.625, status, id, now);
     }
   });
   afterEach(() => teardownTestDb());
@@ -93,10 +99,28 @@ describe('Express refund and price error wording', () => {
       assertRefund(s, r as Result, 'express');
       if (s.status === 201) {
         const refunds = db.prepare("SELECT usd_amount, pi_amount FROM refunds WHERE charge_id='charge_refund' ORDER BY usd_amount").all();
-        expect(refunds).toEqual(s.count === 1 ? [{ usd_amount: 10, pi_amount: 20 }] : [{ usd_amount: 10, pi_amount: 20 }, { usd_amount: 15, pi_amount: 30 }]);
+        expect(refunds).toEqual(s.count === 1 ? [{ usd_amount: 10, pi_amount: 14.849383 }] : [{ usd_amount: 10, pi_amount: 14.849383 }, { usd_amount: 15, pi_amount: 22.274074 }]);
       }
     });
   }
+  it('uses the stored quoted Pi when no paid Pi is recorded and ignores failed refunds', async () => {
+    db.prepare("UPDATE charges SET pi_amount_paid=NULL, pi_amount_quoted=12.5000000 WHERE id='charge_refund'").run();
+    const call = () => request(app).post('/v1/charges/charge_refund/refund')
+      .set('Authorization', 'Bearer ' + secret).send({ usdAmount: 26 });
+    const first = await call();
+    expect(first.status).toBe(422);
+    expect(first.body.error).toEqual({ code: 'INVALID_REFUND_AMOUNT', message: 'Refund exceeds the remaining refundable balance of 12.5 Pi.' });
+
+    const charge = db.prepare("SELECT merchant_id FROM charges WHERE id='charge_refund'").get() as { merchant_id: string };
+    db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_refund','charge_refund',?,1,0.5,'failed',?)")
+      .run(charge.merchant_id, Date.now());
+    db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('stored_refund','charge_refund',?,1,0.1234567,'completed',?)")
+      .run(charge.merchant_id, Date.now());
+    const second = await call();
+    expect(second.status).toBe(422);
+    expect(second.body.error).toEqual({ code: 'INVALID_REFUND_AMOUNT', message: 'Refund exceeds the remaining refundable balance of 12.3765433 Pi.' });
+  });
+
   it('preserves quote creation and rejection when all price feeds fail', async () => {
     const ok = await request(app).post('/v1/quotes').set('Authorization', 'Bearer ' + secret).send({ usdAmount: 10 });
     expect(ok.status).toBe(201);
@@ -122,7 +146,7 @@ describe('Express refund and price error wording', () => {
 });
 
 describe('Worker refund and price error wording', () => {
-  let data: { refunds: Result[]; price: Result[] };
+  let data: { refunds: Result[]; price: Result[]; fallback: Result[] };
   beforeAll(() => {
     const raw = execFileSync(process.execPath, ['--no-warnings', path.join(root, 'tests/helpers/worker-refund-wording-harness.mjs')], { cwd: root, encoding: 'utf8' });
     data = JSON.parse(raw.trim().split('\n').pop() as string);
@@ -132,6 +156,14 @@ describe('Worker refund and price error wording', () => {
     expect(data.refunds[s.index].name).toBe(s.name);
     assertRefund(s, data.refunds[s.index], 'worker');
   });
+  it('uses the stored quoted Pi when no paid Pi is recorded and ignores failed refunds', () => {
+    expect(data.fallback.map(({ status, code, message }) => ({ status, code, message }))).toEqual([
+      { status: 422, code: 'REFUND_EXCEEDS_REMAINING', message: 'Refund exceeds the remaining refundable balance of 12.5 Pi.' },
+      { status: 422, code: 'REFUND_EXCEEDS_REMAINING', message: 'Refund exceeds the remaining refundable balance of 12.3765433 Pi.' },
+    ]);
+    data.fallback.forEach(assertMessage);
+  });
+
   const prices: Array<[string, number, string | null]> = [
     ['valid quote preview', 200, null],
     ['invalid quote preview', 400, 'INVALID_AMOUNT'],

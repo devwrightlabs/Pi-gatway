@@ -30,6 +30,29 @@ function formatExactPi(value) {
   return value < 0 && stroops !== 0 ? '-' + text : text;
 }
 
+// Remaining refundable Pi, using only stored Pi amounts: the charge's paid Pi
+// (or quoted Pi when no paid amount is stored) minus previously recorded refunds.
+function toStroops(value) {
+  let s = typeof value === 'string' ? value.trim() : String(value);
+  if (/e/i.test(s) && Number.isFinite(Number(s))) s = Number(s).toFixed(10);
+  const m = s.match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!m) throw new RangeError('Invalid stored Pi amount: ' + value);
+  const frac = m[3] || '';
+  let n = BigInt(m[2]) * 10000000n + BigInt((frac + '0000000').slice(0, 7));
+  if (frac.length > 7 && frac[7] >= '5') n += 1n;
+  return m[1] === '-' ? -n : n;
+}
+
+function remainingRefundablePiMessage(paidPi, refundedPi) {
+  let remaining = toStroops(paidPi);
+  for (const amount of refundedPi) remaining -= toStroops(amount);
+  const negative = remaining < 0n;
+  const abs = negative ? -remaining : remaining;
+  const fraction = String(abs % 10000000n).padStart(7, '0');
+  const exact = (negative ? '-' : '') + String(abs / 10000000n) + '.' + fraction;
+  return 'Refund exceeds the remaining refundable balance of ' + formatExactPi(exact) + ' Pi.';
+}
+
 const SOURCE_NAMES = { gateio: 'Gate.io', okx: 'OKX', bitget: 'Bitget' };
 
 function formatRateSource(source) {
@@ -62,4 +85,4 @@ const BROWSER_FORMAT_SOURCE = [
   '  }',
 ].join('\n');
 
-module.exports = { formatExactPi, formatRateSource, merchantSentenceEnd, BROWSER_FORMAT_SOURCE };
+module.exports = { remainingRefundablePiMessage, formatExactPi, formatRateSource, merchantSentenceEnd, BROWSER_FORMAT_SOURCE };

@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { remainingRefundablePiMessage } from '../../cloudflare/pi-format.js';
 import { getDb, nowMs } from '../db';
 import { consumeQuote } from '../pegging/quotes';
 import { QuoteExpiredError } from '../pegging/types';
@@ -545,8 +546,14 @@ export async function refundCharge(input: RefundChargeInput): Promise<RefundChar
     }
 
     if (usdToCents(refundUsd) > usdToCents(remainingUsd)) {
+      const previousRefunds = db
+        .prepare("SELECT pi_amount FROM refunds WHERE charge_id=? AND status IN ('recorded', 'completed')")
+        .all(input.chargeId) as Array<{ pi_amount: number }>;
       throw new RefundAmountError(
-        'Refund amount exceeds remaining refundable balance',
+        remainingRefundablePiMessage(
+          row.pi_amount_paid ?? row.pi_amount_quoted,
+          previousRefunds.map((refund) => refund.pi_amount),
+        ),
       );
     }
 

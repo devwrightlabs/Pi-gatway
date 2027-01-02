@@ -81,7 +81,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
         return new Promise(function (resolve, reject) {
           window.Pi.createPayment({
             amount: quote.piAmount,
-            memo: opts.memo || ('PegPay payment $' + Number(quote.usdAmount).toFixed(2)),
+            memo: opts.memo || 'PegPay payment',
             metadata: { chargeId: charge.id, quoteId: quote.id }
           }, {
             onReadyForServerApproval: function (paymentId) {
@@ -136,7 +136,7 @@ export const PIPEG_BROWSER_SDK_JS = `(function (root, factory) {
     if (!el) throw new Error('PiPeg.mountButton: target element not found for ' + selector);
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = opts.label || (opts.usdAmount ? ('Pay $' + Number(opts.usdAmount).toFixed(2) + ' with Pi') : 'Pay with Pi');
+    btn.textContent = opts.label || 'Pay with Pi';
     btn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 20px;border:none;border-radius:14px;background:#0F6B70;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,0.08);';
     btn.addEventListener('click', function () {
       btn.disabled = true;

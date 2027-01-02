@@ -57,9 +57,9 @@ async function call(method, p, body, token) {
   return { status: res.status, data };
 }
 const results = {};
-db.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, expires_at, created_at) VALUES ('rq','m1',25,50,0.5,0,'test',?,?)").run(now+3600000,now);
+db.prepare("INSERT INTO quotes (id, merchant_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, expires_at, created_at) VALUES ('rq','m1',25,40,0.625,0,'test',?,?)").run(now+3600000,now);
 for (const [id,status] of [['charge_refund','completed'],['charge_pending','pending']]) {
- db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,'rq','m1',25,50,50,0.5,?,?,?)").run(id,status,id,now);
+ db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES (?,'rq','m1',25,40,37.1234567,0.625,?,?,?)").run(id,status,id,now);
 }
 const steps = [
  ['initial over-refund','charge_refund',{usdAmount:25.01}],
@@ -90,4 +90,14 @@ await probe('live price upgrade quote','POST','/v1/dashboard/upgrade',{plan:'pro
 db.prepare("DELETE FROM price_snapshots").run();
 await probe('missing price upgrade quote','POST','/v1/dashboard/upgrade',{plan:'pro'});
 await probe('missing price dashboard charge','POST','/v1/dashboard/charges',{usdAmount:5,title:'Test'});
-console.log(JSON.stringify({...results,price}));
+db.prepare("INSERT INTO charges (id, quote_id, merchant_id, usd_amount, pi_amount_quoted, pi_amount_paid, pi_usd_rate, status, idempotency_key, created_at) VALUES ('charge_fallback','rq','m1',25,12.5,NULL,0.625,'completed','charge_fallback',?)").run(now);
+const fallback = [];
+async function fallbackProbe() {
+ const res = await call('POST','/v1/dashboard/charges/charge_fallback/refund',{usdAmount:26},'tok_owner');
+ fallback.push({status:res.status,code:res.data?.error?.code??null,message:res.data?.error?.message??null});
+}
+await fallbackProbe();
+db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('failed_refund','charge_fallback','m1',1,0.5,'failed',?)").run(now);
+db.prepare("INSERT INTO refunds (id, charge_id, merchant_id, usd_amount, pi_amount, status, created_at) VALUES ('stored_refund','charge_fallback','m1',1,0.1234567,'completed',?)").run(now);
+await fallbackProbe();
+console.log(JSON.stringify({...results,price,fallback}));

@@ -119,7 +119,10 @@ const ROUTE_CHECKS = [
 type Source = 'express' | 'worker';
 const PLAIN_CHECKOUT = '/checkout?merchant=Demo%20Coffee&item=Iced%20Latte&usd=8.50';
 const CHECKOUTS = [ROUTE_CHECKS[4].route, PLAIN_CHECKOUT];
-const SCRIPTS = ['/pro-plan-price.js', '/docs-dropin.js', '/sandbox-preview.js'];
+const SCRIPTS = ['/pro-plan-price.js', '/docs-dropin.js', '/sandbox-preview.js', '/sdk/v1/pegpay.js'];
+const LEGAL_ROUTES = ['/terms', '/privacy', '/refund'];
+const DOCS_AND_PRICING = ['/docs', '/pricing'].filter((route) => !LEGAL_ROUTES.includes(route));
+const EXTRA_PUBLIC_DATA = ['/v1/pricing'];
 
 async function expressGet(route: string): Promise<{ status: number; body: string }> {
   const previous = process.env.NODE_ENV;
@@ -159,10 +162,12 @@ describe('Pi-only public pages on Express and Worker', () => {
   let priceFails = false;
   let priceSource = 'median(gateio,okx)';
   let spaCheckout = false;
+  let spaPublic = false;
+  let enableDocsPricing = false;
 
   beforeAll(async () => {
-    worker = workerGet(ROUTE_CHECKS.map((r) => r.route).concat(SCRIPTS, [PLAIN_CHECKOUT]));
-    for (const p of ROUTE_CHECKS.map((r) => r.route).concat(SCRIPTS, [PLAIN_CHECKOUT])) express[p] = await expressGet(p);
+    worker = workerGet(ROUTE_CHECKS.map((r) => r.route).concat(SCRIPTS, EXTRA_PUBLIC_DATA, [PLAIN_CHECKOUT]));
+    for (const p of ROUTE_CHECKS.map((r) => r.route).concat(SCRIPTS, EXTRA_PUBLIC_DATA, [PLAIN_CHECKOUT])) express[p] = await expressGet(p);
     bundle = await bundleClient();
     server = http.createServer((req, res) => {
       const u = new URL(req.url || '/', 'http://127.0.0.1');
@@ -170,7 +175,7 @@ describe('Pi-only public pages on Express and Worker', () => {
       const data = source === 'worker' ? worker : express;
       if (key) {
         const checkoutKey = u.pathname === '/checkout' && CHECKOUTS.includes(u.pathname + u.search) ? u.pathname + u.search : key.route;
-        const html = spaCheckout && u.pathname === '/checkout' ? data['/'].body : data[checkoutKey].body;
+        const html = (spaCheckout && u.pathname === '/checkout') || (spaPublic && DOCS_AND_PRICING.includes(u.pathname)) ? data['/'].body : data[checkoutKey].body;
         res.writeHead(200, { 'content-type': 'text/html' });
         if (html.includes('<div id="root">')) {
           res.end(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -188,6 +193,10 @@ describe('Pi-only public pages on Express and Worker', () => {
       } else if (SCRIPTS.includes(u.pathname)) {
         res.writeHead(data[u.pathname].status, { 'content-type': 'application/javascript' });
         res.end(data[u.pathname].body);
+      } else if (enableDocsPricing && u.pathname === '/v1/pricing') {
+        const pricing = (priceFails ? express : data)['/v1/pricing'];
+        res.writeHead(priceFails ? 503 : pricing.status, { 'content-type': 'application/json' });
+        res.end(priceFails ? '{}' : pricing.body);
       } else if (u.pathname === '/v1/rate' || u.pathname === '/v1/dashboard/price') {
         res.writeHead(priceFails ? 503 : 200, { 'content-type': 'application/json' });
         res.end(JSON.stringify(priceFails ? {} : { piUsdRate: 0.5, source: priceSource }));
@@ -224,7 +233,7 @@ describe('Pi-only public pages on Express and Worker', () => {
       return !w.__sweepOld && w.document && w.document.readyState === 'complete' && w.location.pathname !== '/__sweep-blank';
     });
     const data = source === 'worker' ? worker : express;
-    if (data[route].body.includes('<div id="root">')) {
+    if (spaPublic || data[route].body.includes('<div id="root">')) {
       await page.waitForFunction(() => typeof (globalThis as any).renderSweep === 'function');
       await page.evaluate('window.renderSweep()');
     }
@@ -388,6 +397,96 @@ describe('Pi-only public pages on Express and Worker', () => {
         expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1200, 630]);
       }
     }, 30000);
+  }
+
+  it('keeps legal pages outside the Pi-only public sweep', () => {
+    for (const route of LEGAL_ROUTES) {
+      expect(ROUTE_CHECKS.map((r) => r.route)).not.toContain(route);
+      expect(DOCS_AND_PRICING).not.toContain(route);
+    }
+    expect(DOCS_AND_PRICING).toEqual(['/docs', '/pricing']);
+  });
+
+  for (const mode of ['express', 'worker', 'spa'] as const) {
+    it(mode + ': /docs, /pricing, drop-ins and SDK stay Pi-only', async () => {
+      source = mode === 'worker' ? 'worker' : 'express';
+      spaPublic = mode === 'spa';
+      enableDocsPricing = true;
+      priceFails = false;
+      const data = source === 'worker' ? worker : express;
+      try {
+        for (const route of DOCS_AND_PRICING) {
+          expect(data[route].status).toBe(200);
+          assertPiOnly(mode + ' served ' + route, htmlText(data[route].body));
+        }
+        expect(data['/v1/pricing'].status).toBe(200);
+        assertPiOnly(mode + ' pricing data', data['/v1/pricing'].body);
+
+        await withChrome(async (page) => {
+          const check = async (where: string): Promise<string> => {
+            const text = await page.evaluate<string>(AUDIT);
+            assertPiOnly(mode + ' ' + where, text);
+            const inputs = await page.evaluate<string>("[...document.querySelectorAll('input,select')].map(e => e.value).join('\\n')");
+            assertPiOnly(mode + ' ' + where + ' inputs', inputs);
+            return text;
+          };
+          const pricing = await (async () => {
+            await open(page, '/pricing', 'main');
+            await page.waitForFunction(() => {
+              const d = (globalThis as any).document;
+              return (d.body.textContent || '').includes('Simple, upfront pricing') && /~\s*\d/.test(d.body.textContent || '');
+            });
+            return check('/pricing live');
+          })();
+          expect(pricing).toContain('Paid in Pi');
+
+          await open(page, '/docs', '#dropin-usd');
+          expect(await check('/docs')).toContain('usdAmount');
+          for (const value of ['abc', '0', '20000', '8.50']) {
+            await page.evaluate(
+              '(function(){const el=document.getElementById("dropin-usd");' +
+              'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,' + JSON.stringify(value) + ');' +
+              'el.dispatchEvent(new Event("input",{bubbles:true}));})()'
+            );
+            await new Promise((r) => setTimeout(r, 40));
+            await check('/docs drop-in ' + value);
+          }
+          await page.click('[data-dropin-preview]');
+          await page.waitForSelector('[data-dropin-modal]');
+          await page.waitForFunction(() => {
+            const el = (globalThis as any).document.querySelector('[data-dropin-modal-base]');
+            return !!el && /Pi$/.test(el.textContent || '');
+          });
+          await check('/docs preview');
+
+          const sdk = data['/sdk/v1/pegpay.js'];
+          expect(sdk.status).toBe(200);
+          expect(sdk.body).toContain('usdAmount');
+          const labels = await page.evaluate<string[]>(
+            '(function(){' + '\n' + sdk.body + '\n' +
+            "const host=document.createElement('div');host.id='sweep-sdk-host';document.body.appendChild(host);" +
+            "const sdk=window.PegPay;const out=[];" +
+            "for(const opts of [{usdAmount:10},{productSlug:'demo'},{usdAmount:10,label:'Custom label'}]){" +
+            "out.push(sdk.mountButton(host,opts).textContent);}return out;})()"
+          );
+          expect(labels).toEqual(['Pay with Pi', 'Pay with Pi', 'Custom label']);
+          assertPiOnly(mode + ' SDK buttons', labels.join('\n'));
+
+          priceFails = true;
+          await open(page, '/pricing', 'main');
+          await page.waitForFunction(() => ((globalThis as any).document.body.textContent || '').includes('Live Pi price / mo'));
+          await check('/pricing unavailable');
+          await open(page, '/docs', '#dropin-usd');
+          await page.click('[data-dropin-preview]');
+          await page.waitForFunction(() => ((globalThis as any).document.querySelector('[data-dropin-modal]')?.textContent || '').includes('Rate unavailable'));
+          await check('/docs unavailable');
+        });
+      } finally {
+        spaPublic = false;
+        enableDocsPricing = false;
+        priceFails = false;
+      }
+    }, 90000);
   }
 
   for (const mode of ['express', 'worker', 'spa'] as const) {
