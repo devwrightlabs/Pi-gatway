@@ -1178,6 +1178,22 @@ interface LedgerRow {
   item_title?: string;
 }
 
+/** Display-only title for a POS receipt: the merchant's item note, otherwise the POS default title. */
+function posReceiptItemTitle(metadataJson: string | null): string {
+  if (metadataJson) {
+    try {
+      const m = JSON.parse(metadataJson) as Record<string, unknown>;
+      for (const key of ['note', 'title', 'itemTitle', 'memo', 'description']) {
+        const v = m?.[key];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+      }
+    } catch {
+      // ignore invalid json
+    }
+  }
+  return 'Counter order';
+}
+
 function resolveItemTitle(
   productRef: string | null,
   linkTitle: string | null | undefined,
@@ -1545,7 +1561,7 @@ router.get(
         ).branding,
         customerHandle: extractCustomerHandle(row.metadata),
         productRef: row.product_ref ?? 'Pi Checkout Payment',
-        itemTitle: resolveItemTitle(row.product_ref, row.link_title, row.metadata),
+        itemTitle: row.product_ref === 'pos' ? posReceiptItemTitle(row.metadata) : resolveItemTitle(row.product_ref, row.link_title, row.metadata),
         piPaymentId: row.pi_payment_id,
         usdAmount: row.usd_amount,
         piAmountQuoted: row.pi_amount_quoted,

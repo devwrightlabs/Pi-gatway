@@ -35,6 +35,8 @@ export const PosTab: React.FC<{
   const [recent, setRecent] = useState<PosCharge[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Which operation produced `error`, so Retry reruns that operation instead of always trying to create a charge.
+  const [failedOp, setFailedOp] = useState<'preview' | 'recent' | 'create' | null>(null);
   const [amountError, setAmountError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ usd: number; pi: string } | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -73,6 +75,7 @@ export const PosTab: React.FC<{
       setRecent(res.posCharges);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load POS sales.');
+      setFailedOp('recent');
     } finally {
       setLoadingRecent(false);
     }
@@ -144,6 +147,7 @@ export const PosTab: React.FC<{
       setPreview({ usd, pi: formatExactPi(pi) });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to preview the Pi amount.');
+      setFailedOp('preview');
     } finally {
       setPreviewing(false);
     }
@@ -173,6 +177,7 @@ export const PosTab: React.FC<{
       loadRecent();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to lock live Pi quote.');
+      setFailedOp('create');
     } finally {
       setCreating(false);
     }
@@ -215,7 +220,17 @@ export const PosTab: React.FC<{
         </span>
       </div>
 
-      {error && <ErrorState title="POS quote unavailable" message={error} onRetry={handleCreatePos} />}
+      {error && (
+        <ErrorState
+          title="POS quote unavailable"
+          message={error}
+          onRetry={() => {
+            if (failedOp === 'preview') return handlePreviewPos();
+            if (failedOp === 'recent') return loadRecent();
+            return handleCreatePos();
+          }}
+        />
+      )}
 
       {activePos ? (
         <section className="rounded-2xl bg-[#F5EFE6] border border-[#E6DAC8] p-5 space-y-4 text-center">

@@ -698,6 +698,14 @@ export interface PublicPosData {
     paidAt: number | null;
     expiresAt: number;
     clientToken: string | null;
+    /** Display-only fee breakdown, same fields as /pay's quotePreview. */
+    quotePreview?: {
+      basePi: number;
+      bufferPercent: number;
+      bufferPi: number;
+      networkFeePi: number;
+      totalPi: number;
+    };
   };
 }
 
