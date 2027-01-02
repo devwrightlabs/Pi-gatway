@@ -328,7 +328,7 @@ const MerchantShell: React.FC = () => {
               {signingIn ? 'Opening Pi Wallet…' : 'Sign in with Pi'}
             </button>
 
-            {/* Live quote preview with custom USD amount (reconciled 2-decimal math) */}
+            {/* Sample checkout preview with fixed products priced in Pi */}
             <LandingQuotePreview />
 
             {/* Upfront pricing & fee disclosure */}
