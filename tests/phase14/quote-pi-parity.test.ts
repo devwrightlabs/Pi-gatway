@@ -5,6 +5,8 @@ import { setupTestDb, teardownTestDb } from '../helpers/setup';
 import { createTestMerchant, createMockPriceProvider } from '../helpers/factories';
 import { createApp } from '../../src/api/app';
 import { getDb } from '../../src/db';
+import { getPriceService } from '../../src/price/service';
+import { PriceUnavailableError } from '../../src/price/types';
 
 interface QuoteBody {
   piAmount?: number;
@@ -312,5 +314,117 @@ describe('POST /v1/quotes Idempotency-Key parity', () => {
     expect(conflict.quotes).toBe(1);
     expect(conflict.records).toBe(1);
     expect(conflict.results.map((r) => r.status).sort()).toEqual([201, 422]);
+  });
+});
+
+describe('Node concurrent quote idempotency', () => {
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    return { promise, resolve };
+  }
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const quoteCount = () => (getDb().prepare('SELECT COUNT(*) AS c FROM quotes').get() as { c: number }).c;
+
+  async function waitFor(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return;
+      await sleep(5);
+    }
+    throw new Error('Timed out waiting for request');
+  }
+
+  test('Node creates only one quote for concurrent first requests with the same key', async () => {
+    const app = createApp();
+    const auth = 'Bearer ' + createTestMerchant().keys.secretKey;
+    const service = getPriceService();
+    const price = await service.getPrice();
+    const gate = deferred();
+    const spy = jest.spyOn(service, 'getPrice').mockImplementation(async () => {
+      await gate.promise;
+      return price;
+    });
+    const send = () => request(app).post('/v1/quotes').set('Authorization', auth)
+      .set('Idempotency-Key', 'node-concurrent').send({ piAmount: 2 }).then((r) => r);
+
+    const pending = Array.from({ length: 5 }, () => send());
+    try {
+      await waitFor(() => spy.mock.calls.length > 0);
+      await sleep(50);
+      expect(quoteCount()).toBe(0);
+      const records = getDb().prepare('SELECT response_status FROM idempotency_records').all();
+      expect(records).toEqual([{ response_status: 0 }]);
+    } finally {
+      gate.resolve();
+    }
+    const responses = await Promise.all(pending);
+    expect(responses.map((r) => r.status)).toEqual([201, 201, 201, 201, 201]);
+    expect(quoteCount()).toBe(1);
+    const ids = new Set(responses.map((r) => r.body.quoteId as string));
+    expect(ids.size).toBe(1);
+    expect([...ids][0]).toEqual(expect.any(String));
+    for (const response of responses) {
+      expect(response.body).toEqual(responses[0]?.body);
+      expect(response.headers['deprecation']).toBe('@1798848000');
+    }
+    expect(responses.filter((r) => r.headers['x-idempotent-replay'] === 'true')).toHaveLength(4);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([503, 500])('Node releases its reservation after a %i failure and allows a retry', async (failureStatus) => {
+    const app = createApp();
+    const auth = 'Bearer ' + createTestMerchant().keys.secretKey;
+    const service = getPriceService();
+    const gate = deferred();
+    const error = failureStatus === 503 ? new PriceUnavailableError('test outage') : new Error('test failure');
+    const spy = jest.spyOn(service, 'getPrice').mockImplementationOnce(async () => {
+      await gate.promise;
+      throw error;
+    });
+    const send = () => request(app).post('/v1/quotes').set('Authorization', auth)
+      .set('Idempotency-Key', 'node-failure').send({ piAmount: 2 }).then((r) => r);
+
+    const first = send();
+    await waitFor(() => spy.mock.calls.length > 0);
+    const conflict = await request(app).post('/v1/quotes').set('Authorization', auth)
+      .set('Idempotency-Key', 'node-failure').send({ piAmount: 3 });
+    expect(conflict.status).toBe(422);
+    expect(conflict.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+    gate.resolve();
+
+    const failed = await first;
+    expect(failed.status).toBe(failureStatus);
+    expect(quoteCount()).toBe(0);
+    expect(getDb().prepare('SELECT COUNT(*) AS c FROM idempotency_records').get()).toEqual({ c: 0 });
+
+    const retry = await send();
+    expect(retry.status).toBe(201);
+    expect(quoteCount()).toBe(1);
+    const replay = await send();
+    expect(replay.body).toEqual(retry.body);
+    expect(replay.headers['x-idempotent-replay']).toBe('true');
+  });
+
+  test('Node waiting request proceeds when the first request fails', async () => {
+    const app = createApp();
+    const auth = 'Bearer ' + createTestMerchant().keys.secretKey;
+    const service = getPriceService();
+    const gate = deferred();
+    const spy = jest.spyOn(service, 'getPrice').mockImplementationOnce(async () => {
+      await gate.promise;
+      throw new PriceUnavailableError('test outage');
+    });
+    const send = () => request(app).post('/v1/quotes').set('Authorization', auth)
+      .set('Idempotency-Key', 'node-waiter').send({ piAmount: 2 }).then((r) => r);
+
+    const first = send();
+    await waitFor(() => spy.mock.calls.length > 0);
+    const second = send();
+    await sleep(50);
+    gate.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.status).toBe(503);
+    expect(b.status).toBe(201);
+    expect(quoteCount()).toBe(1);
   });
 });

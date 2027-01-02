@@ -1,6 +1,7 @@
 import { BROWSER_FORMAT_SOURCE, merchantSentenceEnd } from "./pi-format.js";
 import { handleOfflineReceiptRoutes } from "./offline-receipts.js";
 import { ASSETS } from "./assets.js";
+import { encodeIdempotencyRecordId, parseIdempotencyRecordId } from "./idempotency-record-id.js";
 import { WOOCOMMERCE_PLUGIN_PHP } from "./woocommerce-plugin.js";
 import { DOCS_DROPIN_HTML, DOCS_DROPIN_JS } from "./docs-dropin.js";
 import { handleFeatureFlagRoutes } from "./feature-flags.js";
@@ -4114,12 +4115,12 @@ export default {
       let fingerprint = "";
       const quoteEndpoint = "POST:/v1/quotes";
       const quoteMerchant = auth.merchant.id;
-      const recordId = () => crypto.randomUUID() + ":" + fingerprint;
+      const recordId = () => encodeIdempotencyRecordId(crypto.randomUUID(), fingerprint);
       const findQuoteRecord = () => env.DB.prepare(
         "SELECT * FROM idempotency_records WHERE merchant_id = ? AND idempotency_key = ? AND endpoint = ?"
       ).bind(quoteMerchant, quoteKey, quoteEndpoint).first();
       const replayQuote = (record) => {
-        const storedFingerprint = String(record.id).split(":")[1];
+        const storedFingerprint = parseIdempotencyRecordId(String(record.id)).fingerprint;
         if (storedFingerprint && storedFingerprint !== fingerprint) {
           return errJson("IDEMPOTENCY_CONFLICT", "Idempotency key already used with a different request body", 422);
         }
