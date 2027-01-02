@@ -22,6 +22,7 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: N
 
 export interface ChromeOptions {
   commandTimeoutMs?: number;
+  startupTimeoutMs?: number;
   executablePath?: string;
 }
 
@@ -33,7 +34,16 @@ export class CdpPage {
   private closing: Promise<void> | null = null;
   private readonly exited: Promise<void>;
   private hasExited = false;
+  private startup: { deadline: number; timeoutMs: number } | null = null;
   sessionId = '';
+
+  beginStartup(timeoutMs: number, startedAt: number): void {
+    this.startup = { deadline: startedAt + timeoutMs, timeoutMs };
+  }
+
+  finishStartup(): void {
+    this.startup = null;
+  }
 
   constructor(
     private proc: ChildProcess,
@@ -124,10 +134,15 @@ export class CdpPage {
     const id = this.nextId++;
     const payload: Record<string, unknown> = { id, method, params };
     if (session && this.sessionId) payload.sessionId = this.sessionId;
+    const startup = this.startup;
+    const timeoutMs = startup ? Math.max(0, startup.deadline - Date.now()) : this.commandTimeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.fail(new Error('CDP command ' + method + ' timed out after ' + this.commandTimeoutMs + 'ms'), id);
-      }, this.commandTimeoutMs);
+        const message = startup
+          ? 'Chrome startup timed out after ' + startup.timeoutMs + 'ms during CDP command ' + method
+          : 'CDP command ' + method + ' timed out after ' + this.commandTimeoutMs + 'ms';
+        this.fail(new Error(message), id);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.write.write(JSON.stringify(payload) + '\0', (err?: Error | null) => {
@@ -214,20 +229,36 @@ export async function launchChrome(viewport = { width: 390, height: 844 }, optio
   let page: CdpPage | null = null;
   let ready = false;
   let proc: ChildProcess | null = null;
+  let stderr = '';
   try {
+    const startedAt = Date.now();
     proc = spawn(executable, [
       '--headless=new',
       '--disable-gpu',
       '--no-sandbox',
       '--disable-dev-shm-usage',
       '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--password-store=basic',
+      '--use-mock-keychain',
       '--user-data-dir=' + userDataDir,
       '--remote-debugging-pipe',
       'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+    proc.stderr?.setEncoding('utf8');
+    proc.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4000);
+    });
+    proc.stderr?.on('error', () => { /* diagnostics must not affect the test result */ });
     const write = proc.stdio[3] as NodeJS.WritableStream;
     const read = proc.stdio[4] as NodeJS.ReadableStream;
     page = new CdpPage(proc, write, read, userDataDir, options.commandTimeoutMs ?? 10000);
+    // Chrome queues pipe commands until startup completes. The first response
+    // signals readiness, so this deadline includes cold process startup.
+    page.beginStartup(options.startupTimeoutMs ?? 30000, startedAt);
     const targets = await page.send('Target.getTargets', {}, false);
     let target = (targets.targetInfos || []).find((t: any) => t.type === 'page');
     // A fresh user-data profile may not have opened its first page yet.
@@ -246,8 +277,15 @@ export async function launchChrome(viewport = { width: 390, height: 844 }, optio
       deviceScaleFactor: 1,
       mobile: true,
     });
+    page.finishStartup();
     ready = true;
     return page;
+  } catch (error) {
+    const details = stderr.trim();
+    if (details && error instanceof Error) {
+      throw new Error(error.message + '\nChrome stderr:\n' + details);
+    }
+    throw error;
   } finally {
     if (!ready) {
       if (page) await page.close();

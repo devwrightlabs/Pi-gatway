@@ -169,6 +169,7 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
     let base = '';
     let current = '';
     let priceFails = false;
+    let dropinDelayMs = 0;
 
     beforeAll(async () => {
       server = http.createServer((req, res) => {
@@ -181,7 +182,9 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
           res.end(bundle);
         } else if (u.pathname === '/docs-dropin.js') {
           res.writeHead(200, { 'content-type': 'application/javascript' });
-          res.end(u.searchParams.get('server') === 'worker' ? worker[u.pathname].body : (dropinExpress || worker[u.pathname].body));
+          const script = u.searchParams.get('server') === 'worker' ? worker[u.pathname].body : (dropinExpress || worker[u.pathname].body);
+          if (dropinDelayMs > 0) setTimeout(() => res.end(script), dropinDelayMs);
+          else res.end(script);
         } else if (u.pathname === '/v1/rate' || u.pathname === '/v1/dashboard/price') {
           res.writeHead(priceFails ? 503 : 200, { 'content-type': 'application/json' });
           res.end(JSON.stringify(priceFails ? {} : { piUsdRate: 0.5, source: 'median(gateio,okx)' }));
@@ -222,6 +225,14 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         await page.waitForFunction(() => typeof (globalThis as any).renderTest === 'function');
         await page.evaluate('(() => { history.replaceState(null, "", ' + JSON.stringify(route) + '); window.renderTest("app"); })()');
       }
+      if (source !== 'spa' && route === '/docs') {
+        // The server-rendered controls exist before the deferred drop-in script attaches its handlers.
+        await page.waitForFunction(() => {
+          const g = globalThis as any;
+          const nav = g.performance.getEntriesByType('navigation')[0];
+          return g.document.readyState === 'complete' || (!!nav && nav.domContentLoadedEventEnd > 0);
+        });
+      }
       await page.waitForSelector(route === '/docs' ? '#dropin-usd' : '[data-playground-link]');
     }
 
@@ -240,7 +251,19 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
       await new Promise((r) => setTimeout(r, 40));
     };
 
-    afterEach(() => { priceFails = false; });
+    afterEach(() => { priceFails = false; dropinDelayMs = 0; });
+
+    for (const source of ['express', 'worker'] as const) {
+      it(source + ': /docs waits for the deferred drop-in script before interacting', async () => {
+        dropinDelayMs = 700;
+        priceFails = true;
+        await withChrome(async (page) => {
+          await open(page, source, '/docs');
+          await page.click('[data-dropin-preview]');
+          await page.waitForFunction(() => ((globalThis as any).document.querySelector('[data-dropin-modal]')?.textContent || '').includes('Rate unavailable'), 3000);
+        });
+      }, 60000);
+    }
 
     for (const source of ['express', 'worker', 'spa'] as const) {
       it(source + ': /docs validation messages and preview modal are Pi-only', async () => {
@@ -267,7 +290,7 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
           await page.waitForFunction(() => ((globalThis as any).document.querySelector('[data-dropin-modal]')?.textContent || '').includes('Rate unavailable'));
           await audit(page);
         });
-      }, 60000);
+      }, 120000);
     }
 
     for (const source of ['express', 'worker'] as const) {
@@ -308,7 +331,7 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
           await page.waitForSelector('[data-playground-quote][data-state="unavailable"]');
           await audit(page);
         });
-      }, 60000);
+      }, 120000);
     }
 
     it('SPA copy button blocks copying at or after the wall-clock deadline and allows a refreshed quote', async () => {
@@ -368,7 +391,7 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         expect((await page.evaluate<string[]>("window.__copied")).length).toBe(1);
         expect(await page.evaluate<string>("document.querySelector('[data-copy-exact-amount]').textContent")).toBe('Quote expired');
       });
-    }, 60000);
+    }, 120000);
 
     it('hosted public checkout blocks copying at or after the wall-clock deadline and allows a refreshed quote', async () => {
       current = '<!doctype html><html><head><title>Public checkout</title></head><body><div id="root"></div><script src="/client.js"></script></body></html>';
@@ -400,7 +423,7 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         expect(await page.evaluate<string[]>("window.__copied")).toEqual(['20.4']);
         await page.waitForFunction(() => (globalThis as any).document.querySelector('[data-copy-exact-amount]')?.textContent === 'Quote expired');
       });
-    }, 60000);
+    }, 120000);
   });
 
   describe('Chrome test helper', () => {
@@ -428,7 +451,10 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         "let result={};",
         "if(m.method==='Target.getTargets')result={targetInfos:[{type:'page',targetId:'p'}]};",
         "if(m.method==='Target.attachToTarget')result={sessionId:'s'};",
-        "output.write(JSON.stringify({id:m.id,result})+'\0');",
+        "const reply=()=>output.write(JSON.stringify({id:m.id,result})+'\0');",
+        "if(m.method==='Target.getTargets'&&mode==='slow-start'){setTimeout(reply,1200);continue;}",
+        "if(m.method==='Target.getTargets'&&mode==='hang-start'){process.stderr.write('fake Chrome startup stalled\\n');continue;}",
+        "reply();",
         "}});",
         "setInterval(()=>{},1000);",
       ].join(String.fromCharCode(10));
@@ -471,6 +497,40 @@ describe('Pi-only /docs and /playground, copy deadline, Chrome cleanup', () => {
         await page.close();
       }
       expect(fs.existsSync(page.userDataDir)).toBe(false);
+    });
+
+    it('separates slow Chrome startup from the per-command timeout', async () => {
+      const executable = path.join(dir, 'chrome-slow');
+      const source = fs.readFileSync(path.join(dir, 'chrome'), 'utf8')
+        .replace("const mode=process.env.FAKE_CHROME_MODE;", "const mode='slow-start';");
+      fs.writeFileSync(executable, source, { mode: 0o755 });
+      const page = await launchChrome({ width: 390, height: 844 }, {
+        executablePath: executable,
+        commandTimeoutMs: 500,
+      });
+      try {
+        await expect(page.send('Page.enable')).resolves.toEqual({});
+        await expect(page.send('Test.hang')).rejects.toThrow('CDP command Test.hang timed out after 500ms');
+      } finally {
+        await page.close();
+      }
+      expect(fs.existsSync(page.userDataDir)).toBe(false);
+    });
+
+    it('fails a bounded startup, reports Chrome stderr and removes the process and profile', async () => {
+      const executable = path.join(dir, 'chrome-hung');
+      const source = fs.readFileSync(path.join(dir, 'chrome'), 'utf8')
+        .replace("const mode=process.env.FAKE_CHROME_MODE;", "const mode='hang-start';");
+      fs.writeFileSync(executable, source, { mode: 0o755 });
+      await expect(launchChrome({ width: 390, height: 844 }, {
+        executablePath: executable,
+        startupTimeoutMs: 1000,
+        commandTimeoutMs: 3000,
+      })).rejects.toThrow(/Chrome startup timed out after 1000ms during CDP command Target.getTargets[\s\S]*fake Chrome startup stalled/);
+      const profile = fs.readFileSync(path.join(dir, 'profile'), 'utf8');
+      expect(fs.existsSync(profile)).toBe(false);
+      const pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrow();
     });
 
     it('fails startup and removes the profile when Chrome exits during launch', async () => {
