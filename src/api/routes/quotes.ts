@@ -4,7 +4,12 @@ import { z } from 'zod';
 import { ApiError, asyncHandler } from '../errors';
 import { requirePublicOrSecretAuth } from '../middleware/auth';
 import { merchantRateLimit } from '../middleware/rate-limit';
-import { idempotency } from '../middleware/idempotency';
+import {
+  IdempotencyReservationLostError,
+  assertIdempotencyReservation,
+  idempotency,
+  respondToLostIdempotencyReservation,
+} from '../middleware/idempotency';
 import { createQuote } from '../../pegging/quotes';
 import { getProduct } from '../../merchants/service';
 import { CORS_EXPOSED_HEADERS, QUOTE_DEPRECATION_HEADERS, mergeExposedHeaders } from '../quote-deprecation';
@@ -83,7 +88,22 @@ router.post(
       usdAmount = body.usdAmount!;
     }
 
-    const quote = await createQuote({ merchantId, usdAmount, productId, ...(body.piAmount !== undefined ? { piAmount: body.piAmount } : {}) });
+    let quote: Awaited<ReturnType<typeof createQuote>>;
+    try {
+      quote = await createQuote({
+        merchantId,
+        usdAmount,
+        productId,
+        ...(body.piAmount !== undefined ? { piAmount: body.piAmount } : {}),
+        assertOwnership: () => assertIdempotencyReservation(res),
+      });
+    } catch (err) {
+      if (err instanceof IdempotencyReservationLostError) {
+        respondToLostIdempotencyReservation(res);
+        return;
+      }
+      throw err;
+    }
 
     res.status(201).json({
       quoteId: quote.id,

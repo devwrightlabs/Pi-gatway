@@ -13,3 +13,4 @@
 - The standalone x402 SDK now reads `quoteId` from the gateway's quote response to create the charge.
 - The Cloudflare Worker now replays `POST /v1/quotes` responses for repeated `Idempotency-Key` values using the existing idempotency store. On both Node and the Worker, reusing a quote idempotency key with a different request body returns 422 `IDEMPOTENCY_CONFLICT`.
 - Node now reserves the idempotency key before creating a quote, so concurrent first requests with the same key create only one quote.
+- Node and the Cloudflare Worker now reclaim pending quote idempotency reservations older than 30 seconds with a compare-and-swap. Waiting requests poll with backoff from 250 ms to 1 second and stop after eight reads.

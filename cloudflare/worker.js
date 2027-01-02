@@ -4132,17 +4132,52 @@ export default {
         }
         return json(data, record.response_status, headers);
       };
-      const insertQuoteRecord = (id, status, text) => env.DB.prepare(
-        "INSERT OR IGNORE INTO idempotency_records (id, merchant_id, idempotency_key, endpoint, response_status, response_body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-      ).bind(id, quoteMerchant, quoteKey, quoteEndpoint, status, text, Date.now());
-
+      let reservationId = null;
+      let leaseTime = 0;
+      const quoteInProgress = () => json(
+        { error: { code: "IDEMPOTENCY_IN_PROGRESS", message: "A request with this Idempotency-Key is still in progress. Retry the request." } },
+        503,
+        { "Retry-After": "1" },
+      );
       if (quoteKey) {
         if (!/^[\x21-\x7e]{1,128}$/.test(quoteKey)) {
           return errJson("INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be 1–128 printable ASCII characters", 422);
         }
         fingerprint = await quoteRequestFingerprint(body);
-        const existing = await findQuoteRecord();
-        if (existing) return replayQuote(existing);
+        // Eight reads at most: the initial read plus seven retries.
+        const backoff = [250, 500, 1000, 1000, 1000, 1000, 1000];
+        for (let attempt = 0; ; attempt++) {
+          const existing = await findQuoteRecord();
+          const now = Date.now();
+          if (!existing) {
+            const id = recordId();
+            const result = await env.DB.prepare(
+              "INSERT OR IGNORE INTO idempotency_records (id, merchant_id, idempotency_key, endpoint, response_status, response_body, created_at) VALUES (?, ?, ?, ?, 0, '', ?)"
+            ).bind(id, quoteMerchant, quoteKey, quoteEndpoint, now).run();
+            if (result.meta?.changes === 1) {
+              reservationId = id;
+              leaseTime = now;
+              break;
+            }
+          } else {
+            const storedFingerprint = parseIdempotencyRecordId(String(existing.id)).fingerprint;
+            if ((storedFingerprint && storedFingerprint !== fingerprint) || existing.response_status !== 0) {
+              return replayQuote(existing);
+            }
+            if (now - existing.created_at > 30000) {
+              const result = await env.DB.prepare(
+                "UPDATE idempotency_records SET created_at = ? WHERE id = ? AND response_status = 0 AND created_at = ?"
+              ).bind(now, existing.id, existing.created_at).run();
+              if (result.meta?.changes === 1) {
+                reservationId = existing.id;
+                leaseTime = now;
+                break;
+              }
+            }
+          }
+          if (attempt >= backoff.length) return quoteInProgress();
+          await new Promise((resolve) => setTimeout(resolve, backoff[attempt]));
+        }
       }
 
       let pendingQuote = null;
@@ -4222,21 +4257,60 @@ export default {
           QUOTE_DEPRECATION_HEADERS
         );
       };
-      const quoteResponse = await createQuoteResponse();
-      if (!quoteKey || quoteResponse.status >= 500) return quoteResponse;
+      let quoteResponse;
+      try {
+        quoteResponse = await createQuoteResponse();
+      } catch (err) {
+        if (quoteKey) {
+          try {
+            await env.DB.prepare(
+              "DELETE FROM idempotency_records WHERE id = ? AND response_status = 0 AND created_at = ?"
+            ).bind(reservationId, leaseTime).run();
+          } catch {
+            // A stale reservation can be reclaimed by a later request.
+          }
+        }
+        throw err;
+      }
+      if (!quoteKey) return quoteResponse;
 
-      const id = recordId();
-      const statements = [insertQuoteRecord(id, quoteResponse.status, await quoteResponse.clone().text())];
+      const releaseQuote = () => env.DB.prepare(
+        "DELETE FROM idempotency_records WHERE id = ? AND response_status = 0 AND created_at = ?"
+      ).bind(reservationId, leaseTime).run();
+
+      if (quoteResponse.status >= 500) {
+        await releaseQuote();
+        return quoteResponse;
+      }
+
+      const statements = [];
       if (pendingQuote) {
         statements.push(env.DB.prepare(
-          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE EXISTS (SELECT 1 FROM idempotency_records WHERE id = ?)"
-        ).bind(...pendingQuote, id));
+          "INSERT INTO quotes (id, merchant_id, product_id, usd_amount, pi_amount, pi_usd_rate, buffer, source, status, expires_at, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE EXISTS (SELECT 1 FROM idempotency_records WHERE id = ? AND response_status = 0 AND created_at = ?)"
+        ).bind(...pendingQuote, reservationId, leaseTime));
       }
-      // D1 batches are transactional: only the request that stores the key creates a quote.
-      await env.DB.batch(statements);
+      statements.push(env.DB.prepare(
+        "UPDATE idempotency_records SET response_status = ?, response_body = ? WHERE id = ? AND response_status = 0 AND created_at = ?"
+      ).bind(quoteResponse.status, await quoteResponse.clone().text(), reservationId, leaseTime));
+
+      let results;
+      try {
+        // D1 batches are transactional: only the current owner creates a quote.
+        results = await env.DB.batch(statements);
+      } catch (err) {
+        try { await releaseQuote(); } catch { /* Retry can reclaim a stale reservation. */ }
+        throw err;
+      }
+      if (results[results.length - 1]?.meta?.changes === 1) return quoteResponse;
+
       const saved = await findQuoteRecord();
-      if (!saved) throw new Error("Unable to store quote idempotency record");
-      return saved.id === id ? quoteResponse : replayQuote(saved);
+      if (saved) {
+        const storedFingerprint = parseIdempotencyRecordId(String(saved.id)).fingerprint;
+        if ((storedFingerprint && storedFingerprint !== fingerprint) || saved.response_status !== 0) {
+          return replayQuote(saved);
+        }
+      }
+      return quoteInProgress();
     }
 
     if (method === "POST" && path === "/v1/charges") {
