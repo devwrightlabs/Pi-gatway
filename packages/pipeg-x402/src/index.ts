@@ -5,7 +5,10 @@
 
 export interface PipegX402Config {
   secretKey: string;
-  priceUsd: number;
+  /** Pi price per paid API call. Charged exactly, with no conversion buffer. Takes precedence over priceUsd. */
+  pricePi?: number;
+  /** @deprecated Use pricePi instead. */
+  priceUsd?: number;
   description?: string;
   apiBase?: string;
 }
@@ -19,10 +22,35 @@ export interface HttpRes {
   status(code: number): { json(body: unknown): void };
 }
 
+let warnedDeprecatedPriceUsd = false;
+
+function validPricePi(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1_000_000 &&
+    Math.abs(value * 10_000_000 - Math.round(value * 10_000_000)) < 0.00001;
+}
+
+function validateX402Price(config: { pricePi?: number; priceUsd?: number }): void {
+  if (config.pricePi !== undefined) {
+    if (!validPricePi(config.pricePi)) {
+      throw new Error('pricePi must be a positive number up to 1000000 with at most 7 decimal places');
+    }
+    return;
+  }
+  if (config.priceUsd !== undefined) {
+    if (!warnedDeprecatedPriceUsd) {
+      warnedDeprecatedPriceUsd = true;
+      console.warn('[PegPay x402] priceUsd is deprecated; use pricePi instead.');
+    }
+    return;
+  }
+  throw new Error('pricePi is required for PegPay x402');
+}
+
 export function pipegX402(config: PipegX402Config) {
   if (!config.secretKey || !config.secretKey.startsWith('sk_')) {
     throw new Error('pipegX402 requires a server-side secretKey starting with sk_test_ or sk_live_.');
   }
+  validateX402Price(config);
   const apiBase = (config.apiBase ?? 'https://pi-gateway-app.pages.dev').replace(/\/+$/, '');
   const description = config.description ?? 'Paid API resource via PegPay x402';
 
@@ -57,14 +85,19 @@ export function pipegX402(config: PipegX402Config) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${config.secretKey}`,
       },
-      body: JSON.stringify({ usdAmount: config.priceUsd }),
+      body: JSON.stringify(config.pricePi !== undefined ? { piAmount: config.pricePi } : { usdAmount: config.priceUsd }),
     });
     if (!quoteRes.ok) {
       res.status(503).json({ error: { code: 'PRICE_FEED_UNAVAILABLE', message: 'Unable to quote Pi price right now.' } });
       return;
     }
-    const quoteData = (await quoteRes.json()) as { quote?: { id: string; piAmount: number; expiresAt: number }; id?: string; piAmount?: number; expiresAt?: number };
-    const quote = quoteData.quote ?? { id: quoteData.id!, piAmount: quoteData.piAmount!, expiresAt: quoteData.expiresAt! };
+    const quoteData = (await quoteRes.json()) as { quote?: { id: string; piAmount: number; expiresAt: number }; quoteId?: string; id?: string; piAmount?: number; expiresAt?: number };
+    const quote = quoteData.quote ?? { id: (quoteData.quoteId ?? quoteData.id)!, piAmount: quoteData.piAmount!, expiresAt: quoteData.expiresAt! };
+
+    if (config.pricePi !== undefined && quote.piAmount !== config.pricePi) {
+      res.status(503).json({ error: { code: 'PRICE_MISMATCH', message: 'The gateway did not return the requested Pi price.' } });
+      return;
+    }
 
     const chargeRes = await fetch(`${apiBase}/v1/charges`, {
       method: 'POST',

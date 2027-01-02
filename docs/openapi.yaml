@@ -50,9 +50,9 @@ paths:
     post:
       operationId: createQuote
       tags: [quotes]
-      summary: Create a USD→Pi price quote
+      summary: Create a Pi price quote
       description: |
-        Returns a locked Pi amount for a given USD value. The quote is valid for
+        Returns a locked Pi amount for a given Pi or USD value. The quote is valid for
         90 seconds and can be consumed exactly once. Returns 503 if no fresh
         price data is available.
       parameters:
@@ -63,8 +63,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [usdAmount]
               properties:
+                piAmount:
+                  type: number
+                  exclusiveMinimum: 0
+                  maximum: 1000000
+                  example: 1
+                  description: Exact amount in Pi, with up to 7 decimal places. No conversion buffer is applied. Do not combine with usdAmount or productRef.
                 usdAmount:
                   type: number
                   minimum: 0.01

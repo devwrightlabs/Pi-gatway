@@ -15,6 +15,7 @@ import { audit } from '../audit';
 export interface CreateQuoteInput {
   merchantId: string;
   usdAmount: number;
+  piAmount?: number;
   productId?: string;
   bufferOverride?: number;
 }
@@ -22,12 +23,15 @@ export interface CreateQuoteInput {
 export async function createQuote(input: CreateQuoteInput): Promise<Quote> {
   const cfg = getConfig();
   const priceSvc = getPriceService();
-  const buffer = input.bufferOverride ?? cfg.DEFAULT_BUFFER;
+  const buffer = input.piAmount !== undefined ? 0 : (input.bufferOverride ?? cfg.DEFAULT_BUFFER);
 
   // Fetch live price — throws PriceUnavailableError if unavailable/stale
   const priceResult = await priceSvc.getPrice();
 
-  const computed = computePiAmount(input.usdAmount, priceResult.piUsdRate, buffer, priceResult.source);
+  const computed = input.piAmount !== undefined
+    ? { piAmount: input.piAmount }
+    : computePiAmount(input.usdAmount, priceResult.piUsdRate, buffer, priceResult.source);
+  const quoteUsdAmount = input.piAmount !== undefined ? input.piAmount * priceResult.piUsdRate : input.usdAmount;
   const now = nowMs();
   const expiresAt = now + cfg.QUOTE_TTL_SECONDS * 1000;
 
@@ -35,7 +39,7 @@ export async function createQuote(input: CreateQuoteInput): Promise<Quote> {
     id: uuidv4(),
     merchantId: input.merchantId,
     productId: input.productId ?? null,
-    usdAmount: input.usdAmount,
+    usdAmount: quoteUsdAmount,
     piAmount: computed.piAmount,
     piUsdRate: priceResult.piUsdRate,
     buffer,
